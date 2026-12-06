@@ -1,0 +1,143 @@
+// API do Portal Peça & Pronto (Neon Function "portal").
+// Somente leitura nesta fase: nada é enviado ao Mercado Livre por aqui.
+import crypto from 'node:crypto';
+
+const DB = process.env.DATABASE_URL;
+const SESSION_KEY = process.env.SESSION_KEY; // segredo da função (nunca no código)
+const ORIGENS = [/^https:\/\/([a-z0-9-]+\.)?pecaepronto-portal\.pages\.dev$/, /^https:\/\/(www\.)?lojapecaepronto\.com\.br$/, /^http:\/\/localhost(:\d+)?$/];
+
+async function q(query, params = []) {
+  const host = new URL(DB.replace(/^postgres(ql)?:/, 'https:')).hostname;
+  const r = await fetch(`https://${host}/sql`, {
+    method: 'POST',
+    headers: { 'Neon-Connection-String': DB, 'content-type': 'application/json' },
+    body: JSON.stringify({ query, params }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.message || 'erro sql');
+  return j.rows;
+}
+const cfg = async (k) => (await q('select valor from app_config where chave=$1', [k]))[0]?.valor;
+
+// ---------- sessão ----------
+const b64u = (b) => Buffer.from(b).toString('base64url');
+function assinar(obj) {
+  const p = b64u(JSON.stringify(obj));
+  return `${p}.${crypto.createHmac('sha256', SESSION_KEY).update(p).digest('base64url')}`;
+}
+function lerSessao(tok) {
+  if (!tok) return null;
+  const [p, s] = tok.split('.');
+  if (!p || !s) return null;
+  const ok = crypto.createHmac('sha256', SESSION_KEY).update(p).digest('base64url');
+  if (ok.length !== s.length || !crypto.timingSafeEqual(Buffer.from(ok), Buffer.from(s))) return null;
+  const o = JSON.parse(Buffer.from(p, 'base64url').toString());
+  return o.exp > Date.now() ? o : null;
+}
+
+// ---------- Google ID token ----------
+let JWKS = null, JWKS_EM = 0;
+async function chaveGoogle(kid) {
+  if (!JWKS || Date.now() - JWKS_EM > 3600e3) {
+    JWKS = (await (await fetch('https://www.googleapis.com/oauth2/v3/certs')).json()).keys;
+    JWKS_EM = Date.now();
+  }
+  const k = JWKS.find((x) => x.kid === kid);
+  return k && crypto.createPublicKey({ key: k, format: 'jwk' });
+}
+async function verificarGoogle(idToken) {
+  const [h, p, s] = idToken.split('.');
+  const head = JSON.parse(Buffer.from(h, 'base64url'));
+  const body = JSON.parse(Buffer.from(p, 'base64url'));
+  const key = await chaveGoogle(head.kid);
+  if (!key || head.alg !== 'RS256') throw new Error('chave');
+  const ok = crypto.verify('RSA-SHA256', Buffer.from(`${h}.${p}`), key, Buffer.from(s, 'base64url'));
+  const cid = await cfg('google_client_id');
+  if (!ok || body.aud !== cid || !['accounts.google.com', 'https://accounts.google.com'].includes(body.iss)
+      || body.exp * 1000 < Date.now() || !body.email_verified) throw new Error('token');
+  return body;
+}
+
+// ---------- helpers ----------
+function cors(req) {
+  const o = req.headers.get('origin') || '';
+  return ORIGENS.some((r) => r.test(o))
+    ? { 'access-control-allow-origin': o, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' }
+    : {};
+}
+const json = (req, data, status = 200) => Response.json(data, { status, headers: cors(req) });
+
+async function lojasDo(uid) {
+  return q(`select l.ml_user_id::text id, l.apelido, l.escrita_ativa, a.papel
+            from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 order by l.apelido`, [uid]);
+}
+
+// ---------- rotas ----------
+const ROTAS = {
+  async 'GET /api/config'() {
+    return { google_client_id: (await cfg('google_client_id')) || null };
+  },
+  async 'GET /api/me'(u) {
+    const [me] = await q('select id, email, nome, admin_sistema from usuarios where id=$1', [u.uid]);
+    return { ...me, lojas: await lojasDo(u.uid) };
+  },
+  async 'GET /api/painel'(u, url) {
+    const lojas = await lojasDo(u.uid);
+    const ids = lojas.map((l) => l.id);
+    const [et] = await q(`select count(*) filter (where status in ('confirmada','corrigida'))::int gravadas,
+        count(*) filter (where status='lida')::int a_conferir, count(*) filter (where status in ('corrigir','erro'))::int problema,
+        count(distinct codigo) filter (where status in ('confirmada','corrigida'))::int codigos from etiquetas`);
+    const [cat] = await q('select count(*)::int codigos, coalesce(sum(qtd_anuncios),0)::int anuncios from catalogo_anunciado');
+    const [fila] = await q(`select count(*) filter (where status='pendente')::int pendentes, count(*) filter (where status='bloqueado')::int bloqueados,
+        count(*) filter (where status='erro')::int erros, count(*) filter (where concluido_em > now()-interval '1 hour')::int ultima_hora
+        from ml_jobs where ml_user_id = any($1::bigint[])`, [ids]);
+    const [ev] = await q(`select count(*)::int hoje, max(recebido_em) ultimo from ml_eventos where user_id = any($1::bigint[]) and recebido_em > now()-interval '1 day'`, [ids]);
+    const [trava] = await q(`select valor from app_config where chave='fila_escrita_ativa'`);
+    return { lojas, etiquetas: et, catalogo: cat, fila, eventos: ev, escrita_global: trava?.valor === 'sim' };
+  },
+  async 'GET /api/etiquetas'() {
+    return q(`select id, recebido_em, enviado_por, codigo, ean, texto_original, tipo, montadora, veiculos, ano_ini, ano_fim, portas,
+              comprimento_m, perfil, linha, confianca, status from etiquetas order by recebido_em desc limit 200`);
+  },
+  async 'GET /api/fila'(u) {
+    const ids = (await lojasDo(u.uid)).map((l) => l.id);
+    return q(`select id, criado_em, tipo, referencia, metodo, status, tentativas, http_status, concluido_em
+              from ml_jobs where ml_user_id = any($1::bigint[]) order by id desc limit 100`, [ids]);
+  },
+  async 'GET /api/historico'(u) {
+    const ids = (await lojasDo(u.uid)).map((l) => l.id);
+    return q(`select id, em, origem, metodo, caminho, http_status, desfeito_em
+              from auditoria where ml_user_id = any($1::bigint[]) order by id desc limit 100`, [ids]);
+  },
+  async 'GET /api/dominios'(u) {
+    const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
+    if (!me?.admin_sistema) return { erro: 'só admin' };
+    return q(`select dominio, nosso, principal, registrador, vence_em, (vence_em - current_date) dias_para_vencer, observacao from dominios order by vence_em`);
+  },
+};
+
+export default {
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(req) });
+    try {
+      if (url.pathname === '/api/login' && req.method === 'POST') {
+        const { credential } = await req.json();
+        const g = await verificarGoogle(credential);
+        const [u] = await q('select id, nome from usuarios where lower(email)=lower($1)', [g.email]);
+        if (!u) return json(req, { erro: 'Este e-mail não tem acesso. Peça um convite ao dono da loja.' }, 403);
+        if (!u.nome && g.name) await q('update usuarios set nome=$1 where id=$2', [g.name, u.id]);
+        return json(req, { token: assinar({ uid: u.id, exp: Date.now() + 12 * 3600e3 }), nome: u.nome || g.name });
+      }
+      const rota = ROTAS[`${req.method} ${url.pathname}`];
+      if (!rota) return json(req, { ok: true, servico: 'Portal Peça & Pronto — API' });
+      if (url.pathname === '/api/config') return json(req, await rota());
+      const sess = lerSessao((req.headers.get('authorization') || '').replace(/^Bearer /, ''));
+      if (!sess) return json(req, { erro: 'login' }, 401);
+      return json(req, await rota(sess, url));
+    } catch (e) {
+      console.error(e);
+      return json(req, { erro: 'falha' }, 500);
+    }
+  },
+};

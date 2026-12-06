@@ -1,0 +1,126 @@
+// Portal Peça & Pronto — fase 1: login Google + telas de leitura com dados reais.
+const API = 'https://br-super-snow-bedc2d1d-portal.compute.c-9.us-east-2.aws.neon.tech';
+const MOCK = 'https://claude.ai/artifact/WmUS8b3kWbtGDNQa6Bj6gK';
+
+const guardar = { get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }, del(k) { try { localStorage.removeItem(k); } catch {} } };
+let TOKEN = guardar.get('pp_token');
+let EU = null;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const dt = (s) => (s ? new Date(s).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+const n = (x) => (x ?? 0).toLocaleString('pt-BR');
+const $app = () => document.getElementById('app');
+
+async function api(caminho, opts = {}) {
+  const r = await fetch(API + caminho, { ...opts, headers: { 'content-type': 'application/json', ...(TOKEN ? { authorization: 'Bearer ' + TOKEN } : {}), ...(opts.headers || {}) } });
+  if (r.status === 401) { sair(); throw new Error('login'); }
+  return r.json();
+}
+
+// ---------- menu (mesma organização do mock) ----------
+const GRUPOS = [
+  ['Vendas', [['Vendas, envios e lucro'], ['Análise de vendas e frete'], ['Expedição'], ['Devoluções']]],
+  ['Comunicação', [['Perguntas (IA)'], ['Respostas e automações'], ['Mensagens e reclamações']]],
+  ['Produtos', [['Produtos e fornecedores'], ['Estoque e compras'], ['Kits'], ['Fotos e capas'], ['Etiquetas (bot)', 'etiquetas']]],
+  ['Anúncios', [['Anúncios'], ['Cadastro via API'], ['Edição em massa'], ['Compatibilidade'], ['Multicontas e cópia'], ['Promoções e Ads'], ['Infrações e qualidade']]],
+  ['Financeiro', [['Financeiro e DRE'], ['Notas fiscais'], ['Fiscal (NCM)']]],
+  ['Métricas', [['Raio-X do anúncio'], ['Concorrência e mercado'], ['Relatórios']]],
+  ['Conta', [['Fila e histórico', 'fila'], ['Domínios', 'dominios'], ['Acessos e convites'], ['Admin (parâmetros)'], ['FAQ e links oficiais']]],
+];
+function grupoDa(rota) { for (const [g, it] of GRUPOS) if (it.some((i) => i[1] === rota)) return g; return null; }
+function topo(rota) {
+  const ag = grupoDa(rota);
+  const lojas = (EU?.lojas || []).map((l) => `<option>${esc(l.apelido)}</option>`).join('');
+  return `<header class="topo"><a class="marca" href="#painel"><span class="selo">P&amp;</span>Peça &amp; Pronto</a>
+    <div class="usuario">${lojas ? `<select aria-label="Loja">${lojas}</select>` : ''}<span>${esc(EU?.nome || EU?.email || '')}</span><button class="btn" onclick="sair()">Sair</button></div></header>
+  <nav class="menu" aria-label="Menu principal"><a href="#painel" class="${rota === 'painel' ? 'ativo' : ''}">Painel</a>
+  ${GRUPOS.map(([g, it]) => `<details><summary class="${g === ag ? 'ativo' : ''}">${g} ▾</summary><div class="sub">
+    ${it.map(([t, r]) => (r ? `<a href="#${r}">${t}</a>` : `<a class="em-breve" href="#em-breve">${t} · em breve</a>`)).join('')}</div></details>`).join('')}</nav>`;
+}
+document.addEventListener('click', (e) => { document.querySelectorAll('nav.menu details[open]').forEach((d) => { if (!d.contains(e.target) || e.target.closest('.sub a')) d.open = false; }); });
+document.addEventListener('toggle', (e) => { if (e.target.matches?.('nav.menu details') && e.target.open) document.querySelectorAll('nav.menu details[open]').forEach((d) => d !== e.target && (d.open = false)); }, true);
+
+// ---------- telas ----------
+const TELAS = {
+  async painel() {
+    const p = await api('/api/painel');
+    return `<div><h1>Painel</h1><div class="sub-titulo">Dados reais, somente leitura. Escrita no ML: ${p.escrita_global ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada (trava geral)</span>'}</div></div>
+    <div class="grade">
+      <div class="kpi"><span>Códigos no catálogo</span><strong>${n(p.catalogo.codigos)}</strong><small>${n(p.catalogo.anuncios)} anúncios</small></div>
+      <div class="kpi"><span>Etiquetas gravadas</span><strong>${n(p.etiquetas.gravadas)}</strong><small>${n(p.etiquetas.codigos)} códigos</small></div>
+      <div class="kpi"><span>Etiquetas a conferir</span><strong>${n(p.etiquetas.a_conferir)}</strong><small>${n(p.etiquetas.problema)} com problema</small></div>
+      <div class="kpi"><span>Fila do ML</span><strong>${n(p.fila.pendentes)}</strong><small>${n(p.fila.bloqueados)} bloqueados · ${n(p.fila.erros)} erros</small></div>
+      <div class="kpi"><span>Avisos do ML (24 h)</span><strong>${n(p.eventos.hoje)}</strong><small>último: ${dt(p.eventos.ultimo)}</small></div>
+    </div>
+    <div class="bloco"><h2>Minhas lojas</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Papel</th><th>Escrita no ML</th></tr></thead><tbody>
+      ${p.lojas.map((l) => `<tr><td>${esc(l.apelido)}</td><td>${esc(l.papel)}</td><td>${l.escrita_ativa ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada</span>'}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja liberada.</td></tr>'}
+    </tbody></table></div></div>
+    <div class="aviso">Portal em teste. As outras telas estão no mock e vão sendo ligadas aos dados aos poucos.</div>`;
+  },
+  async etiquetas() {
+    const l = await api('/api/etiquetas');
+    const cor = { confirmada: 'ok', corrigida: 'ok', lida: 'alerta', corrigir: 'erro', erro: 'erro' };
+    return `<div><h1>Etiquetas (bot)</h1><div class="sub-titulo">O que chegou pelo Telegram. Nada vai ao ML sem aprovação.</div></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Recebida</th><th>Código</th><th>Descrição</th><th>Linha</th><th>Anos</th><th>Portas</th><th>Confiança</th><th>Status</th></tr></thead><tbody>
+    ${l.map((e) => `<tr><td>${dt(e.recebido_em)}</td><td>${esc(e.codigo)}</td><td>${esc(e.texto_original)}</td><td>${esc(e.linha)}</td><td>${e.ano_ini ?? ''}${e.ano_fim ? '–' + e.ano_fim : e.ano_ini ? '+' : ''}</td><td>${esc(e.portas)}</td><td>${esc(e.confianca)}</td><td><span class="pill ${cor[e.status] || ''}">${esc(e.status)}</span></td></tr>`).join('') || '<tr><td colspan="8" class="vazio">Nenhuma etiqueta ainda.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async fila() {
+    const [f, h] = await Promise.all([api('/api/fila'), api('/api/historico')]);
+    const cor = { concluido: 'ok', pendente: 'alerta', bloqueado: '', erro: 'erro', executando: 'alerta' };
+    return `<div><h1>Fila e histórico</h1><div class="sub-titulo">Tudo que o sistema pediu ao ML e o que de fato foi feito.</div></div>
+    <div class="grade2">
+    <div class="bloco"><h2>Fila</h2><div class="tabela"><table><thead><tr><th>#</th><th>Quando</th><th>Tipo</th><th>Referência</th><th>Status</th><th>HTTP</th></tr></thead><tbody>
+      ${f.map((j) => `<tr><td>${j.id}</td><td>${dt(j.criado_em)}</td><td>${esc(j.tipo)}</td><td>${esc(j.referencia)}</td><td><span class="pill ${cor[j.status] || ''}">${esc(j.status)}</span></td><td>${j.http_status ?? ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Fila vazia.</td></tr>'}
+    </tbody></table></div></div>
+    <div class="bloco"><h2>Histórico (auditoria)</h2><div class="tabela"><table><thead><tr><th>#</th><th>Quando</th><th>Origem</th><th>Ação</th><th>HTTP</th></tr></thead><tbody>
+      ${h.map((a) => `<tr><td>${a.id}</td><td>${dt(a.em)}</td><td>${esc(a.origem)}</td><td>${esc(a.metodo)} ${esc(a.caminho)}</td><td>${a.http_status ?? ''}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Sem registros.</td></tr>'}
+    </tbody></table></div></div></div>`;
+  },
+  async dominios() {
+    const d = await api('/api/dominios');
+    if (d.erro) return `<h1>Domínios</h1><div class="aviso">Só o administrador do sistema vê esta tela.</div>`;
+    return `<div><h1>Domínios</h1><div class="sub-titulo">Aviso no Telegram 60, 30 e 7 dias antes de vencer.</div></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Domínio</th><th>Nosso</th><th>Registrador</th><th>Vence</th><th>Faltam</th><th>Obs.</th></tr></thead><tbody>
+    ${d.map((x) => `<tr><td>${esc(x.dominio)}${x.principal ? ' <span class="pill ok">principal</span>' : ''}</td><td>${x.nosso ? 'sim' : 'não'}</td><td>${esc(x.registrador)}</td><td>${x.vence_em ? new Date(x.vence_em + 'T12:00').toLocaleDateString('pt-BR') : '—'}</td><td><span class="pill ${x.dias_para_vencer < 30 ? 'erro' : x.dias_para_vencer < 60 ? 'alerta' : 'ok'}">${x.dias_para_vencer} dias</span></td><td>${esc(x.observacao)}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
+  },
+  async 'em-breve'() {
+    return `<h1>Em construção</h1><div class="aviso">Esta tela ainda não está ligada aos dados. Veja como ela vai ficar no <a href="${MOCK}" target="_blank" rel="noopener">mock do portal</a>.</div>`;
+  },
+};
+
+// ---------- login ----------
+async function telaLogin(msg) {
+  const c = await api('/api/config').catch(() => ({}));
+  $app().innerHTML = `<div class="login"><span class="selo" style="width:48px;height:48px;font-size:18px">P&amp;</span><h1>Peça &amp; Pronto</h1>
+    <div class="sub-titulo">Entre com a sua conta Google. Só entra quem foi convidado.</div><div id="gbtn"></div>
+    ${msg ? `<div class="aviso">${esc(msg)}</div>` : ''}${c.google_client_id ? '' : '<div class="aviso">Login com Google ainda não configurado.</div>'}</div>`;
+  if (!c.google_client_id) return;
+  const iniciar = () => {
+    if (!window.google?.accounts) return setTimeout(iniciar, 200);
+    google.accounts.id.initialize({ client_id: c.google_client_id, callback: async ({ credential }) => {
+      const r = await fetch(API + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ credential }) }).then((x) => x.json());
+      if (!r.token) return telaLogin(r.erro || 'Não foi possível entrar.');
+      TOKEN = r.token; guardar.set('pp_token', TOKEN); location.hash = '#painel'; rotear();
+    } });
+    google.accounts.id.renderButton(document.getElementById('gbtn'), { theme: 'outline', size: 'large', text: 'signin_with', locale: 'pt-BR' });
+  };
+  iniciar();
+}
+function sair() { TOKEN = null; EU = null; guardar.del('pp_token'); telaLogin(); }
+window.sair = sair;
+
+async function rotear() {
+  if (!TOKEN) return telaLogin();
+  try {
+    EU = EU || (await api('/api/me'));
+    const rota = (location.hash || '#painel').slice(1);
+    const tela = TELAS[rota] || TELAS.painel;
+    $app().innerHTML = topo(rota) + '<main><div class="carregando">Carregando…</div></main>';
+    $app().querySelector('main').innerHTML = await tela();
+  } catch (e) { if (e.message !== 'login') $app().insertAdjacentHTML('beforeend', '<main><div class="aviso">Não consegui carregar agora. Tente de novo.</div></main>'); }
+}
+window.addEventListener('hashchange', rotear);
+rotear();
