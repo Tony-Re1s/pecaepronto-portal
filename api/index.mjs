@@ -585,7 +585,7 @@ const ROTAS = {
         a as (update estoque_itens set qtd=qtd-$4, atualizado_em=now() where estoque_id=$1 and sku=$3 returning 1),
         b as (insert into estoque_itens (estoque_id, sku, descricao, qtd) values ($2,$3,$7,$4) on conflict (estoque_id, sku) do update set qtd=estoque_itens.qtd+excluded.qtd, atualizado_em=now() returning 1),
         m as (insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, emprestimo_id, usuario_id)
-              select $1::bigint,$3,-$4::numeric,'emprestimo_saida',$5,e.id,$6 from e union all select $2::bigint,$3,$4::numeric,'emprestimo_entrada',$5,e.id,$6 from e returning 1)
+              select $1::bigint,$3,-$4::numeric,'emprestimo_saida',$5,e.id,$6::bigint from e union all select $2::bigint,$3,$4::numeric,'emprestimo_entrada',$5,e.id,$6::bigint from e returning 1)
       select id::text id, (select count(*) from a) a, (select count(*) from b) b, (select count(*) from m) m from e`,
       [de, para, sku, qtd, String(b.referencia || '').slice(0, 200), u.uid, tem.descricao || '']);
     return { ok: true, id: r.id };
@@ -615,7 +615,7 @@ const ROTAS = {
         a as (update estoque_itens set qtd=qtd-$2, atualizado_em=now() where estoque_id=$3 and sku=$5 returning 1),
         b as (insert into estoque_itens (estoque_id, sku, qtd) values ($4,$5,$2) on conflict (estoque_id, sku) do update set qtd=estoque_itens.qtd+excluded.qtd, atualizado_em=now() returning 1),
         m as (insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, emprestimo_id, usuario_id)
-              select $3::bigint,$5,-$2::numeric,'devolucao_saida','devolução do empréstimo',e.id,$6 from e union all select $4::bigint,$5,$2::numeric,'devolucao_entrada','devolução do empréstimo',e.id,$6 from e returning 1)
+              select $3::bigint,$5,-$2::numeric,'devolucao_saida','devolução do empréstimo',e.id,$6::bigint from e union all select $4::bigint,$5,$2::numeric,'devolucao_entrada','devolução do empréstimo',e.id,$6::bigint from e returning 1)
       select (select count(*) from m) m`, [p.id, qtd, p.para, p.de, p.sku, u.uid]);
     return { ok: true };
   },
