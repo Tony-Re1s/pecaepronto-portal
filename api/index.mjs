@@ -2,6 +2,7 @@
 // Somente leitura nesta fase: nada é enviado ao Mercado Livre por aqui.
 import crypto from 'node:crypto';
 import https from 'node:https';
+import tls from 'node:tls';
 
 const DB = process.env.DATABASE_URL;
 const ORIGENS = [/^https:\/\/([a-z0-9-]+\.)?pecaepronto-portal\.pages\.dev$/, /^https:\/\/(www\.)?lojapecaepronto\.com\.br$/, /^http:\/\/localhost(:\d+)?$/];
@@ -94,7 +95,7 @@ const SEFAZ_SP = { 2: 'https://homologacao.nfe.fazenda.sp.gov.br/ws/nfestatusser
 function soap(url, xml, cred, action) {
   return new Promise((ok, falha) => {
     const u = new URL(url);
-    const r = https.request({ host: u.host, path: u.pathname, method: 'POST', key: cred.key, cert: cred.cert, timeout: 20000,
+    const r = https.request({ host: u.host, path: u.pathname, method: 'POST', key: cred.key, cert: cred.cert, ca: cred.ca, timeout: 20000,
       headers: { 'content-type': `application/soap+xml; charset=utf-8; action="${action}"` } }, (res) => {
       let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => ok({ status: res.statusCode, corpo: b }));
     });
@@ -108,7 +109,8 @@ async function certDaLoja(uid, loja) {
   const [c] = await q('select chave_cifrada, cadeia_pem from certificados where ml_user_id=$1 and ativo order by id desc limit 1', [l.id]);
   if (!c) return 'sem';
   if (!c.chave_cifrada) return 'reenviar';
-  return { key: (await decifrar(c.chave_cifrada)).toString('utf8'), cert: c.cadeia_pem };
+  const icp = (await cfg('sefaz_ca_pem')) || '';
+  return { key: (await decifrar(c.chave_cifrada)).toString('utf8'), cert: c.cadeia_pem, ca: icp ? [...tls.rootCertificates, icp] : undefined };
 }
 
 // ---------- rotas ----------
@@ -189,6 +191,38 @@ const ROTAS = {
       return { ambiente: amb === 2 ? 'homologação' : 'produção', http: r.status, cStat: tag('cStat'), xMotivo: tag('xMotivo'), dhRecbto: tag('dhRecbto'), tMed: tag('tMed'), ms: Date.now() - t0,
         trecho: tag('cStat') ? null : r.corpo.slice(0, 300) };
     } catch (e) { return { erro: 'conexão', detalhe: String(e.code || e.message).slice(0, 200), ms: Date.now() - t0 }; }
+  },
+  async 'GET /api/sefaz/cadeia'(u, url) {
+    const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
+    if (!me?.admin_sistema) return { erro: 'só admin' };
+    const host = url.searchParams.get('amb') === '1' ? 'nfe.fazenda.sp.gov.br' : 'homologacao.nfe.fazenda.sp.gov.br';
+    return new Promise((ok) => {
+      const so = tls.connect({ host, port: 443, servername: host, rejectUnauthorized: false, timeout: 15000 }, () => {
+        const out = []; let c = so.getPeerCertificate(true); const vistos = new Set();
+        while (c && c.raw && !vistos.has(c.fingerprint256)) {
+          vistos.add(c.fingerprint256);
+          out.push({ cn: c.subject?.CN, emissor: c.issuer?.CN, ate: c.valid_to, sha256: c.fingerprint256, pem: `-----BEGIN CERTIFICATE-----\n${c.raw.toString('base64').match(/.{1,64}/g).join('\n')}\n-----END CERTIFICATE-----\n` });
+          c = c.issuerCertificate;
+        }
+        so.end(); ok({ host, autorizado: so.authorized, erro_tls: so.authorizationError || null, cadeia: out });
+      });
+      so.on('error', (e) => ok({ erro: String(e.code || e.message) }));
+      so.on('timeout', () => { so.destroy(); ok({ erro: 'timeout' }); });
+    });
+  },
+  async 'POST /api/sefaz/instalar-raiz'(u) {
+    // baixa a raiz ICP-Brasil v10 do site oficial do ITI (HTTPS verificado) e só instala se ela assinar a cadeia da SEFAZ-SP
+    const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
+    if (!me?.admin_sistema) return { erro: 'só admin' };
+    const r = await fetch('https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv10.crt');
+    if (!r.ok) return { erro: 'download ' + r.status };
+    const raiz = new crypto.X509Certificate(Buffer.from(await r.arrayBuffer()));
+    if (!/CN=Autoridade Certificadora Raiz Brasileira v10/.test(raiz.subject) || !raiz.verify(raiz.publicKey)) return { erro: 'raiz inesperada', subject: raiz.subject };
+    const cad = await ROTAS['GET /api/sefaz/cadeia'](u, new URL('http://x/?amb=2'));
+    const inter = cad.cadeia?.find((c) => c.emissor === 'Autoridade Certificadora Raiz Brasileira v10');
+    if (!inter || !new crypto.X509Certificate(inter.pem).verify(raiz.publicKey)) return { erro: 'raiz não assina a cadeia da SEFAZ' };
+    await q(`insert into app_config(chave,valor,atualizado_em) values('sefaz_ca_pem',$1,now()) on conflict (chave) do update set valor=excluded.valor, atualizado_em=now()`, [raiz.toString()]);
+    return { ok: true, raiz: raiz.subject.split('\n').find((x) => x.startsWith('CN=')), sha256: raiz.fingerprint256, valida_ate: raiz.validTo };
   },
   async 'GET /api/dominios'(u) {
     const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
