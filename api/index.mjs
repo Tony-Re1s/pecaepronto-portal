@@ -311,6 +311,12 @@ const ROTAS = {
     return q(`select n.id, n.empresa_id::text empresa, n.criado_em, n.ambiente, n.serie, n.numero, n.chave, n.status, n.cstat, n.xmotivo, n.protocolo
               from nfe n join empresas e on e.id=n.empresa_id where e.dono_id=$1 order by n.id desc limit 20`, [u.uid]);
   },
+  async 'GET /api/nfe/xml'(u, url) {
+    const [n] = await q(`select n.xml_enviado, n.xml_retorno, n.protocolo, n.status, n.ambiente from nfe n join empresas e on e.id=n.empresa_id where n.id=$1 and e.dono_id=$2`, [url.searchParams.get('id'), u.uid]);
+    if (!n) return { erro: 'Nota não encontrada.' };
+    const dh = ((n.xml_retorno || '').match(/<infProt[\s\S]*?<dhRecbto>([^<]*)<\/dhRecbto>/) || [])[1] || null;
+    return { xml: n.xml_enviado, protocolo: n.protocolo, dhRecbto: dh, status: n.status, ambiente: n.ambiente };
+  },
   async 'POST /api/nfe/teste'(u, url, req) {
     const b = await req.json().catch(() => ({}));
     const c = await certDaEmpresa(u.uid, b.empresa);

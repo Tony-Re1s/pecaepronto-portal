@@ -175,7 +175,7 @@ function prepararCert() {
   };
   const listarNfe = async () => { const el = document.getElementById('lnfe'); if (!el) return; const l = await api('/api/nfe');
     const nome = (id) => esc(window.__EMPC?.empresas.find((e) => e.id === id)?.dados?.xNome || '');
-    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${nome(n.empresa)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
+    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${nome(n.empresa)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}${n.status === 'autorizada' ? ` <a href="#danfe-${esc(n.id)}" target="_blank" rel="noopener">DANFE</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
   listarNfe();
   const bn = document.getElementById('btnfe');
   bn.onclick = async () => {
@@ -246,6 +246,48 @@ function prepararEmpresa() {
   });
 }
 
+// ---------- DANFE (gerado no navegador a partir do XML autorizado) ----------
+async function montarDanfe(id) {
+  const r = await api('/api/nfe/xml?id=' + encodeURIComponent(id));
+  if (r.erro) return `<div class="aviso erro">${esc(r.erro)}</div>`;
+  const doc = new DOMParser().parseFromString(r.xml, 'text/xml');
+  const g = (sel, base = doc) => base.getElementsByTagName(sel)[0]?.textContent || '';
+  const no = (sel, base = doc) => base.getElementsByTagName(sel)[0];
+  const inf = no('infNFe'), chave = (inf.getAttribute('Id') || '').slice(3);
+  const emit = no('emit'), dest = no('dest'), tot = no('ICMSTot');
+  const end = (b, tag) => { const e = no(tag, b); return e ? `${esc(g('xLgr', e))}, ${esc(g('nro', e))}${g('xCpl', e) ? ' ' + esc(g('xCpl', e)) : ''} · ${esc(g('xBairro', e))} · ${esc(g('xMun', e))}/${esc(g('UF', e))} · CEP ${esc(g('CEP', e).replace(/(\d{5})(\d{3})/, '$1-$2'))}` : ''; };
+  const doc14 = (c) => c.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
+  const money = (v) => Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+  const dhE = new Date(g('dhEmi')).toLocaleString('pt-BR');
+  const chaveF = chave.replace(/(\d{4})(?=\d)/g, '$1 ');
+  const itens = [...doc.getElementsByTagName('det')].map((d) => `<tr><td>${esc(g('cProd', d))}</td><td>${esc(g('xProd', d))}</td><td>${esc(g('NCM', d))}</td><td>${esc((g('CSOSN', d) ? g('orig', d) + g('CSOSN', d) : g('CST', d)))}</td><td>${esc(g('CFOP', d))}</td><td>${esc(g('uCom', d))}</td><td class="n">${Number(g('qCom', d)).toLocaleString('pt-BR')}</td><td class="n">${money(g('vUnCom', d))}</td><td class="n">${money(g('vProd', d))}</td></tr>`).join('');
+  setTimeout(() => { if (window.JsBarcode) JsBarcode('#barra', chave, { format: 'CODE128C', displayValue: false, height: 46, margin: 0, width: 1.1 }); else { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js'; sc.onload = () => JsBarcode('#barra', chave, { format: 'CODE128C', displayValue: false, height: 46, margin: 0, width: 1.1 }); document.head.appendChild(sc); } }, 0);
+  const homolog = r.ambiente === 2;
+  return `<div class="danfe-barra"><button class="btn primario" onclick="window.print()">Imprimir / salvar PDF</button></div>
+  <div class="danfe">${homolog ? '<div class="marca-dagua">SEM VALOR FISCAL<br><small>Emitida em ambiente de homologação</small></div>' : ''}
+    <div class="dx canhoto"><div>RECEBEMOS DE ${esc(g('xNome', emit))} OS PRODUTOS CONSTANTES DA NOTA FISCAL INDICADA AO LADO</div><div class="dx-n"><b>NF-e</b><br>Nº ${esc(g('nNF').padStart(9, '0').replace(/(\d{3})(\d{3})(\d{3})/, '$1.$2.$3'))}<br>Série ${esc(g('serie'))}</div></div>
+    <div class="dx topo-d">
+      <div class="emit"><b>${esc(g('xNome', emit))}</b><br>${end(emit, 'enderEmit')}${g('fone', emit) ? '<br>Fone ' + esc(g('fone', emit)) : ''}</div>
+      <div class="tit"><b>DANFE</b><br><small>Documento Auxiliar da Nota Fiscal Eletrônica</small><br>${g('tpNF') === '1' ? '1 - Saída' : '0 - Entrada'}<br><b>Nº ${esc(g('nNF').padStart(9, '0').replace(/(\d{3})(\d{3})(\d{3})/, '$1.$2.$3'))}</b><br>Série ${esc(g('serie'))}</div>
+      <div class="chv"><svg id="barra"></svg><div class="lbl">CHAVE DE ACESSO</div><div class="mono">${chaveF}</div><div class="lbl">Consulta de autenticidade no portal nacional da NF-e www.nfe.fazenda.gov.br/portal ou no site da Sefaz autorizadora</div></div>
+    </div>
+    <div class="dx grid2"><div><div class="lbl">NATUREZA DA OPERAÇÃO</div>${esc(g('natOp'))}</div><div><div class="lbl">PROTOCOLO DE AUTORIZAÇÃO DE USO</div>${esc(r.protocolo || '')} ${r.dhRecbto ? '· ' + new Date(r.dhRecbto).toLocaleString('pt-BR') : ''}</div></div>
+    <div class="dx grid3"><div><div class="lbl">INSCRIÇÃO ESTADUAL</div>${esc(g('IE', emit))}</div><div><div class="lbl">INSC. ESTADUAL DO SUBST. TRIB.</div>&nbsp;</div><div><div class="lbl">CNPJ</div>${esc(doc14(g('CNPJ', emit)))}</div></div>
+    <h4>DESTINATÁRIO / REMETENTE</h4>
+    <div class="dx grid3"><div class="span2"><div class="lbl">NOME / RAZÃO SOCIAL</div>${esc(g('xNome', dest))}</div><div><div class="lbl">CNPJ / CPF</div>${esc(g('CNPJ', dest) ? doc14(g('CNPJ', dest)) : g('CPF', dest))}</div>
+      <div class="span2"><div class="lbl">ENDEREÇO</div>${end(dest, 'enderDest')}</div><div><div class="lbl">DATA DE EMISSÃO</div>${esc(dhE)}</div>
+      <div><div class="lbl">INSCRIÇÃO ESTADUAL</div>${esc(g('IE', dest))}</div></div>
+    <h4>CÁLCULO DO IMPOSTO</h4>
+    <div class="dx grid5">${[['BASE DE CÁLC. DO ICMS', 'vBC'], ['VALOR DO ICMS', 'vICMS'], ['BASE CÁLC. ICMS ST', 'vBCST'], ['VALOR DO ICMS ST', 'vST'], ['V. TOTAL PRODUTOS', 'vProd'], ['VALOR DO FRETE', 'vFrete'], ['VALOR DO SEGURO', 'vSeg'], ['DESCONTO', 'vDesc'], ['OUTRAS DESPESAS', 'vOutro'], ['V. TOTAL DA NOTA', 'vNF']].map(([l, t]) => `<div><div class="lbl">${l}</div><div class="n">${money(g(t, tot))}</div></div>`).join('')}</div>
+    <h4>TRANSPORTADOR / VOLUMES TRANSPORTADOS</h4>
+    <div class="dx"><div class="lbl">MODALIDADE DO FRETE</div>${{ 0: '0 - Por conta do remetente', 1: '1 - Por conta do destinatário', 2: '2 - Por conta de terceiros', 9: '9 - Sem ocorrência de transporte' }[g('modFrete')] || esc(g('modFrete'))}</div>
+    <h4>DADOS DOS PRODUTOS / SERVIÇOS</h4>
+    <table class="itens"><thead><tr><th>CÓDIGO</th><th>DESCRIÇÃO</th><th>NCM/SH</th><th>CSOSN</th><th>CFOP</th><th>UN</th><th>QTD</th><th>V. UNIT.</th><th>V. TOTAL</th></tr></thead><tbody>${itens}</tbody></table>
+    <h4>DADOS ADICIONAIS</h4>
+    <div class="dx"><div class="lbl">INFORMAÇÕES COMPLEMENTARES</div>${esc(g('infCpl'))}${g('CRT', emit) === '4' ? '<br>Documento emitido por MEI (Simples Nacional).' : ''}</div>
+  </div>`;
+}
+
 // ---------- login ----------
 async function telaLogin(msg) {
   const c = await api('/api/config').catch(() => ({}));
@@ -272,6 +314,7 @@ async function rotear() {
   try {
     EU = EU || (await api('/api/me'));
     const rota = (location.hash || '#painel').slice(1);
+    if (rota.startsWith('danfe-')) { document.body.classList.add('modo-danfe'); $app().innerHTML = '<div class="carregando">Montando DANFE…</div>'; $app().innerHTML = await montarDanfe(rota.slice(6)); return; }
     const tela = TELAS[rota] || TELAS.painel;
     $app().innerHTML = topo(rota) + '<main><div class="carregando">Carregando…</div></main>';
     $app().querySelector('main').innerHTML = await tela();
