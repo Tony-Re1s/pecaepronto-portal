@@ -99,6 +99,8 @@ const TELAS = {
       <label>Senha do certificado<input type="password" name="senha" required autocomplete="new-password"></label>
       <button class="btn primario" type="submit">Conferir e salvar</button><div id="mcert"></div></form>`
       : '<div class="aviso">Só o dono da loja pode enviar o certificado.</div>'}</div>
+    ${lojas.length ? `<div class="bloco"><h2>Teste de conexão com a SEFAZ-SP</h2><div class="sub-titulo">Só pergunta se o serviço está no ar, usando o certificado. Não emite nota.</div>
+      <p><button class="btn primario" id="btsefaz" type="button">Testar homologação</button></p><div id="msefaz"></div></div>` : ''}
     <div class="bloco"><h2>Certificados enviados</h2><div class="tabela"><table><thead><tr><th>Enviado</th><th>Titular</th><th>CNPJ</th><th>Válido até</th><th>Situação</th><th>Por</th></tr></thead><tbody>
     ${lista.map((c) => { const f = dias(c.valido_ate); return `<tr><td>${dt(c.enviado_em)}</td><td>${esc(c.titular)}</td><td>${esc(c.cnpj)}</td><td>${d(c.valido_ate)}${f != null ? ` <span class="pill ${f < 30 ? 'erro' : f < 60 ? 'alerta' : 'ok'}">${f} dias</span>` : ''}</td><td>${c.ativo ? '<span class="pill ok">em uso</span>' : '<span class="pill">substituído</span>'}</td><td>${esc(c.enviado_por)}</td></tr>`; }).join('') || '<tr><td colspan="6" class="vazio">Nenhum certificado enviado.</td></tr>'}
     </tbody></table></div></div>`;
@@ -114,6 +116,16 @@ function carregarForge() {
     sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/forge/1.3.1/forge.min.js'; sc.onload = ok; sc.onerror = falha; document.head.appendChild(sc); });
 }
 function prepararCert() {
+  const bs = document.getElementById('btsefaz');
+  if (bs) bs.onclick = async () => {
+    const m = document.getElementById('msefaz'), loja = document.querySelector('#fcert select[name=loja]')?.value;
+    bs.disabled = true; m.innerHTML = '<div class="aviso">Conectando na SEFAZ-SP (homologação)…</div>';
+    try {
+      const r = await api('/api/sefaz/status?amb=2&loja=' + encodeURIComponent(loja));
+      m.innerHTML = r.cStat ? `<div class="aviso ${r.cStat === '107' ? 'ok' : 'erro'}">SEFAZ respondeu: <b>${esc(r.cStat)} — ${esc(r.xMotivo)}</b> · ambiente ${esc(r.ambiente)} · ${esc(r.ms)} ms</div>`
+        : `<div class="aviso erro">${esc(r.erro || 'Sem resposta')}${r.detalhe ? ' · ' + esc(r.detalhe) : ''}${r.http ? ' · HTTP ' + esc(r.http) : ''}</div>`;
+    } catch { m.innerHTML = '<div class="aviso erro">Falhou. Tente de novo.</div>'; } finally { bs.disabled = false; }
+  };
   const f = document.getElementById('fcert'); if (!f) return;
   const msg = (t, tipo = '') => { document.getElementById('mcert').innerHTML = `<div class="aviso ${tipo}">${esc(t)}</div>`; };
   f.addEventListener('submit', async (ev) => {
