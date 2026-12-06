@@ -183,10 +183,15 @@ function soap(url, xml, cred, action) {
     r.on('timeout', () => r.destroy(new Error('timeout'))); r.on('error', falha); r.end(xml);
   });
 }
+// Empresa que a pessoa pode EDITAR: a que ela criou, ou a vinculada a uma loja em que ela é dona ou sócia.
 async function empresaDo(uid, id) {
-  const [e] = await q('select id, dados from empresas where id=$1 and dono_id=$2', [id, uid]);
+  if (!/^\d{1,18}$/.test(String(id || ''))) return null;
+  const [e] = await q(`select e.id, e.dados from empresas e where e.id=$1 and (e.dono_id=$2 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id
+    where l.empresa_id=e.id and a.usuario_id=$2 and a.papel in ('dono','socio')))`, [id, uid]);
   return e || null;
 }
+// Empresa que a pessoa pode VER: a dela, ou a vinculada a qualquer loja a que ela tem acesso. n = posição do parâmetro do usuário.
+const EMP_VISIVEL = (n) => `(e.dono_id=$${n} or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$${n}))`;
 function empresaCompleta(d) {
   if (d?.tipo === 'cpf') return { pode: false, falta: [], motivo: 'CPF — não emite nota fiscal' };
   const req = [['cnpj', 14, 'CNPJ'], ['ie', 2, 'Inscrição estadual'], ['xNome', 2, 'Razão social'], ['xLgr', 2, 'Rua'], ['nro', 1, 'Número'], ['xBairro', 2, 'Bairro'], ['cMun', 7, 'Código do município'], ['xMun', 2, 'Cidade'], ['CEP', 8, 'CEP']];
@@ -293,7 +298,7 @@ const ROTAS = {
   },
   async 'GET /api/certificado'(u) {
     return q(`select c.id, c.empresa_id::text empresa, c.nome_arquivo, c.titular, c.cnpj, c.valido_de, c.valido_ate, c.enviado_em, c.ativo, us.nome enviado_por
-              from certificados c join empresas e on e.id=c.empresa_id left join usuarios us on us.id=c.enviado_por where e.dono_id=$1 order by c.id desc limit 30`, [u.uid]);
+              from certificados c join empresas e on e.id=c.empresa_id left join usuarios us on us.id=c.enviado_por where ${EMP_VISIVEL(1)} order by c.id desc limit 30`, [u.uid]);
   },
   async 'POST /api/certificado'(u, url, req) {
     const b = await req.json();
@@ -391,14 +396,26 @@ const ROTAS = {
     return { ok: true, raiz: raiz.subject.split('\n').find((x) => x.startsWith('CN=')), sha256: raiz.fingerprint256, valida_ate: raiz.validTo };
   },
   async 'GET /api/empresas'(u) {
-    const emps = await q('select id::text, dados, atualizado_em from empresas where dono_id=$1 order by id', [u.uid]);
-    const lojas = (await lojasDo(u.uid)).filter((l) => DONOS.includes(l.papel));
-    const vinc = lojas.length ? await q('select ml_user_id::text id, empresa_id::text empresa, desconectada_em from lojas where ml_user_id = any($1::bigint[])', [lojas.map((l) => l.id)]) : [];
-    const certs = await q(`select distinct on (c.empresa_id) c.empresa_id::text empresa, c.valido_ate from certificados c join empresas e on e.id=c.empresa_id where e.dono_id=$1 and c.ativo order by c.empresa_id, c.id desc`, [u.uid]);
+    const lojas = await lojasDo(u.uid);
+    const info = lojas.length ? await q('select ml_user_id::text id, empresa_id::text empresa, desconectada_em from lojas where ml_user_id = any($1::bigint[])', [lojas.map((l) => l.id)]) : [];
+    const emps = await q(`select e.id::text, e.dados, e.atualizado_em, e.dono_id=$1 minha,
+        (e.dono_id=$1 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$1 and a.papel in ('dono','socio'))) pode_editar
+        from empresas e where ${EMP_VISIVEL(1)} order by e.id`, [u.uid]);
+    const certs = emps.length ? await q(`select distinct on (c.empresa_id) c.empresa_id::text empresa, c.valido_ate from certificados c where c.empresa_id = any($1::bigint[]) and c.ativo order by c.empresa_id, c.id desc`, [emps.map((e) => e.id)]) : [];
     return {
-      empresas: emps.map((e) => ({ id: e.id, dados: e.dados, situacao: empresaCompleta(e.dados), certificado: certs.find((c) => c.empresa === e.id) || null })),
-      lojas: lojas.map((l) => { const v = vinc.find((x) => x.id === l.id); return { id: l.id, apelido: l.apelido, papel: l.papel, empresa: v?.empresa || null, desconectada_em: v?.desconectada_em || null }; }),
+      empresas: emps.map((e) => ({ id: e.id, dados: e.dados, minha: e.minha, pode_editar: e.pode_editar, situacao: empresaCompleta(e.dados), certificado: certs.find((c) => c.empresa === e.id) || null })),
+      lojas: lojas.map((l) => { const v = info.find((x) => x.id === l.id); return { id: l.id, apelido: l.apelido, papel: l.papel, empresa: v?.empresa || null, desconectada_em: v?.desconectada_em || null }; }),
     };
+  },
+  // Busca de novo no Mercado Livre os dados da empresa da loja (pela fila; o mlauth grava em até 1 minuto).
+  async 'POST /api/lojas/recarregar'(u, url, req) {
+    const b = await req.json();
+    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja) && DONOS.includes(l.papel));
+    if (!loja) return { erro: 'Só o dono ou um sócio da loja pode recarregar.' };
+    await q(`insert into ml_jobs (tipo, metodo, caminho, status, ml_user_id, usuario_id)
+             select 'importar_empresa', 'GET', '/users/me', 'pendente', $1::bigint, $2::bigint
+             where not exists (select 1 from ml_jobs where ml_user_id=$1::bigint and tipo='importar_empresa' and status in ('pendente','executando'))`, [loja.id, u.uid]);
+    return { ok: true };
   },
   async 'POST /api/empresas'(u, url, req) {
     const b = await req.json();
@@ -414,7 +431,7 @@ const ROTAS = {
     let id = b.id;
     if (id) {
       if (!(await empresaDo(u.uid, id))) return { erro: 'Empresa não encontrada.' };
-      await q('update empresas set dados=$1, atualizado_em=now() where id=$2 and dono_id=$3', [JSON.stringify(dados), id, u.uid]);
+      await q('update empresas set dados=$1, atualizado_em=now() where id=$2', [JSON.stringify({ ...(await empresaDo(u.uid, id)).dados, ...dados }), id]);
     } else {
       [{ id }] = await q('insert into empresas(dono_id, dados) values ($1,$2) returning id::text', [u.uid, JSON.stringify(dados)]);
     }
@@ -422,8 +439,8 @@ const ROTAS = {
   },
   async 'POST /api/lojas/vincular'(u, url, req) {
     const b = await req.json();
-    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja) && DONOS.includes(l.papel));
-    if (!loja) return { erro: 'Só o dono da loja pode vincular.' };
+    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja) && l.papel === 'dono');
+    if (!loja) return { erro: 'Só o dono da loja pode trocar a empresa vinculada.' };
     if (b.empresa && !(await empresaDo(u.uid, b.empresa))) return { erro: 'Empresa não encontrada.' };
     await q('update lojas set empresa_id=$1 where ml_user_id=$2', [b.empresa || null, loja.id]);
     return { ok: true };
@@ -443,10 +460,10 @@ const ROTAS = {
   },
   async 'GET /api/nfe'(u) {
     return q(`select n.id, n.empresa_id::text empresa, n.criado_em, n.ambiente, n.serie, n.numero, n.chave, n.status, n.cstat, n.xmotivo, n.protocolo
-              from nfe n join empresas e on e.id=n.empresa_id where e.dono_id=$1 order by n.id desc limit 20`, [u.uid]);
+              from nfe n join empresas e on e.id=n.empresa_id where ${EMP_VISIVEL(1)} order by n.id desc limit 20`, [u.uid]);
   },
   async 'GET /api/nfe/xml'(u, url) {
-    const [n] = await q(`select n.xml_enviado, n.xml_retorno, n.protocolo, n.status, n.ambiente from nfe n join empresas e on e.id=n.empresa_id where n.id=$1 and e.dono_id=$2`, [url.searchParams.get('id'), u.uid]);
+    const [n] = await q(`select n.xml_enviado, n.xml_retorno, n.protocolo, n.status, n.ambiente from nfe n join empresas e on e.id=n.empresa_id where n.id=$1 and ${EMP_VISIVEL(2)}`, [url.searchParams.get('id'), u.uid]);
     if (!n) return { erro: 'Nota não encontrada.' };
     const dh = ((n.xml_retorno || '').match(/<infProt[\s\S]*?<dhRecbto>([^<]*)<\/dhRecbto>/) || [])[1] || null;
     const prot = ((n.xml_retorno || '').match(/<protNFe[\s\S]*?<\/protNFe>/) || [])[0] || '';
