@@ -89,14 +89,15 @@ async function verificarGoogle(idToken) {
 function cors(req) {
   const o = req.headers.get('origin') || '';
   return ORIGENS.some((r) => r.test(o))
-    ? { 'access-control-allow-origin': o, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' }
+    ? { 'access-control-allow-origin': o, 'access-control-allow-headers': 'authorization, content-type, x-loja', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' }
     : {};
 }
 const json = (req, data, status = 200) => Response.json(data, { status, headers: cors(req) });
 
-async function lojasDo(uid) {
-  return q(`select l.ml_user_id::text id, l.apelido, l.escrita_ativa, a.papel
-            from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 order by l.apelido`, [uid]);
+// loja: filtra pela loja escolhida no topo do portal (cabeçalho X-Loja); sem ela, todas as lojas da pessoa.
+async function lojasDo(uid, loja = null) {
+  return q(`select l.ml_user_id::text id, coalesce(l.apelido, 'Loja ' || l.ml_user_id) apelido, l.escrita_ativa, a.papel
+            from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 and ($2::bigint is null or l.ml_user_id=$2::bigint) order by l.apelido`, [uid, loja]);
 }
 
 
@@ -258,7 +259,7 @@ const ROTAS = {
     return { ...me, lojas: await lojasDo(u.uid) };
   },
   async 'GET /api/painel'(u, url) {
-    const lojas = await lojasDo(u.uid);
+    const lojas = await lojasDo(u.uid, u.loja);
     const ids = lojas.map((l) => l.id);
     const [et] = await q(`select count(*) filter (where status in ('confirmada','corrigida'))::int gravadas,
         count(*) filter (where status='lida')::int a_conferir, count(*) filter (where status in ('corrigir','erro'))::int problema,
@@ -274,19 +275,19 @@ const ROTAS = {
   },
   async 'GET /api/etiquetas'(u) {
     // cada usuário vê só as etiquetas enviadas para as lojas a que ele tem acesso
-    const ids = (await lojasDo(u.uid)).map((l) => l.id);
+    const ids = (await lojasDo(u.uid, u.loja)).map((l) => l.id);
     return q(`select e.id, e.recebido_em, e.enviado_por, e.codigo, e.ean, e.texto_original, e.tipo, e.montadora, e.veiculos, e.ano_ini, e.ano_fim, e.portas,
               e.comprimento_m, e.perfil, e.linha, e.confianca, e.status
               from etiquetas e join bot_usuarios b on b.chat_id=e.chat_id
               where b.ml_user_id = any($1::bigint[]) order by e.recebido_em desc limit 200`, [ids]);
   },
   async 'GET /api/fila'(u) {
-    const ids = (await lojasDo(u.uid)).map((l) => l.id);
+    const ids = (await lojasDo(u.uid, u.loja)).map((l) => l.id);
     return q(`select id, criado_em, tipo, referencia, metodo, status, tentativas, http_status, concluido_em
               from ml_jobs where ml_user_id = any($1::bigint[]) order by id desc limit 100`, [ids]);
   },
   async 'GET /api/historico'(u) {
-    const ids = (await lojasDo(u.uid)).map((l) => l.id);
+    const ids = (await lojasDo(u.uid, u.loja)).map((l) => l.id);
     return q(`select id, em, origem, metodo, caminho, http_status, desfeito_em
               from auditoria where ml_user_id = any($1::bigint[]) order by id desc limit 100`, [ids]);
   },
@@ -681,6 +682,8 @@ export default {
       if (!sess) return json(req, { erro: 'login' }, 401);
       // usuário removido perde o acesso na hora, mesmo com sessão ainda válida
       if (!(await q('select 1 from usuarios where id=$1', [sess.uid])).length) return json(req, { erro: 'login' }, 401);
+      const xl = req.headers.get('x-loja') || '';
+      sess.loja = /^\d{1,20}$/.test(xl) ? xl : null;
       return json(req, await rota(sess, url, req));
     } catch (e) {
       console.error(e);

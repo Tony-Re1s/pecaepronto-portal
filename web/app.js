@@ -12,8 +12,10 @@ const dt = (s) => (s ? new Date(s).toLocaleString('pt-BR', { dateStyle: 'short',
 const n = (x) => (x ?? 0).toLocaleString('pt-BR');
 const $app = () => document.getElementById('app');
 
+// loja escolhida no topo (vale para painel, etiquetas, fila e histórico); vazio = todas as lojas
+function lojaSel() { try { const v = localStorage.getItem('pp_loja') || ''; return (EU?.lojas || []).some((l) => l.id === v) ? v : ''; } catch { return ''; } }
 async function api(caminho, opts = {}) {
-  const r = await fetch(API + caminho, { ...opts, headers: { 'content-type': 'application/json', ...(TOKEN ? { authorization: 'Bearer ' + TOKEN } : {}), ...(opts.headers || {}) } });
+  const r = await fetch(API + caminho, { ...opts, headers: { 'content-type': 'application/json', ...(TOKEN ? { authorization: 'Bearer ' + TOKEN } : {}), ...(lojaSel() ? { 'x-loja': lojaSel() } : {}), ...(opts.headers || {}) } });
   if (r.status === 401) { sair(); throw new Error('login'); }
   return r.json();
 }
@@ -47,9 +49,10 @@ function meuNivel() {
 function grupoDa(rota) { for (const [g, it] of GRUPOS) if (it.some((i) => i[1] === rota)) return g; return null; }
 function topo(rota) {
   const ag = grupoDa(rota);
-  const lojas = (EU?.lojas || []).map((l) => `<option>${esc(l.apelido)}</option>`).join('');
+  const ls = EU?.lojas || [], sel = lojaSel();
+  const lojas = ls.length ? (ls.length > 1 ? `<option value="" ${sel ? '' : 'selected'}>Todas as lojas</option>` : '') + ls.map((l) => `<option value="${esc(l.id)}" ${l.id === sel ? 'selected' : ''}>${esc(l.apelido)} · ${esc(NOME_PAPEL[l.papel] || l.papel)}</option>`).join('') : '';
   return `<header class="topo"><a class="marca" href="#painel"><span class="selo">P&amp;</span>Peça &amp; Pronto</a>
-    <div class="usuario">${lojas ? `<select aria-label="Loja">${lojas}</select>` : ''}<span>${esc(EU?.nome || EU?.email || '')}</span><button class="btn" data-acao="sair">Sair</button></div></header>
+    <div class="usuario">${lojas ? `<select aria-label="Loja" id="sel-loja">${lojas}</select>` : ''}<span>${esc(EU?.nome || EU?.email || '')}</span><button class="btn" data-acao="sair">Sair</button></div></header>
   <nav class="menu" aria-label="Menu principal"><a href="#painel" class="${rota === 'painel' ? 'ativo' : ''}">Painel</a>
   ${GRUPOS.map(([g, todos]) => [g, todos.filter(([t]) => (MIN_TELA[t] || 1) <= meuNivel())]).filter(([, it]) => it.length).map(([g, it]) => `<details><summary class="${g === ag ? 'ativo' : ''}">${g} ▾</summary><div class="sub">
     ${it.map(([t, r]) => (r ? `<a href="#${r}">${t}</a>` : `<a class="em-breve" href="#em-breve">${t} · em breve</a>`)).join('')}</div></details>`).join('')}</nav>`;
@@ -475,3 +478,6 @@ async function rotear() {
 }
 window.addEventListener('hashchange', rotear);
 rotear();
+
+// troca de loja no topo
+document.addEventListener('change', (ev) => { if (ev.target.id !== 'sel-loja') return; try { localStorage.setItem('pp_loja', ev.target.value); } catch {} rotear(); });
