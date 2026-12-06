@@ -275,7 +275,13 @@ const ROTAS = {
     if (!loja || !(loja.papel === 'dono' || me?.admin_sistema)) return { erro: 'Só o dono da loja.' };
     const d = (v, n) => String(v || '').replace(/\D/g, '').slice(0, n);
     const txt = (v, n) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, n);
-    const e = { cnpj: d(b.cnpj, 14), xNome: txt(b.xNome, 60), xFant: txt(b.xFant, 60), ie: d(b.ie, 14), crt: [1, 2, 3, 4].includes(+b.crt) ? +b.crt : 4,
+    if (b.tipo === 'cpf') {
+      const e = { tipo: 'cpf', xNome: txt(b.xNome, 60), emite_nfe: false };
+      if (e.xNome.length < 2) return { erro: 'Informe o nome do titular.' };
+      await q(`insert into app_config(chave,valor,atualizado_em) values($1,$2,now()) on conflict (chave) do update set valor=excluded.valor, atualizado_em=now()`, ['emitente_' + loja.id, JSON.stringify(e)]);
+      return { ok: true, emitente: e };
+    }
+    const e = { tipo: 'cnpj', emite_nfe: true, cnpj: d(b.cnpj, 14), xNome: txt(b.xNome, 60), xFant: txt(b.xFant, 60), ie: d(b.ie, 14), crt: [1, 2, 3, 4].includes(+b.crt) ? +b.crt : 4,
       xLgr: txt(b.xLgr, 60), nro: txt(b.nro, 60), xCpl: txt(b.xCpl, 60), xBairro: txt(b.xBairro, 60), cMun: d(b.cMun, 7), xMun: txt(b.xMun, 60), UF: 'SP', CEP: d(b.CEP, 8),
       fone: d(b.fone, 14), email: txt(b.email, 60), contato: txt(b.contato, 60) };
     const falta = [['cnpj', 14], ['ie', 2], ['xNome', 2], ['xLgr', 2], ['nro', 1], ['xBairro', 2], ['cMun', 7], ['xMun', 2], ['CEP', 8]].filter(([k, n]) => (e[k] || '').length < n).map(([k]) => k);
@@ -294,6 +300,7 @@ const ROTAS = {
     if (!c) return { erro: 'Só o dono da loja.' };
     if (typeof c === 'string') return { erro: c === 'sem' ? 'Nenhum certificado enviado.' : 'Envie o certificado de novo.' };
     const emit = JSON.parse((await cfg('emitente_' + String(b.loja))) || 'null');
+    if (emit?.tipo === 'cpf') return { erro: 'Esta loja é de CPF: não emite nota fiscal.' };
     if (!emit?.cMun) return { erro: 'Endereço do emitente ainda não cadastrado.' };
     const serie = 1;
     const [{ n }] = await q(`select coalesce(max(numero),0)+1 n from nfe where ml_user_id=$1 and ambiente=2 and serie=$2`, [b.loja, serie]);

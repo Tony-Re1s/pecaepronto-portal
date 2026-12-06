@@ -116,7 +116,8 @@ const TELAS = {
     ${lojas.length ? `<div class="bloco"><h2>Dados da empresa (emitente das notas)</h2><div class="sub-titulo">Precisam ser iguais ao cadastro na SEFAZ (CADESP). O CEP preenche o endereço e o código do município.</div>
       <form id="femit" class="form-cert form-emit" autocomplete="off">
         <label>Loja (conta do Mercado Livre)<select name="loja">${lojas.map((l) => `<option value="${esc(l.id)}">${esc(l.apelido)}</option>`).join('')}</select></label>
-        <label>Razão social<input name="xNome" maxlength="60" required></label>
+        <label>Tipo da loja<select name="tipo"><option value="cnpj">CNPJ — emite nota fiscal</option><option value="cpf">CPF — não emite nota fiscal</option></select></label>
+        <label>Razão social / nome do titular<input name="xNome" maxlength="60" required></label>
         <label>Nome fantasia<input name="xFant" maxlength="60"></label>
         <label>CNPJ<input name="cnpj" inputmode="numeric" required></label>
         <label>Inscrição estadual<input name="ie" inputmode="numeric" required></label>
@@ -159,7 +160,7 @@ function prepararCert() {
   listarNfe();
   const ec = document.getElementById('empcert');
   if (ec) api('/api/emitente?loja=' + encodeURIComponent(lojaSel() || (EU?.lojas || [])[0]?.id)).then((r) => { const e = r.emitente;
-    ec.innerHTML = e ? `Empresa desta loja: <b>${esc(e.xNome)}</b> · CNPJ ${esc(e.cnpj)} · IE ${esc(e.ie)} · <a href="#empresas">ver/editar em Empresas e lojas</a>` : 'Esta loja ainda não tem empresa cadastrada. <a href="#empresas">Cadastrar em Empresas e lojas</a>'; });
+    ec.innerHTML = e?.tipo === 'cpf' ? 'Esta loja é de <b>CPF</b> e não emite nota fiscal. <a href="#empresas">Alterar em Empresas e lojas</a>' : e ? `Empresa desta loja: <b>${esc(e.xNome)}</b> · CNPJ ${esc(e.cnpj)} · IE ${esc(e.ie)} · <a href="#empresas">ver/editar em Empresas e lojas</a>` : 'Esta loja ainda não tem empresa cadastrada. <a href="#empresas">Cadastrar em Empresas e lojas</a>'; });
   const bn = document.getElementById('btnfe');
   if (bn) bn.onclick = async () => {
     const m = document.getElementById('mnfe'); bn.disabled = true; m.innerHTML = '<div class="aviso">Montando, assinando e enviando a nota para a SEFAZ-SP…</div>';
@@ -203,9 +204,14 @@ function prepararCert() {
 
 function prepararEmpresa() {
   const fe = document.getElementById('femit'); if (!fe) return;
-  const carregar = () => { [...fe.elements].forEach((el) => { if (el.name && el.name !== 'loja' && el.tagName !== 'BUTTON') el.value = el.name === 'crt' ? '4' : ''; });
+  const carregar = () => { [...fe.elements].forEach((el) => { if (el.name && el.name !== 'loja' && el.tagName !== 'BUTTON') el.value = el.name === 'crt' ? '4' : el.name === 'tipo' ? 'cnpj' : ''; });
     api('/api/emitente?loja=' + encodeURIComponent(fe.loja.value)).then((r) => { const v = r.emitente || { ...(r.sugestao || {}) };
-      for (const [k, val] of Object.entries(v)) if (fe[k] && k !== 'loja' && val != null) fe[k].value = val; }); };
+      for (const [k, val] of Object.entries(v)) if (fe[k] && k !== 'loja' && val != null) fe[k].value = val;
+      fe.tipo.value = v.tipo || 'cnpj'; ajustarTipo(); }); };
+  const ajustarTipo = () => { const cpf = fe.tipo.value === 'cpf';
+    [...fe.elements].forEach((el) => { if (!el.name || ['loja', 'tipo', 'xNome'].includes(el.name) || el.tagName === 'BUTTON') return;
+      el.closest('label').style.display = cpf ? 'none' : ''; if (el.hasAttribute('required') || el.dataset.req) { el.dataset.req = '1'; el.required = !cpf; } }); };
+  fe.tipo.addEventListener('change', ajustarTipo);
   fe.loja.addEventListener('change', carregar); carregar();
     fe.CEP.addEventListener('blur', async () => {
       const cep = fe.CEP.value.replace(/\D/g, ''); if (cep.length !== 8) return;
