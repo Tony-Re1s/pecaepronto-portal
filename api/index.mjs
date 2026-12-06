@@ -75,6 +75,14 @@ async function lojasDo(uid) {
             from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 order by l.apelido`, [uid]);
 }
 
+// ---------- certificado A1 (cifrado AES-256-GCM; chave gerada no banco, nunca exibida) ----------
+async function cifrar(buf) {
+  const k = Buffer.from(await cfg('cert_cifra_key'), 'hex');
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', k, iv);
+  const enc = Buffer.concat([c.update(buf), c.final()]);
+  return [iv, c.getAuthTag(), enc].map((b) => b.toString('base64')).join('.');
+}
 // ---------- rotas ----------
 const ROTAS = {
   async 'GET /api/config'() {
@@ -112,6 +120,29 @@ const ROTAS = {
     return q(`select id, em, origem, metodo, caminho, http_status, desfeito_em
               from auditoria where ml_user_id = any($1::bigint[]) order by id desc limit 100`, [ids]);
   },
+  async 'GET /api/certificado'(u) {
+    const ids = (await lojasDo(u.uid)).map((l) => l.id);
+    return q(`select c.id, c.ml_user_id::text loja, c.nome_arquivo, c.titular, c.cnpj, c.valido_de, c.valido_ate, c.enviado_em, c.ativo, us.nome enviado_por
+              from certificados c left join usuarios us on us.id=c.enviado_por where c.ml_user_id = any($1::bigint[]) order by c.id desc limit 20`, [ids]);
+  },
+  async 'POST /api/certificado'(u, url, req) {
+    const b = await req.json();
+    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja));
+    const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
+    if (!loja || !(loja.papel === 'dono' || me?.admin_sistema)) return { erro: 'Só o dono da loja pode enviar o certificado.' };
+    const der = Buffer.from(String(b.pfx_b64 || ''), 'base64');
+    if (!der.length || der.length > 60000) return { erro: 'Arquivo inválido (envie o .pfx ou .p12 do certificado A1).' };
+    if (!b.senha) return { erro: 'Informe a senha do certificado.' };
+    // metadados lidos no navegador (que já conferiu a senha); a assinatura da NF-e revalida no uso
+    const cnpj = String(b.cnpj || '').replace(/\D/g, '').slice(0, 14) || null;
+    const info = { titular: String(b.titular || '').slice(0, 200), cnpj, de: b.valido_de ? new Date(b.valido_de) : null, ate: b.valido_ate ? new Date(b.valido_ate) : null };
+    if (info.ate && info.ate < new Date()) return { erro: 'Este certificado está vencido.' };
+    const pfx = await cifrar(der), senha = await cifrar(Buffer.from(String(b.senha), 'utf8'));
+    await q('update certificados set ativo=false where ml_user_id=$1 and ativo', [loja.id]);
+    await q(`insert into certificados(ml_user_id, nome_arquivo, titular, cnpj, valido_de, valido_ate, pfx_cifrado, senha_cifrada, enviado_por)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [loja.id, String(b.nome_arquivo || '').slice(0, 120), info.titular, info.cnpj, info.de, info.ate, pfx, senha, u.uid]);
+    return { ok: true, titular: info.titular, cnpj: info.cnpj, valido_ate: info.ate };
+  },
   async 'GET /api/dominios'(u) {
     const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
     if (!me?.admin_sistema) return { erro: 'só admin' };
@@ -137,7 +168,7 @@ export default {
       if (url.pathname === '/api/config') return json(req, await rota());
       const sess = await lerSessao((req.headers.get('authorization') || '').replace(/^Bearer /, ''));
       if (!sess) return json(req, { erro: 'login' }, 401);
-      return json(req, await rota(sess, url));
+      return json(req, await rota(sess, url, req));
     } catch (e) {
       console.error(e);
       return json(req, { erro: 'falha' }, 500);

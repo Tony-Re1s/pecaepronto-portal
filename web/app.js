@@ -24,7 +24,7 @@ const GRUPOS = [
   ['Comunicação', [['Perguntas (IA)'], ['Respostas e automações'], ['Mensagens e reclamações']]],
   ['Produtos', [['Produtos e fornecedores'], ['Estoque e compras'], ['Kits'], ['Fotos e capas'], ['Etiquetas (bot)', 'etiquetas']]],
   ['Anúncios', [['Anúncios'], ['Cadastro via API'], ['Edição em massa'], ['Compatibilidade'], ['Multicontas e cópia'], ['Promoções e Ads'], ['Infrações e qualidade']]],
-  ['Financeiro', [['Financeiro e DRE'], ['Notas fiscais'], ['Fiscal (NCM)']]],
+  ['Financeiro', [['Financeiro e DRE'], ['Notas fiscais'], ['Fiscal (NCM)'], ['Certificado digital (A1)', 'certificado']]],
   ['Métricas', [['Raio-X do anúncio'], ['Concorrência e mercado'], ['Relatórios']]],
   ['Conta', [['Fila e histórico', 'fila'], ['Domínios', 'dominios'], ['Acessos e convites'], ['Admin (parâmetros)'], ['FAQ e links oficiais']]],
 ];
@@ -86,10 +86,62 @@ const TELAS = {
     ${d.map((x) => `<tr><td>${esc(x.dominio)}${x.principal ? ' <span class="pill ok">principal</span>' : ''}</td><td>${x.nosso ? 'sim' : 'não'}</td><td>${esc(x.registrador)}</td><td>${x.vence_em ? new Date(x.vence_em + 'T12:00').toLocaleDateString('pt-BR') : '—'}</td><td><span class="pill ${x.dias_para_vencer < 30 ? 'erro' : x.dias_para_vencer < 60 ? 'alerta' : 'ok'}">${x.dias_para_vencer} dias</span></td><td>${esc(x.observacao)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
   },
+  async certificado() {
+    const lista = await api('/api/certificado');
+    const lojas = (EU?.lojas || []).filter((l) => l.papel === 'dono' || EU?.admin_sistema);
+    const d = (x) => (x ? new Date(x).toLocaleDateString('pt-BR') : '—');
+    const dias = (x) => (x ? Math.floor((new Date(x) - Date.now()) / 864e5) : null);
+    setTimeout(prepararCert, 0);
+    return `<div><h1>Certificado digital (A1)</h1><div class="sub-titulo">Usado só para assinar a NF-e. O arquivo e a senha ficam cifrados no banco e nunca aparecem em tela.</div></div>
+    <div class="bloco"><h2>Enviar certificado</h2>${lojas.length ? `<form id="fcert" class="form-cert" autocomplete="off">
+      <label>Loja<select name="loja">${lojas.map((l) => `<option value="${esc(l.id)}">${esc(l.apelido)}</option>`).join('')}</select></label>
+      <label>Arquivo do certificado (.pfx ou .p12)<input type="file" name="arq" accept=".pfx,.p12" required></label>
+      <label>Senha do certificado<input type="password" name="senha" required autocomplete="new-password"></label>
+      <button class="btn primario" type="submit">Conferir e salvar</button><div id="mcert"></div></form>`
+      : '<div class="aviso">Só o dono da loja pode enviar o certificado.</div>'}</div>
+    <div class="bloco"><h2>Certificados enviados</h2><div class="tabela"><table><thead><tr><th>Enviado</th><th>Titular</th><th>CNPJ</th><th>Válido até</th><th>Situação</th><th>Por</th></tr></thead><tbody>
+    ${lista.map((c) => { const f = dias(c.valido_ate); return `<tr><td>${dt(c.enviado_em)}</td><td>${esc(c.titular)}</td><td>${esc(c.cnpj)}</td><td>${d(c.valido_ate)}${f != null ? ` <span class="pill ${f < 30 ? 'erro' : f < 60 ? 'alerta' : 'ok'}">${f} dias</span>` : ''}</td><td>${c.ativo ? '<span class="pill ok">em uso</span>' : '<span class="pill">substituído</span>'}</td><td>${esc(c.enviado_por)}</td></tr>`; }).join('') || '<tr><td colspan="6" class="vazio">Nenhum certificado enviado.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
   async 'em-breve'() {
     return `<h1>Em construção</h1><div class="aviso">Esta tela ainda não está ligada aos dados. Veja como ela vai ficar no <a href="${MOCK}" target="_blank" rel="noopener">mock do portal</a>.</div>`;
   },
 };
+
+// ---------- certificado: leitura no navegador (confere a senha antes de enviar) ----------
+function carregarForge() {
+  return window.forge ? Promise.resolve() : new Promise((ok, falha) => { const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/forge/1.3.1/forge.min.js'; sc.onload = ok; sc.onerror = falha; document.head.appendChild(sc); });
+}
+function prepararCert() {
+  const f = document.getElementById('fcert'); if (!f) return;
+  const msg = (t, tipo = '') => { document.getElementById('mcert').innerHTML = `<div class="aviso ${tipo}">${esc(t)}</div>`; };
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const arq = f.arq.files[0], senha = f.senha.value; if (!arq || !senha) return;
+    const bt = f.querySelector('button'); bt.disabled = true; msg('Conferindo o certificado…');
+    try {
+      await carregarForge();
+      const bytes = new Uint8Array(await arq.arrayBuffer());
+      let bin = ''; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      let p12;
+      try { p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(bin), senha); } catch { throw new Error('Não consegui abrir: confira a senha e se o arquivo é o .pfx do A1.'); }
+      const o = forge.pki.oids, certs = (p12.getBags({ bagType: o.certBag })[o.certBag] || []).map((b) => b.cert).filter(Boolean);
+      const temChave = (p12.getBags({ bagType: o.pkcs8ShroudedKeyBag })[o.pkcs8ShroudedKeyBag] || []).length || (p12.getBags({ bagType: o.keyBag })[o.keyBag] || []).length;
+      const c = certs.find((x) => !(x.getExtension('basicConstraints') || {}).cA) || certs[0];
+      if (!c || !temChave) throw new Error('O arquivo não tem o certificado com a chave privada (precisa ser o A1 .pfx).');
+      const cn = c.subject.getField('CN')?.value || '';
+      const cnpj = (cn.match(/(\d{14})\s*$/) || [])[1] || '';
+      if (c.validity.notAfter < new Date()) throw new Error('Este certificado está vencido.');
+      const r = await api('/api/certificado', { method: 'POST', body: JSON.stringify({ loja: f.loja.value, nome_arquivo: arq.name, pfx_b64: btoa(bin), senha,
+        titular: cn.replace(/:\d{14}\s*$/, ''), cnpj, valido_de: c.validity.notBefore, valido_ate: c.validity.notAfter }) });
+      f.senha.value = '';
+      if (r.erro) throw new Error(r.erro);
+      msg(`Certificado salvo: ${r.titular} · CNPJ ${r.cnpj || '—'} · válido até ${new Date(r.valido_ate).toLocaleDateString('pt-BR')}.`, 'ok');
+      setTimeout(rotear, 2500);
+    } catch (e) { msg(e.message || 'Falhou. Tente de novo.', 'erro'); } finally { bt.disabled = false; }
+  });
+}
 
 // ---------- login ----------
 async function telaLogin(msg) {
