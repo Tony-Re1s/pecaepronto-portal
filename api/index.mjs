@@ -22,8 +22,30 @@ const cfg = async (k) => (await q('select valor from app_config where chave=$1',
 
 // ---------- sessão ----------
 const b64u = (b) => Buffer.from(b).toString('base64url');
-let SK = null; // chave de sessão: gerada no banco (app_config.portal_session_key), nunca no código
-const chaveSessao = async () => (SK = SK || (await cfg('portal_session_key')));
+// Chave mestra: variável secreta da função (PORTAL_CHAVE_MESTRA), criada pelo dono no console do Neon.
+// Não fica no banco nem no código; sem ela, quem tiver só o banco não decifra o certificado nem forja sessão.
+const KEK = process.env.PORTAL_CHAVE_MESTRA && process.env.PORTAL_CHAVE_MESTRA.length >= 32
+  ? crypto.createHash('sha256').update(process.env.PORTAL_CHAVE_MESTRA).digest() : null;
+function fechar(k, buf) {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', k, iv);
+  const enc = Buffer.concat([c.update(buf), c.final()]);
+  return [iv, c.getAuthTag(), enc].map((b) => b.toString('base64')).join('.');
+}
+function abrir(k, txt) {
+  const [iv, tag, enc] = txt.split('.').map((x) => Buffer.from(x, 'base64'));
+  const d = crypto.createDecipheriv('aes-256-gcm', k, iv); d.setAuthTag(tag);
+  return Buffer.concat([d.update(enc), d.final()]);
+}
+let SK = null;
+async function chaveSessao() {
+  if (SK) return SK;
+  if (KEK) {
+    SK = crypto.createHmac('sha256', KEK).update('portal-sessao').digest('hex');
+    await q("delete from app_config where chave='portal_session_key'");
+    return SK;
+  }
+  return (SK = await cfg('portal_session_key'));
+}
 async function assinar(obj) {
   const SESSION_KEY = await chaveSessao();
   const p = b64u(JSON.stringify(obj));
@@ -78,15 +100,35 @@ async function lojasDo(uid) {
 }
 
 // ---------- certificado A1 (cifrado AES-256-GCM; chave gerada no banco, nunca exibida) ----------
+// A chave de dados fica no banco só "embrulhada" pela chave mestra (cert_cifra_key_emb).
+let DK = null;
+async function chaveDados() {
+  if (DK) return DK;
+  const emb = await cfg('cert_cifra_key_emb');
+  if (emb) {
+    if (!KEK) throw new Error('chave mestra ausente');
+    return (DK = abrir(KEK, emb));
+  }
+  const plana = await cfg('cert_cifra_key');
+  if (!plana) throw new Error('chave de dados ausente');
+  const k = Buffer.from(plana, 'hex');
+  if (KEK) {
+    const w = fechar(KEK, k);
+    if (!abrir(KEK, w).equals(k)) throw new Error('falha ao proteger chave');
+    await q("insert into app_config (chave, valor) values ('cert_cifra_key_emb', $1) on conflict (chave) do update set valor=excluded.valor", [w]);
+    await q("delete from app_config where chave='cert_cifra_key'");
+  }
+  return (DK = k);
+}
 async function cifrar(buf) {
-  const k = Buffer.from(await cfg('cert_cifra_key'), 'hex');
+  const k = await chaveDados();
   const iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv('aes-256-gcm', k, iv);
   const enc = Buffer.concat([c.update(buf), c.final()]);
   return [iv, c.getAuthTag(), enc].map((b) => b.toString('base64')).join('.');
 }
 async function decifrar(txt) {
-  const k = Buffer.from(await cfg('cert_cifra_key'), 'hex');
+  const k = await chaveDados();
   const [iv, tag, enc] = txt.split('.').map((x) => Buffer.from(x, 'base64'));
   const d = crypto.createDecipheriv('aes-256-gcm', k, iv); d.setAuthTag(tag);
   return Buffer.concat([d.update(enc), d.final()]);
@@ -251,6 +293,17 @@ const ROTAS = {
       return { ambiente: amb === 2 ? 'homologação' : 'produção', http: r.status, cStat: tag('cStat'), xMotivo: tag('xMotivo'), dhRecbto: tag('dhRecbto'), tMed: tag('tMed'), ms: Date.now() - t0,
         trecho: tag('cStat') ? null : r.corpo.slice(0, 300) };
     } catch (e) { return { erro: 'conexão', detalhe: String(e.code || e.message).slice(0, 200), ms: Date.now() - t0 }; }
+  },
+  async 'GET /api/seguranca'(u) {
+    const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
+    if (!me?.admin_sistema) return { erro: 'só admin' };
+    let dados = 'ok';
+    try { await chaveDados(); } catch (e) { dados = e.message; }
+    await chaveSessao();
+    const r = await q("select chave from app_config where chave in ('cert_cifra_key','cert_cifra_key_emb','portal_session_key')");
+    const tem = (c) => r.some((x) => x.chave === c);
+    return { chave_mestra: !!KEK, chave_dados: dados, chave_dados_aberta_no_banco: tem('cert_cifra_key'),
+             chave_dados_protegida: tem('cert_cifra_key_emb'), chave_sessao_no_banco: tem('portal_session_key') };
   },
   async 'GET /api/sefaz/cadeia'(u, url) {
     const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
