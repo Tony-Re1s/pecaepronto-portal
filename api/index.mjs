@@ -139,7 +139,7 @@ function montarNFe(e, numero, serie) {
   const v = '10.00';
   const ide = `<ide>${t('cUF', 35)}${t('cNF', cNF)}${t('natOp', 'VENDA DE MERCADORIA')}${t('mod', 55)}${t('serie', serie)}${t('nNF', numero)}${t('dhEmi', dhSP(agora))}${t('tpNF', 1)}${t('idDest', 1)}${t('cMunFG', e.cMun)}${t('tpImp', 1)}${t('tpEmis', 1)}${t('cDV', cDV)}${t('tpAmb', 2)}${t('finNFe', 1)}${t('indFinal', 1)}${t('indPres', 2)}${t('indIntermed', 0)}${t('procEmi', 0)}${t('verProc', 'PecaEPronto 1.0')}</ide>`;
   const emit = `<emit>${t('CNPJ', e.cnpj)}${t('xNome', e.xNome)}${t('xFant', e.xFant)}<enderEmit>${end(e)}</enderEmit>${t('IE', e.ie)}${t('CRT', e.crt || 4)}</emit>`;
-  const dest = `<dest>${t('CNPJ', '99999999000191')}${t('xNome', homolog)}<enderDest>${end({ ...e, fone: '' })}</enderDest>${t('indIEDest', 9)}</dest>`;
+  const dest = `<dest>${t('CNPJ', e.cnpj)}${t('xNome', homolog)}<enderDest>${end({ ...e, fone: '' })}</enderDest>${t('indIEDest', 1)}${t('IE', e.ie)}</dest>`;
   const prod = `<prod>${t('cProd', 'TESTE-001')}${t('cEAN', 'SEM GTIN')}${t('xProd', homolog)}${t('NCM', '40169300')}${t('CFOP', '5102')}${t('uCom', 'UN')}${t('qCom', '1.0000')}${t('vUnCom', '10.0000000000')}${t('vProd', v)}${t('cEANTrib', 'SEM GTIN')}${t('uTrib', 'UN')}${t('qTrib', '1.0000')}${t('vUnTrib', '10.0000000000')}${t('indTot', 1)}</prod>`;
   const imp = `<imposto><ICMS><ICMSSN102>${t('orig', 0)}${t('CSOSN', 102)}</ICMSSN102></ICMS><PIS><PISOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pPIS', '0.0000')}${t('vPIS', '0.00')}</PISOutr></PIS><COFINS><COFINSOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pCOFINS', '0.0000')}${t('vCOFINS', '0.00')}</COFINSOutr></COFINS></imposto>`;
   const z = '0.00';
