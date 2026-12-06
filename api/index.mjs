@@ -3,7 +3,6 @@
 import crypto from 'node:crypto';
 
 const DB = process.env.DATABASE_URL;
-const SESSION_KEY = process.env.SESSION_KEY; // segredo da função (nunca no código)
 const ORIGENS = [/^https:\/\/([a-z0-9-]+\.)?pecaepronto-portal\.pages\.dev$/, /^https:\/\/(www\.)?lojapecaepronto\.com\.br$/, /^http:\/\/localhost(:\d+)?$/];
 
 async function q(query, params = []) {
@@ -21,12 +20,16 @@ const cfg = async (k) => (await q('select valor from app_config where chave=$1',
 
 // ---------- sessão ----------
 const b64u = (b) => Buffer.from(b).toString('base64url');
-function assinar(obj) {
+let SK = null; // chave de sessão: gerada no banco (app_config.portal_session_key), nunca no código
+const chaveSessao = async () => (SK = SK || (await cfg('portal_session_key')));
+async function assinar(obj) {
+  const SESSION_KEY = await chaveSessao();
   const p = b64u(JSON.stringify(obj));
   return `${p}.${crypto.createHmac('sha256', SESSION_KEY).update(p).digest('base64url')}`;
 }
-function lerSessao(tok) {
+async function lerSessao(tok) {
   if (!tok) return null;
+  const SESSION_KEY = await chaveSessao();
   const [p, s] = tok.split('.');
   if (!p || !s) return null;
   const ok = crypto.createHmac('sha256', SESSION_KEY).update(p).digest('base64url');
@@ -127,12 +130,12 @@ export default {
         const [u] = await q('select id, nome from usuarios where lower(email)=lower($1)', [g.email]);
         if (!u) return json(req, { erro: 'Este e-mail não tem acesso. Peça um convite ao dono da loja.' }, 403);
         if (!u.nome && g.name) await q('update usuarios set nome=$1 where id=$2', [g.name, u.id]);
-        return json(req, { token: assinar({ uid: u.id, exp: Date.now() + 12 * 3600e3 }), nome: u.nome || g.name });
+        return json(req, { token: await assinar({ uid: u.id, exp: Date.now() + 12 * 3600e3 }), nome: u.nome || g.name });
       }
       const rota = ROTAS[`${req.method} ${url.pathname}`];
       if (!rota) return json(req, { ok: true, servico: 'Portal Peça & Pronto — API' });
       if (url.pathname === '/api/config') return json(req, await rota());
-      const sess = lerSessao((req.headers.get('authorization') || '').replace(/^Bearer /, ''));
+      const sess = await lerSessao((req.headers.get('authorization') || '').replace(/^Bearer /, ''));
       if (!sess) return json(req, { erro: 'login' }, 401);
       return json(req, await rota(sess, url));
     } catch (e) {
