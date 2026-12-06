@@ -99,6 +99,42 @@ async function lojasDo(uid) {
             from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 order by l.apelido`, [uid]);
 }
 
+
+// ---------- níveis de acesso ----------
+// sócio = controle total (igual ao dono); gerente = dia a dia; operador = parte física; leitura = só vê
+const DONOS = ['dono', 'socio'];
+const PAPEIS = ['socio', 'gerente', 'operador', 'leitura'];
+const NIVEL_SQL = `case a.papel when 'dono' then 5 when 'socio' then 5 when 'gerente' then 3 when 'operador' then 2 when 'leitura' then 1 else 0 end`;
+const ehAdmin = async (uid) => !!(await q('select admin_sistema from usuarios where id=$1', [uid]))[0]?.admin_sistema;
+async function nivelLoja(uid, ml) {
+  const [r] = await q(`select ${NIVEL_SQL} n from acessos a where a.usuario_id=$1 and a.ml_user_id=$2`, [uid, ml]);
+  return r ? Number(r.n) : 0;
+}
+// nível no estoque: dono do estoque = 5; senão, o maior nível nas lojas que usam esse estoque
+async function nivelEstoque(uid, eid) {
+  const [r] = await q(`select greatest(case when e.usuario_id=$1 then 5 else 0 end,
+      coalesce((select max(${NIVEL_SQL}) from acessos a join lojas l on l.ml_user_id=a.ml_user_id where l.estoque_id=e.id and a.usuario_id=$1),0)) n
+      from estoques e where e.id=$2`, [uid, eid]);
+  return r ? Number(r.n) : 0;
+}
+// dois estoques são "ligados" quando o dono de um tem acesso a alguma loja que usa o outro (vale nos dois sentidos)
+async function ligados(a, b) {
+  const [r] = await q(`select exists(select 1 from estoques ea, estoques eb, acessos x join lojas l on l.ml_user_id=x.ml_user_id
+      where ea.id=$1 and eb.id=$2 and ((x.usuario_id=ea.usuario_id and l.estoque_id=eb.id) or (x.usuario_id=eb.usuario_id and l.estoque_id=ea.id))) ok`, [a, b]);
+  return r?.ok === true || r?.ok === 't';
+}
+// estoques que o usuário enxerga (nível >= 1)
+async function estoquesDo(uid) {
+  return q(`select e.id::text id, e.nome, u.nome dono_nome, u.email dono_email, e.usuario_id=$1 meu,
+      greatest(case when e.usuario_id=$1 then 5 else 0 end, coalesce((select max(${NIVEL_SQL}) from acessos a join lojas l on l.ml_user_id=a.ml_user_id where l.estoque_id=e.id and a.usuario_id=$1),0)) nivel,
+      (select string_agg(coalesce(l.apelido, l.ml_user_id::text), ', ') from lojas l where l.estoque_id=e.id) lojas
+      from estoques e join usuarios u on u.id=e.usuario_id
+      where e.usuario_id=$1 or exists(select 1 from acessos a join lojas l on l.ml_user_id=a.ml_user_id where l.estoque_id=e.id and a.usuario_id=$1)
+      order by (e.usuario_id=$1) desc, e.nome`, [uid]);
+}
+const numQtd = (v) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && Math.abs(n) < 1e7 ? Math.round(n * 1000) / 1000 : null; };
+const limpaSku = (v) => String(v || '').trim().toUpperCase().slice(0, 60);
+
 // ---------- certificado A1 (cifrado AES-256-GCM; chave gerada no banco, nunca exibida) ----------
 // A chave de dados fica no banco só "embrulhada" pela chave mestra (cert_cifra_key_emb).
 let DK = null;
@@ -200,6 +236,15 @@ function assinarNFe(chave, corpo, key, certPem) {
   return `<NFe xmlns="${NS}"><infNFe Id="${id}" versao="4.00">${corpo}</infNFe><Signature xmlns="${DS}">${si('')}<SignatureValue>${sig}</SignatureValue><KeyInfo><X509Data><X509Certificate>${leaf}</X509Certificate></X509Data></KeyInfo></Signature></NFe>`;
 }
 const SEFAZ_AUT = { 2: 'https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx', 1: 'https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx' };
+
+
+// parâmetros que o Admin pode ver e mudar (lista fechada: nenhum segredo entra aqui)
+const PARAMS = {
+  fila_escrita_ativa: { nome: 'Trava geral de escrita no Mercado Livre', tipo: 'simnao', padrao: 'nao', ajuda: '"sim" libera a fila a alterar anúncios no ML. Deixe "não" até aprovar.' },
+  fila_lote_por_minuto: { nome: 'Chamadas ao ML por minuto (fila)', tipo: 'numero', min: 1, max: 120, padrao: '30', ajuda: 'Ritmo da fila de chamadas à API do ML.' },
+  estoque_minimo_ativar: { nome: 'Estoque mínimo para ativar anúncio', tipo: 'numero', min: 0, max: 1000, padrao: '5', ajuda: 'Abaixo disso o anúncio fica pausado.' },
+  checagem_estoque_horas: { nome: 'Intervalo da checagem de estoque (horas)', tipo: 'numero', min: 1, max: 48, padrao: '2', ajuda: 'De quanto em quanto tempo o estoque da CenterParts é conferido.' },
+};
 
 // ---------- rotas ----------
 const ROTAS = {
@@ -344,7 +389,7 @@ const ROTAS = {
   },
   async 'GET /api/empresas'(u) {
     const emps = await q('select id::text, dados, atualizado_em from empresas where dono_id=$1 order by id', [u.uid]);
-    const lojas = (await lojasDo(u.uid)).filter((l) => l.papel === 'dono');
+    const lojas = (await lojasDo(u.uid)).filter((l) => DONOS.includes(l.papel));
     const vinc = lojas.length ? await q('select ml_user_id::text id, empresa_id::text empresa from lojas where ml_user_id = any($1::bigint[])', [lojas.map((l) => l.id)]) : [];
     const certs = await q(`select distinct on (c.empresa_id) c.empresa_id::text empresa, c.valido_ate from certificados c join empresas e on e.id=c.empresa_id where e.dono_id=$1 and c.ativo order by c.empresa_id, c.id desc`, [u.uid]);
     return {
@@ -374,7 +419,7 @@ const ROTAS = {
   },
   async 'POST /api/lojas/vincular'(u, url, req) {
     const b = await req.json();
-    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja) && l.papel === 'dono');
+    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja) && DONOS.includes(l.papel));
     if (!loja) return { erro: 'Só o dono da loja pode vincular.' };
     if (b.empresa && !(await empresaDo(u.uid, b.empresa))) return { erro: 'Empresa não encontrada.' };
     await q('update lojas set empresa_id=$1 where ml_user_id=$2', [b.empresa || null, loja.id]);
@@ -427,6 +472,171 @@ const ROTAS = {
     await q('insert into ml_oauth_state (state, usuario_id) values ($1, $2)', [state, u.uid]);
     const cid = await cfg('ml_client_id'), redir = await cfg('ml_redirect_uri');
     return { url: 'https://auth.mercadolivre.com.br/authorization?' + new URLSearchParams({ response_type: 'code', client_id: cid, redirect_uri: redir, state }) };
+  },
+
+  // ---------- acessos e convites ----------
+  async 'GET /api/acessos'(u) {
+    const lojas = await lojasDo(u.uid);
+    const res = [];
+    for (const l of lojas) {
+      const pessoas = DONOS.includes(l.papel) || l.papel === 'gerente'
+        ? await q(`select a.usuario_id::text id, us.email, us.nome, a.papel, a.criado_em from acessos a join usuarios us on us.id=a.usuario_id where a.ml_user_id=$1 order by case a.papel when 'dono' then 0 when 'socio' then 1 when 'gerente' then 2 when 'operador' then 3 else 4 end, us.email`, [l.id])
+        : await q(`select a.usuario_id::text id, us.email, us.nome, a.papel from acessos a join usuarios us on us.id=a.usuario_id where a.ml_user_id=$1 and a.papel in ('dono','socio')`, [l.id]);
+      res.push({ ...l, pode_gerir: DONOS.includes(l.papel), pessoas });
+    }
+    return { eu: u.uid, lojas: res, papeis: PAPEIS };
+  },
+  async 'POST /api/acessos'(u, url, req) {
+    const b = await req.json();
+    const ml = String(b.loja || ''), papel = String(b.papel || '');
+    const email = String(b.email || '').trim().toLowerCase();
+    if ((await nivelLoja(u.uid, ml)) < 5) return { erro: 'Só o dono ou um sócio da loja libera acessos.' };
+    if (!PAPEIS.includes(papel)) return { erro: 'Nível inválido.' };
+    if (!/^[^\s@<>"']{1,64}@[^\s@<>"']{1,190}\.[a-z]{2,}$/.test(email)) return { erro: 'E-mail inválido (use o Gmail com que a pessoa vai entrar).' };
+    let [us] = await q('select id from usuarios where lower(email)=$1', [email]);
+    if (!us) [us] = await q('insert into usuarios (email) values ($1) returning id', [email]);
+    const [atual] = await q('select papel from acessos where usuario_id=$1 and ml_user_id=$2', [us.id, ml]);
+    if (atual?.papel === 'dono') return { erro: 'Essa pessoa já é a dona da loja.' };
+    await q(`insert into acessos (usuario_id, ml_user_id, papel, concedido_por) values ($1,$2,$3,$4)
+             on conflict (usuario_id, ml_user_id) do update set papel=excluded.papel, concedido_por=excluded.concedido_por`, [us.id, ml, papel, u.uid]);
+    return { ok: true };
+  },
+  async 'POST /api/acessos/remover'(u, url, req) {
+    const b = await req.json();
+    const ml = String(b.loja || ''), alvo = String(b.usuario || '');
+    const proprio = alvo === String(u.uid);
+    if (!proprio && (await nivelLoja(u.uid, ml)) < 5) return { erro: 'Só o dono ou um sócio da loja tira acessos.' };
+    const [a] = await q('select papel from acessos where usuario_id=$1 and ml_user_id=$2', [alvo, ml]);
+    if (!a) return { erro: 'Acesso não encontrado.' };
+    if (a.papel === 'dono') return { erro: 'O dono da loja não pode ser removido.' };
+    await q('delete from acessos where usuario_id=$1 and ml_user_id=$2', [alvo, ml]);
+    return { ok: true };
+  },
+  // ---------- estoque físico ----------
+  async 'GET /api/estoques'(u) {
+    const ests = await estoquesDo(u.uid);
+    const minhas = (await lojasDo(u.uid)).filter((l) => DONOS.includes(l.papel));
+    const vinc = minhas.length ? await q('select ml_user_id::text id, apelido, estoque_id::text estoque from lojas where ml_user_id = any($1::bigint[])', ['{' + minhas.map((l) => l.id).join(',') + '}']) : [];
+    return { estoques: ests, lojas_para_vincular: vinc };
+  },
+  async 'POST /api/estoques'(u, url, req) {
+    const b = await req.json();
+    const nome = String(b.nome || '').trim().slice(0, 80);
+    if (nome.length < 2) return { erro: 'Dê um nome ao estoque.' };
+    const [e] = await q('insert into estoques (usuario_id, nome) values ($1,$2) returning id::text id', [u.uid, nome]);
+    return { ok: true, id: e.id };
+  },
+  async 'POST /api/estoques/vincular'(u, url, req) {
+    // estoque só agrupa lojas da mesma pessoa: o estoque tem de ser seu e você tem de ser dono/sócio da loja
+    const b = await req.json();
+    if ((await nivelLoja(u.uid, String(b.loja || ''))) < 5) return { erro: 'Só o dono ou um sócio da loja escolhe o estoque dela.' };
+    if (b.estoque) {
+      const [e] = await q('select 1 from estoques where id=$1 and usuario_id=$2', [b.estoque, u.uid]);
+      if (!e) return { erro: 'Escolha um estoque seu.' };
+    }
+    await q('update lojas set estoque_id=$1 where ml_user_id=$2', [b.estoque || null, b.loja]);
+    return { ok: true };
+  },
+  async 'GET /api/estoque'(u, url) {
+    const eid = url.searchParams.get('e');
+    const nivel = await nivelEstoque(u.uid, eid);
+    if (nivel < 1) return { erro: 'Estoque não encontrado.' };
+    const itens = await q('select sku, descricao, qtd::float qtd, atualizado_em from estoque_itens where estoque_id=$1 order by (qtd < 0) desc, sku', [eid]);
+    const movs = await q(`select m.criado_em, m.sku, m.qtd::float qtd, m.tipo, m.referencia, us.email por from estoque_mov m left join usuarios us on us.id=m.usuario_id
+        where m.estoque_id=$1 order by m.id desc limit 50`, [eid]);
+    return { nivel, itens, movs };
+  },
+  async 'POST /api/estoque/mov'(u, url, req) {
+    const b = await req.json();
+    const eid = String(b.estoque || ''), sku = limpaSku(b.sku), qtd = numQtd(b.qtd);
+    const tipo = String(b.tipo || '');
+    if ((await nivelEstoque(u.uid, eid)) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
+    if (!sku) return { erro: 'Informe o SKU / código da peça.' };
+    if (!['entrada', 'saida', 'ajuste'].includes(tipo)) return { erro: 'Tipo inválido.' };
+    if (qtd === null || qtd === 0 || (tipo !== 'ajuste' && qtd < 0)) return { erro: 'Quantidade inválida.' };
+    const delta = tipo === 'saida' ? -qtd : qtd;
+    const [r] = await q(`with up as (insert into estoque_itens (estoque_id, sku, descricao, qtd) values ($1,$2,$3,$4)
+        on conflict (estoque_id, sku) do update set qtd=estoque_itens.qtd+excluded.qtd, descricao=coalesce(nullif(excluded.descricao,''), estoque_itens.descricao), atualizado_em=now() returning qtd)
+      insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, usuario_id) select $1,$2,$4,$5,$6,$7 from up returning (select qtd::float from up) saldo`,
+      [eid, sku, String(b.descricao || '').slice(0, 200), delta, tipo, String(b.referencia || '').slice(0, 200), u.uid]);
+    return { ok: true, saldo: r.saldo, negativo: r.saldo < 0 };
+  },
+  // onde tem a peça: nos estoques ligados ao seu pelo gerenciamento
+  async 'GET /api/estoque/onde'(u, url) {
+    const para = url.searchParams.get('para'), sku = limpaSku(url.searchParams.get('sku'));
+    if ((await nivelEstoque(u.uid, para)) < 2) return { erro: 'Estoque não encontrado.' };
+    const cand = await q(`select e.id::text id, e.nome, us.nome dono_nome, us.email dono_email, i.qtd::float qtd from estoque_itens i join estoques e on e.id=i.estoque_id join usuarios us on us.id=e.usuario_id
+        where i.sku=$1 and i.qtd > 0 and e.id <> $2`, [sku, para]);
+    const ok = [];
+    for (const c of cand) if (await ligados(c.id, para)) ok.push(c);
+    return ok;
+  },
+  // ---------- empréstimos de estoque ----------
+  async 'POST /api/emprestimos'(u, url, req) {
+    const b = await req.json();
+    const de = String(b.de || ''), para = String(b.para || ''), sku = limpaSku(b.sku), qtd = numQtd(b.qtd);
+    if (!de || de === para) return { erro: 'Escolha de qual estoque vem a peça.' };
+    if ((await nivelEstoque(u.uid, para)) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
+    if (!(await ligados(de, para))) return { erro: 'Esses estoques não estão ligados por gerenciamento.' };
+    if (!sku || !qtd || qtd <= 0) return { erro: 'Informe peça e quantidade.' };
+    const [tem] = await q('select qtd::float qtd, descricao from estoque_itens where estoque_id=$1 and sku=$2', [de, sku]);
+    if (!tem || tem.qtd < qtd) return { erro: 'O outro estoque não tem essa quantidade.' };
+    const [r] = await q(`with e as (insert into emprestimos (de_estoque, para_estoque, sku, qtd, referencia, criado_por) values ($1,$2,$3,$4,$5,$6) returning id),
+        a as (update estoque_itens set qtd=qtd-$4, atualizado_em=now() where estoque_id=$1 and sku=$3 returning 1),
+        b as (insert into estoque_itens (estoque_id, sku, descricao, qtd) values ($2,$3,$7,$4) on conflict (estoque_id, sku) do update set qtd=estoque_itens.qtd+excluded.qtd, atualizado_em=now() returning 1),
+        m as (insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, emprestimo_id, usuario_id)
+              select $1::bigint,$3,-$4::numeric,'emprestimo_saida',$5,e.id,$6 from e union all select $2::bigint,$3,$4::numeric,'emprestimo_entrada',$5,e.id,$6 from e returning 1)
+      select id::text id, (select count(*) from a) a, (select count(*) from b) b, (select count(*) from m) m from e`,
+      [de, para, sku, qtd, String(b.referencia || '').slice(0, 200), u.uid, tem.descricao || '']);
+    return { ok: true, id: r.id };
+  },
+  async 'GET /api/emprestimos'(u) {
+    const ids = (await estoquesDo(u.uid)).map((e) => e.id);
+    if (!ids.length) return { emprestimos: [], saldos: [] };
+    const arr = '{' + ids.join(',') + '}';
+    const emprestimos = await q(`select p.id::text id, p.sku, p.qtd::float qtd, p.devolvido::float devolvido, p.referencia, p.criado_em, p.quitado_em,
+        p.de_estoque::text de_id, ed.nome de_nome, p.para_estoque::text para_id, ep.nome para_nome, us.email por
+        from emprestimos p join estoques ed on ed.id=p.de_estoque join estoques ep on ep.id=p.para_estoque left join usuarios us on us.id=p.criado_por
+        where p.de_estoque = any($1::bigint[]) or p.para_estoque = any($1::bigint[]) order by p.quitado_em is not null, p.id desc limit 300`, [arr]);
+    const saldos = await q(`select ep.nome deve, ed.nome a_quem, p.sku, sum(p.qtd-p.devolvido)::float qtd
+        from emprestimos p join estoques ed on ed.id=p.de_estoque join estoques ep on ep.id=p.para_estoque
+        where (p.de_estoque = any($1::bigint[]) or p.para_estoque = any($1::bigint[])) and p.qtd > p.devolvido
+        group by 1,2,3 order by 1,2,3`, [arr]);
+    return { emprestimos, saldos, meus: ids };
+  },
+  async 'POST /api/emprestimos/devolver'(u, url, req) {
+    const b = await req.json();
+    const [p] = await q('select id, de_estoque::text de, para_estoque::text para, sku, (qtd-devolvido)::float falta from emprestimos where id=$1', [b.id]);
+    if (!p) return { erro: 'Empréstimo não encontrado.' };
+    if ((await nivelEstoque(u.uid, p.para)) < 2 && (await nivelEstoque(u.uid, p.de)) < 2) return { erro: 'Empréstimo não encontrado.' };
+    const qtd = b.qtd === undefined ? p.falta : numQtd(b.qtd);
+    if (!qtd || qtd <= 0 || qtd > p.falta) return { erro: 'Quantidade inválida (faltam ' + p.falta + ').' };
+    await q(`with e as (update emprestimos set devolvido=devolvido+$2, quitado_em=case when devolvido+$2>=qtd then now() end where id=$1 returning id),
+        a as (update estoque_itens set qtd=qtd-$2, atualizado_em=now() where estoque_id=$3 and sku=$5 returning 1),
+        b as (insert into estoque_itens (estoque_id, sku, qtd) values ($4,$5,$2) on conflict (estoque_id, sku) do update set qtd=estoque_itens.qtd+excluded.qtd, atualizado_em=now() returning 1),
+        m as (insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, emprestimo_id, usuario_id)
+              select $3::bigint,$5,-$2::numeric,'devolucao_saida','devolução do empréstimo',e.id,$6 from e union all select $4::bigint,$5,$2::numeric,'devolucao_entrada','devolução do empréstimo',e.id,$6 from e returning 1)
+      select (select count(*) from m) m`, [p.id, qtd, p.para, p.de, p.sku, u.uid]);
+    return { ok: true };
+  },
+  // ---------- admin (parâmetros) ----------
+  async 'GET /api/admin/parametros'(u) {
+    if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
+    const chaves = Object.keys(PARAMS);
+    const r = await q('select chave, valor from app_config where chave = any($1::text[])', ['{' + chaves.join(',') + '}']);
+    const usuarios = await q(`select us.id::text id, us.email, us.nome, us.admin_sistema, us.criado_em, (select count(*)::int from acessos a where a.usuario_id=us.id) lojas from usuarios us order by us.id`);
+    return { parametros: chaves.map((k) => ({ chave: k, ...PARAMS[k], valor: r.find((x) => x.chave === k)?.valor ?? PARAMS[k].padrao })), usuarios };
+  },
+  async 'POST /api/admin/parametros'(u, url, req) {
+    if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
+    const b = await req.json();
+    const def = PARAMS[b.chave];
+    if (!def) return { erro: 'Parâmetro desconhecido.' };
+    const v = String(b.valor ?? '').trim();
+    if (def.tipo === 'simnao' && !['sim', 'nao'].includes(v)) return { erro: 'Use sim ou não.' };
+    if (def.tipo === 'numero' && !(Number(v) >= def.min && Number(v) <= def.max)) return { erro: `Use um número entre ${def.min} e ${def.max}.` };
+    await q('insert into app_config (chave, valor) values ($1,$2) on conflict (chave) do update set valor=excluded.valor', [b.chave, v]);
+    return { ok: true };
   },
   async 'GET /api/dominios'(u) {
     const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);

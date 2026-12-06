@@ -22,12 +22,28 @@ async function api(caminho, opts = {}) {
 const GRUPOS = [
   ['Vendas', [['Vendas, envios e lucro'], ['Análise de vendas e frete'], ['Expedição'], ['Devoluções']]],
   ['Comunicação', [['Perguntas (IA)'], ['Respostas e automações'], ['Mensagens e reclamações']]],
-  ['Produtos', [['Produtos e fornecedores'], ['Estoque e compras'], ['Kits'], ['Fotos e capas'], ['Etiquetas (bot)', 'etiquetas']]],
+  ['Produtos', [['Produtos e fornecedores'], ['Estoque e compras', 'estoque'], ['Empréstimos de estoque', 'emprestimos'], ['Kits'], ['Fotos e capas'], ['Etiquetas (bot)', 'etiquetas']]],
   ['Anúncios', [['Anúncios'], ['Cadastro via API'], ['Edição em massa'], ['Compatibilidade'], ['Multicontas e cópia'], ['Promoções e Ads'], ['Infrações e qualidade']]],
   ['Financeiro', [['Financeiro e DRE'], ['Notas fiscais'], ['Fiscal (NCM)'], ['Certificado digital (A1)', 'certificado']]],
   ['Métricas', [['Raio-X do anúncio'], ['Concorrência e mercado'], ['Relatórios']]],
-  ['Conta', [['Empresas e lojas', 'empresas'], ['Fila e histórico', 'fila'], ['Domínios', 'dominios'], ['Acessos e convites'], ['Admin (parâmetros)'], ['FAQ e links oficiais']]],
+  ['Conta', [['Empresas e lojas', 'empresas'], ['Fila e histórico', 'fila'], ['Domínios', 'dominios'], ['Acessos e convites', 'acessos'], ['Admin (parâmetros)', 'admin'], ['FAQ e links oficiais']]],
 ];
+// nível mínimo para ver cada tela (5 = dono/sócio, 3 = gerente, 2 = operador, 1 = leitura, 9 = só admin do sistema).
+// O servidor confere tudo de novo: esconder do menu é só conforto, não é a proteção.
+const NIVEL = { 'dono': 5, 'socio': 5, 'gerente': 3, 'operador': 2, 'leitura': 1 };
+const NOME_PAPEL = { dono: 'dono', socio: 'sócio', gerente: 'gerente', operador: 'operador', leitura: 'leitura' };
+const MIN_TELA = {
+  'Expedição': 2, 'Devoluções': 2, 'Fotos e capas': 2,
+  'Perguntas (IA)': 3, 'Respostas e automações': 3, 'Mensagens e reclamações': 3, 'Produtos e fornecedores': 3, 'Kits': 3,
+  'Cadastro via API': 3, 'Edição em massa': 3, 'Compatibilidade': 3, 'Multicontas e cópia': 3, 'Promoções e Ads': 3, 'Infrações e qualidade': 3,
+  'Financeiro e DRE': 3, 'Notas fiscais': 3, 'Fiscal (NCM)': 3,
+  'Domínios': 9, 'Admin (parâmetros)': 9,
+};
+function meuNivel() {
+  const ls = EU?.lojas || [];
+  const n = ls.length ? Math.max(...ls.map((l) => NIVEL[l.papel] || 0)) : 5; // sem loja: mexe só nas próprias coisas
+  return EU?.admin_sistema ? 9 : n;
+}
 function grupoDa(rota) { for (const [g, it] of GRUPOS) if (it.some((i) => i[1] === rota)) return g; return null; }
 function topo(rota) {
   const ag = grupoDa(rota);
@@ -35,7 +51,7 @@ function topo(rota) {
   return `<header class="topo"><a class="marca" href="#painel"><span class="selo">P&amp;</span>Peça &amp; Pronto</a>
     <div class="usuario">${lojas ? `<select aria-label="Loja">${lojas}</select>` : ''}<span>${esc(EU?.nome || EU?.email || '')}</span><button class="btn" data-acao="sair">Sair</button></div></header>
   <nav class="menu" aria-label="Menu principal"><a href="#painel" class="${rota === 'painel' ? 'ativo' : ''}">Painel</a>
-  ${GRUPOS.map(([g, it]) => `<details><summary class="${g === ag ? 'ativo' : ''}">${g} ▾</summary><div class="sub">
+  ${GRUPOS.map(([g, todos]) => [g, todos.filter(([t]) => (MIN_TELA[t] || 1) <= meuNivel())]).filter(([, it]) => it.length).map(([g, it]) => `<details><summary class="${g === ag ? 'ativo' : ''}">${g} ▾</summary><div class="sub">
     ${it.map(([t, r]) => (r ? `<a href="#${r}">${t}</a>` : `<a class="em-breve" href="#em-breve">${t} · em breve</a>`)).join('')}</div></details>`).join('')}</nav>`;
 }
 document.addEventListener('click', (e) => { document.querySelectorAll('nav.menu details[open]').forEach((d) => { if (!d.contains(e.target) || e.target.closest('.sub a')) d.open = false; }); });
@@ -146,6 +162,83 @@ const TELAS = {
         <label>Telefone<input name="fone" inputmode="tel"></label>
         <label>E-mail<input name="email" type="email" maxlength="60"></label>
         <button class="btn primario" type="submit">Salvar empresa</button><div id="memit"></div></form></div>`;
+  },
+
+  async acessos() {
+    const r = await api('/api/acessos');
+    const minhas = r.lojas.filter((l) => l.pode_gerir), gerencio = r.lojas.filter((l) => !l.pode_gerir);
+    const opc = (sel) => r.papeis.map((p) => `<option value="${p}" ${p === sel ? 'selected' : ''}>${NOME_PAPEL[p]}</option>`).join('');
+    const pessoa = (l, x) => `<tr><td>${esc(x.email)}${x.nome ? '<br><small>' + esc(x.nome) + '</small>' : ''}</td><td>${x.papel === 'dono' ? '<span class="pill ok">dono</span>' : l.pode_gerir && x.id !== String(r.eu) ? `<select class="mpapel" data-loja="${esc(l.id)}" data-email="${esc(x.email)}">${opc(x.papel)}</select>` : esc(NOME_PAPEL[x.papel])}</td>
+      <td>${x.papel !== 'dono' && (l.pode_gerir || x.id === String(r.eu)) ? `<button class="btn" data-acao="tirar-acesso" data-loja="${esc(l.id)}" data-usuario="${esc(x.id)}">${x.id === String(r.eu) ? 'Sair desta loja' : 'Tirar acesso'}</button>` : ''}</td></tr>`;
+    return `<div><h1>Acessos e convites</h1><div class="sub-titulo">Sócio: controle total, igual ao dono. Gerente: dia a dia (anúncios, estoque, vendas, notas, empréstimos), sem acessos, certificado e configurações. Operador: parte física (estoque, expedição, etiquetas). Leitura: só vê.</div></div>
+    ${minhas.map((l) => { const outros = l.pessoas.filter((x) => x.id !== String(r.eu));
+      return `<div class="bloco"><h2>${esc(l.apelido)} <small>(${esc(NOME_PAPEL[l.papel])})</small></h2>
+      ${outros.length ? `<div class="aviso">Esta loja também é gerenciada por: ${outros.map((x) => esc(x.email) + ' (' + esc(NOME_PAPEL[x.papel]) + ')').join(', ')}.</div>` : '<div class="aviso ok">Só você acessa esta loja.</div>'}
+      <div class="tabela"><table><thead><tr><th>Pessoa</th><th>Nível</th><th></th></tr></thead><tbody>${l.pessoas.map((x) => pessoa(l, x)).join('')}</tbody></table></div>
+      <form class="form-cert fconv" data-loja="${esc(l.id)}" autocomplete="off"><label>Gmail da pessoa<input name="email" type="email" required placeholder="nome@gmail.com"></label>
+      <label>Nível<select name="papel">${opc('gerente')}</select></label><button class="btn primario" type="submit">Liberar acesso</button><div class="mconv"></div></form></div>`; }).join('') || '<div class="aviso">Você não é dono nem sócio de nenhuma loja.</div>'}
+    <div class="bloco"><h2>Lojas que você gerencia</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Seu nível</th><th>Dono / sócios</th><th></th></tr></thead><tbody>
+      ${gerencio.map((l) => `<tr><td>${esc(l.apelido)}</td><td>${esc(NOME_PAPEL[l.papel])}</td><td>${l.pessoas.filter((x) => ['dono', 'socio'].includes(x.papel)).map((x) => esc(x.email) + ' (' + esc(NOME_PAPEL[x.papel]) + ')').join('<br>')}</td>
+        <td><button class="btn" data-acao="tirar-acesso" data-loja="${esc(l.id)}" data-usuario="${esc(r.eu)}">Sair desta loja</button></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Você não gerencia loja de outra pessoa.</td></tr>'}
+    </tbody></table></div></div>
+    <div class="bloco"><h2>Telas por nível</h2><div class="sub-titulo">Leitura: painel, vendas, anúncios, métricas, estoque, empréstimos e etiquetas (só ver). Operador: + expedição, devoluções, fotos. Gerente: + comunicação, produtos, kits, anúncios (alterar), financeiro e notas. Dono/sócio: tudo da loja, inclusive acessos e certificado. Domínios e Admin: só o administrador do sistema.</div></div>`;
+  },
+  async estoque() {
+    const r = await api('/api/estoques');
+    const ests = r.estoques;
+    if (!ests.length) return `<div><h1>Estoque e compras</h1></div><div class="bloco"><h2>Criar meu estoque</h2><div class="sub-titulo">O estoque físico é a peça que existe de verdade com você. Um estoque pode servir a várias lojas suas.</div>
+      <form id="fnovoest" class="form-cert"><label>Nome<input name="nome" required value="Meu estoque"></label><button class="btn primario">Criar</button><div id="mnovoest"></div></form></div>`;
+    const sel = window.__EST && ests.some((e) => e.id === window.__EST) ? window.__EST : ests[0].id;
+    window.__EST = sel;
+    const d = await api('/api/estoque?e=' + encodeURIComponent(sel));
+    const pode = d.nivel >= 2;
+    const tipoN = { entrada: 'entrada', saida: 'saída', ajuste: 'ajuste', venda: 'venda', emprestimo_saida: 'emprestou', emprestimo_entrada: 'pegou emprestado', devolucao_saida: 'devolveu', devolucao_entrada: 'recebeu devolução' };
+    const neg = d.itens.filter((i) => i.qtd < 0).length;
+    return `<div><h1>Estoque e compras</h1><div class="sub-titulo">Estoque físico (peça que existe de verdade), separado do estoque anunciado no ML. Nota fiscal nunca é barrada: sem peça, o item fica negativo até a entrada da compra.</div></div>
+    <div class="bloco"><label class="sel-emp">Estoque <select id="selest">${ests.map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.nome)}${e.meu ? '' : ' — de ' + esc(e.dono_nome || e.dono_email)}${e.lojas ? ' · ' + esc(e.lojas) : ''}</option>`).join('')}</select></label>
+      ${neg ? `<div class="aviso">${neg} item(ns) com estoque negativo: está devendo peça (vendeu sem ter) até dar entrada.</div>` : ''}</div>
+    ${pode ? `<div class="bloco"><h2>Lançar movimento</h2><form id="fmov" class="form-cert" autocomplete="off">
+      <label>Tipo<select name="tipo"><option value="entrada">Entrada (compra / recebimento)</option><option value="saida">Saída</option><option value="ajuste">Ajuste (+ ou −)</option></select></label>
+      <label>SKU / código<input name="sku" required maxlength="60"></label><label>Descrição<input name="descricao" maxlength="200"></label>
+      <label>Quantidade<input name="qtd" required inputmode="decimal"></label><label>Referência (nota, pedido…)<input name="referencia" maxlength="200"></label>
+      <button class="btn primario" type="submit">Lançar</button><div id="mmov"></div></form></div>` : '<div class="aviso">Seu nível neste estoque é só leitura.</div>'}
+    <div class="grade2"><div class="bloco"><h2>Itens</h2><div class="tabela"><table><thead><tr><th>SKU</th><th>Descrição</th><th>Qtd</th></tr></thead><tbody>
+      ${d.itens.map((i) => `<tr><td>${esc(i.sku)}</td><td>${esc(i.descricao)}</td><td><span class="pill ${i.qtd < 0 ? 'erro' : i.qtd === 0 ? 'alerta' : 'ok'}">${n(i.qtd)}</span></td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhum item ainda.</td></tr>'}
+    </tbody></table></div></div>
+    <div class="bloco"><h2>Últimos movimentos</h2><div class="tabela"><table><thead><tr><th>Quando</th><th>SKU</th><th>Tipo</th><th>Qtd</th><th>Ref.</th><th>Por</th></tr></thead><tbody>
+      ${d.movs.map((m) => `<tr><td>${dt(m.criado_em)}</td><td>${esc(m.sku)}</td><td>${esc(tipoN[m.tipo] || m.tipo)}</td><td>${m.qtd > 0 ? '+' : ''}${n(m.qtd)}</td><td>${esc(m.referencia)}</td><td>${esc(m.por)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Sem movimentos.</td></tr>'}
+    </tbody></table></div></div></div>
+    ${r.lojas_para_vincular.length ? `<div class="bloco"><h2>Qual estoque cada loja usa</h2><div class="sub-titulo">Só entre lojas da mesma pessoa. Para usar a peça de outra pessoa, faça um empréstimo.</div><div class="tabela"><table><thead><tr><th>Loja</th><th>Estoque</th></tr></thead><tbody>
+      ${r.lojas_para_vincular.map((l) => `<tr><td>${esc(l.apelido)}</td><td><select class="vincest" data-loja="${esc(l.id)}"><option value="">— nenhum —</option>${ests.filter((e) => e.meu).map((e) => `<option value="${e.id}" ${e.id === l.estoque ? 'selected' : ''}>${esc(e.nome)}</option>`).join('')}</select></td></tr>`).join('')}
+    </tbody></table></div><form id="fnovoest" class="form-cert"><label>Novo estoque<input name="nome" required placeholder="Ex.: Estoque loja 2"></label><button class="btn">Criar estoque</button><div id="mnovoest"></div></form></div>` : ''}`;
+  },
+  async emprestimos() {
+    const [r, es] = await Promise.all([api('/api/emprestimos'), api('/api/estoques')]);
+    const meus = es.estoques.filter((e) => e.nivel >= 2);
+    return `<div><h1>Empréstimos de estoque</h1><div class="sub-titulo">Quem usou a peça física de quem. Entre contas ligadas por gerenciamento não precisa de aprovação do outro dono.</div></div>
+    <div class="bloco"><h2>Quem deve para quem</h2><div class="tabela"><table><thead><tr><th>Deve</th><th>Para</th><th>SKU</th><th>Qtd</th></tr></thead><tbody>
+      ${r.saldos.map((s) => `<tr><td>${esc(s.deve)}</td><td>${esc(s.a_quem)}</td><td>${esc(s.sku)}</td><td><span class="pill alerta">${n(s.qtd)}</span></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Ninguém deve nada.</td></tr>'}
+    </tbody></table></div></div>
+    ${meus.length ? `<div class="bloco"><h2>Pegar emprestado</h2><form id="femp" class="form-cert" autocomplete="off">
+      <label>Para o estoque<select name="para">${meus.map((e) => `<option value="${e.id}">${esc(e.nome)}</option>`).join('')}</select></label>
+      <label>SKU / código<input name="sku" required maxlength="60"></label><button class="btn" type="button" id="btonde">Procurar quem tem</button>
+      <div id="onde"></div><div id="memp"></div></form></div>` : ''}
+    <div class="bloco"><h2>Histórico</h2><div class="tabela"><table><thead><tr><th>#</th><th>Quando</th><th>De</th><th>Para</th><th>SKU</th><th>Qtd</th><th>Devolvido</th><th>Ref.</th><th></th></tr></thead><tbody>
+      ${r.emprestimos.map((p) => `<tr><td>${p.id}</td><td>${dt(p.criado_em)}</td><td>${esc(p.de_nome)}</td><td>${esc(p.para_nome)}</td><td>${esc(p.sku)}</td><td>${n(p.qtd)}</td><td>${n(p.devolvido)}</td><td>${esc(p.referencia)}</td>
+        <td>${p.quitado_em ? '<span class="pill ok">quitado</span>' : `<button class="btn" data-acao="devolver" data-id="${p.id}">Devolver</button>`}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum empréstimo.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async admin() {
+    const r = await api('/api/admin/parametros');
+    if (r.erro) return '<h1>Admin</h1><div class="aviso">Só o administrador do sistema vê esta tela.</div>';
+    return `<div><h1>Admin (parâmetros)</h1><div class="sub-titulo">Só parâmetros de funcionamento. Senhas e chaves nunca aparecem aqui.</div></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Parâmetro</th><th>Valor</th><th></th></tr></thead><tbody>
+      ${r.parametros.map((x) => `<tr><td>${esc(x.nome)}<br><small>${esc(x.ajuda)}</small></td><td>${x.tipo === 'simnao' ? `<select id="par-${x.chave}"><option value="nao" ${x.valor !== 'sim' ? 'selected' : ''}>não</option><option value="sim" ${x.valor === 'sim' ? 'selected' : ''}>sim</option></select>` : `<input id="par-${x.chave}" inputmode="numeric" value="${esc(x.valor)}" size="5">`}</td>
+        <td><button class="btn" data-acao="salvar-par" data-chave="${x.chave}">Salvar</button></td></tr>`).join('')}
+    </tbody></table></div><div id="mpar"></div></div>
+    <div class="bloco"><h2>Usuários</h2><div class="tabela"><table><thead><tr><th>#</th><th>E-mail</th><th>Nome</th><th>Lojas</th><th>Admin</th><th>Desde</th></tr></thead><tbody>
+      ${r.usuarios.map((x) => `<tr><td>${x.id}</td><td>${esc(x.email)}</td><td>${esc(x.nome)}</td><td>${x.lojas}</td><td>${x.admin_sistema ? 'sim' : ''}</td><td>${dt(x.criado_em)}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
   },
   async 'em-breve'() {
     return `<h1>Em construção</h1><div class="aviso">Esta tela ainda não está ligada aos dados. Veja como ela vai ficar no <a href="${MOCK}" target="_blank" rel="noopener">mock do portal</a>.</div>`;
@@ -298,6 +391,51 @@ async function montarDanfe(id) {
     <div class="dx"><div class="lbl">INFORMAÇÕES COMPLEMENTARES</div>${esc(g('infCpl'))}${g('CRT', emit) === '4' ? '<br>Documento emitido por MEI (Simples Nacional).' : ''}</div>
   </div>`;
 }
+
+
+// ---------- ações das telas da fase 1 (sem onclick inline, por causa do CSP) ----------
+const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
+document.addEventListener('submit', async (ev) => {
+  const f = ev.target;
+  if (f.classList.contains('fconv')) { ev.preventDefault();
+    const r = await api('/api/acessos', { method: 'POST', body: JSON.stringify({ loja: f.dataset.loja, email: f.email.value, papel: f.papel.value }) });
+    if (r.erro) return msg(f.querySelector('.mconv'), r.erro); rotear(); }
+  if (f.id === 'fmov') { ev.preventDefault();
+    const r = await api('/api/estoque/mov', { method: 'POST', body: JSON.stringify({ estoque: window.__EST, tipo: f.tipo.value, sku: f.sku.value, descricao: f.descricao.value, qtd: f.qtd.value, referencia: f.referencia.value }) });
+    if (r.erro) return msg('mmov', r.erro); rotear(); }
+  if (f.id === 'fnovoest') { ev.preventDefault();
+    const r = await api('/api/estoques', { method: 'POST', body: JSON.stringify({ nome: f.nome.value }) });
+    if (r.erro) return msg('mnovoest', r.erro); window.__EST = r.id; rotear(); }
+  if (f.id === 'femp') { ev.preventDefault(); }
+});
+document.addEventListener('change', async (ev) => {
+  const el = ev.target;
+  if (el.id === 'selest') { window.__EST = el.value; rotear(); }
+  if (el.classList.contains('vincest')) { const r = await api('/api/estoques/vincular', { method: 'POST', body: JSON.stringify({ loja: el.dataset.loja, estoque: el.value || null }) }); if (r.erro) alert(r.erro); }
+  if (el.classList.contains('mpapel')) { const r = await api('/api/acessos', { method: 'POST', body: JSON.stringify({ loja: el.dataset.loja, email: el.dataset.email, papel: el.value }) }); if (r.erro) alert(r.erro); rotear(); }
+});
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-acao]'); if (!b) return;
+  const a = b.dataset.acao;
+  if (a === 'tirar-acesso') { if (!confirm('Confirma tirar este acesso?')) return;
+    const r = await api('/api/acessos/remover', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja, usuario: b.dataset.usuario }) }); if (r.erro) alert(r.erro); EU = null; rotear(); }
+  if (a === 'devolver') { if (!confirm('Registrar a devolução completa deste empréstimo?')) return;
+    const r = await api('/api/emprestimos/devolver', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) }); if (r.erro) alert(r.erro); rotear(); }
+  if (a === 'salvar-par') { const k = b.dataset.chave; const v = document.getElementById('par-' + k).value;
+    if (k === 'fila_escrita_ativa' && v === 'sim' && !confirm('Isto libera o portal a ALTERAR anúncios no Mercado Livre. Confirma?')) return;
+    const r = await api('/api/admin/parametros', { method: 'POST', body: JSON.stringify({ chave: k, valor: v }) }); msg('mpar', r.erro || 'Salvo.', !r.erro); }
+  if (a === 'pegar') { const f = document.getElementById('femp'); const qtd = prompt('Quantas peças pegar emprestado?', '1'); if (!qtd) return;
+    const r = await api('/api/emprestimos', { method: 'POST', body: JSON.stringify({ de: b.dataset.de, para: f.para.value, sku: f.sku.value, qtd, referencia: 'pedido manual' }) });
+    if (r.erro) return msg('memp', r.erro); rotear(); }
+});
+document.addEventListener('click', async (ev) => {
+  if (ev.target.id !== 'btonde') return;
+  const f = document.getElementById('femp');
+  const l = await api('/api/estoque/onde?para=' + encodeURIComponent(f.para.value) + '&sku=' + encodeURIComponent(f.sku.value));
+  document.getElementById('onde').innerHTML = l.erro ? `<div class="aviso">${esc(l.erro)}</div>` : l.length
+    ? `<div class="tabela"><table><tbody>${l.map((c) => `<tr><td>${esc(c.nome)} — ${esc(c.dono_nome || c.dono_email)}</td><td>${n(c.qtd)} un.</td><td><button class="btn primario" type="button" data-acao="pegar" data-de="${c.id}">Pegar emprestado</button></td></tr>`).join('')}</tbody></table></div>`
+    : '<div class="aviso">Nenhum estoque ligado ao seu tem essa peça. A nota pode sair assim mesmo e o seu estoque fica negativo.</div>';
+});
 
 // ---------- login ----------
 async function telaLogin(msg) {
