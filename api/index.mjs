@@ -207,15 +207,30 @@ const ROTAS = {
     const der = Buffer.from(String(b.pfx_b64 || ''), 'base64');
     if (!der.length || der.length > 60000) return { erro: 'Arquivo inválido (envie o .pfx ou .p12 do certificado A1).' };
     if (!b.senha) return { erro: 'Informe a senha do certificado.' };
-    // metadados lidos no navegador (que já conferiu a senha); a assinatura da NF-e revalida no uso
-    const cnpj = String(b.cnpj || '').replace(/\D/g, '').slice(0, 14) || null;
-    if (emp.dados?.cnpj && cnpj && emp.dados.cnpj !== cnpj) return { erro: 'Este certificado é de outro CNPJ (' + cnpj + ').' };
-    const info = { titular: String(b.titular || '').slice(0, 200), cnpj, de: b.valido_de ? new Date(b.valido_de) : null, ate: b.valido_ate ? new Date(b.valido_ate) : null };
-    if (info.ate && info.ate < new Date()) return { erro: 'Este certificado está vencido.' };
+    // Nada do que o navegador diz sobre o certificado é aceito: tudo é conferido aqui.
     const kp = String(b.key_pem || ''), cp = String(b.cert_pem || '');
     if (!/BEGIN (RSA )?PRIVATE KEY/.test(kp) || !/BEGIN CERTIFICATE/.test(cp) || kp.length > 10000 || cp.length > 30000) return { erro: 'Não consegui ler a chave do certificado. Atualize a página e tente de novo.' };
-    try { crypto.createPrivateKey(kp); } catch { return { erro: 'Chave do certificado inválida.' }; }
+    let x509, chavePriv;
+    try { x509 = new crypto.X509Certificate(cp.split('-----END CERTIFICATE-----')[0] + '-----END CERTIFICATE-----'); chavePriv = crypto.createPrivateKey(kp); } catch { return { erro: 'Certificado ou chave inválidos.' }; }
+    const spki = (k) => k.export({ type: 'spki', format: 'der' });
+    if (!spki(crypto.createPublicKey(chavePriv)).equals(spki(x509.publicKey))) return { erro: 'A chave não pertence a este certificado.' };
+    const cn = (x509.subject.match(/CN=([^\n]+)/) || [])[1] || '';
+    const cnpj = (cn.match(/:(\d{14})\s*$/) || [])[1] || null;
+    const info = { titular: cn.replace(/:\d{14}\s*$/, '').slice(0, 200), cnpj, de: new Date(x509.validFrom), ate: new Date(x509.validTo) };
+    if (!cnpj) return { erro: 'Este não é um certificado e-CNPJ (A1).' };
+    if (info.ate < new Date() || info.de > new Date()) return { erro: 'Este certificado está fora da validade.' };
+    if (!/O=ICP-Brasil/.test(x509.subject)) return { erro: 'Este certificado não é da ICP-Brasil.' };
+    if (emp.dados?.cnpj && emp.dados.cnpj !== cnpj) return { erro: 'Este certificado é de outro CNPJ (' + cnpj + ').' };
+    // Prova final: a SEFAZ só aceita conexão com certificado ICP-Brasil verdadeiro e com a chave correspondente.
+    try {
+      const icp = (await cfg('sefaz_ca_pem')) || '';
+      const corpo = `<consStatServ xmlns="${NS}" versao="4.00"><tpAmb>2</tpAmb><cUF>35</cUF><xServ>STATUS</xServ></consStatServ>`;
+      const xml = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeStatusServico4">${corpo}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
+      const r = await soap(SEFAZ_SP[2], xml, { key: kp, cert: cp, ca: icp ? [...tls.rootCertificates, icp] : undefined }, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeStatusServico4/nfeStatusServicoNF');
+      if (r.status !== 200 || !/<cStat>/.test(r.corpo)) return { erro: 'A SEFAZ recusou este certificado.' };
+    } catch { return { erro: 'A SEFAZ recusou este certificado (conexão não aceita).' }; }
     const pfx = await cifrar(der), senha = await cifrar(Buffer.from(String(b.senha), 'utf8')), chave = await cifrar(Buffer.from(kp, 'utf8'));
+    if (!emp.dados?.cnpj) await q(`update empresas set dados = dados || jsonb_build_object('cnpj', $1::text), atualizado_em=now() where id=$2`, [cnpj, emp.id]);
     await q('update certificados set ativo=false where empresa_id=$1 and ativo', [emp.id]);
     await q(`insert into certificados(empresa_id, nome_arquivo, titular, cnpj, valido_de, valido_ate, pfx_cifrado, senha_cifrada, enviado_por, chave_cifrada, cadeia_pem)
              values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [emp.id, String(b.nome_arquivo || '').slice(0, 120), info.titular, info.cnpj, info.de, info.ate, pfx, senha, u.uid, chave, cp]);
@@ -361,7 +376,8 @@ export default {
     try {
       if (url.pathname === '/api/login' && req.method === 'POST') {
         const { credential } = await req.json();
-        const g = await verificarGoogle(credential);
+        let g;
+        try { g = await verificarGoogle(String(credential || '')); } catch { return json(req, { erro: 'Login inválido.' }, 401); }
         const [u] = await q('select id, nome from usuarios where lower(email)=lower($1)', [g.email]);
         if (!u) return json(req, { erro: 'Este e-mail não tem acesso. Peça um convite ao dono da loja.' }, 403);
         if (!u.nome && g.name) await q('update usuarios set nome=$1 where id=$2', [g.name, u.id]);
@@ -372,6 +388,8 @@ export default {
       if (url.pathname === '/api/config') return json(req, await rota());
       const sess = await lerSessao((req.headers.get('authorization') || '').replace(/^Bearer /, ''));
       if (!sess) return json(req, { erro: 'login' }, 401);
+      // usuário removido perde o acesso na hora, mesmo com sessão ainda válida
+      if (!(await q('select 1 from usuarios where id=$1', [sess.uid])).length) return json(req, { erro: 'login' }, 401);
       return json(req, await rota(sess, url, req));
     } catch (e) {
       console.error(e);

@@ -33,7 +33,7 @@ function topo(rota) {
   const ag = grupoDa(rota);
   const lojas = (EU?.lojas || []).map((l) => `<option>${esc(l.apelido)}</option>`).join('');
   return `<header class="topo"><a class="marca" href="#painel"><span class="selo">P&amp;</span>Peça &amp; Pronto</a>
-    <div class="usuario">${lojas ? `<select aria-label="Loja">${lojas}</select>` : ''}<span>${esc(EU?.nome || EU?.email || '')}</span><button class="btn" onclick="sair()">Sair</button></div></header>
+    <div class="usuario">${lojas ? `<select aria-label="Loja">${lojas}</select>` : ''}<span>${esc(EU?.nome || EU?.email || '')}</span><button class="btn" data-acao="sair">Sair</button></div></header>
   <nav class="menu" aria-label="Menu principal"><a href="#painel" class="${rota === 'painel' ? 'ativo' : ''}">Painel</a>
   ${GRUPOS.map(([g, it]) => `<details><summary class="${g === ag ? 'ativo' : ''}">${g} ▾</summary><div class="sub">
     ${it.map(([t, r]) => (r ? `<a href="#${r}">${t}</a>` : `<a class="em-breve" href="#em-breve">${t} · em breve</a>`)).join('')}</div></details>`).join('')}</nav>`;
@@ -155,7 +155,7 @@ const TELAS = {
 // ---------- certificado: leitura no navegador (confere a senha antes de enviar) ----------
 function carregarForge() {
   return window.forge ? Promise.resolve() : new Promise((ok, falha) => { const sc = document.createElement('script');
-    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/forge/1.3.1/forge.min.js'; sc.onload = ok; sc.onerror = falha; document.head.appendChild(sc); });
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/forge/1.3.1/forge.min.js'; sc.integrity = 'sha384-xE6n3RBMZWgwAhyzoIMfY7HN3oDBa/+HBwFFNyxsdY8kseup7C4Blx1yDzprEESV'; sc.crossOrigin = 'anonymous'; sc.onload = ok; sc.onerror = falha; document.head.appendChild(sc); });
 }
 function prepararCert() {
   const sel = document.getElementById('selemp'); if (!sel) return;
@@ -175,7 +175,7 @@ function prepararCert() {
   };
   const listarNfe = async () => { const el = document.getElementById('lnfe'); if (!el) return; const l = await api('/api/nfe');
     const nome = (id) => esc(window.__EMPC?.empresas.find((e) => e.id === id)?.dados?.xNome || '');
-    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${nome(n.empresa)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}${n.status === 'autorizada' ? ` <a href="#danfe-${esc(n.id)}" target="_blank" rel="noopener">DANFE</a> · <a href="#" onclick="baixarXml('${esc(n.id)}');return false">XML</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
+    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${nome(n.empresa)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}${n.status === 'autorizada' ? ` <a href="#danfe-${esc(n.id)}" target="_blank" rel="noopener">DANFE</a> · <a href="#" data-acao="xml" data-id="${esc(n.id)}">XML</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
   listarNfe();
   const bn = document.getElementById('btnfe');
   bn.onclick = async () => {
@@ -248,12 +248,14 @@ function prepararEmpresa() {
 
 async function baixarXml(id) {
   const r = await api('/api/nfe/xml?id=' + encodeURIComponent(id));
-  if (!r.proc) return alert(r.erro || 'XML autorizado indisponível.');
+  if (!r.proc) return;
   const chave = (r.proc.match(/Id="NFe(\d{44})"/) || [])[1] || id;
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.proc], { type: 'application/xml' }));
   a.download = `${chave}-procNFe.xml`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 window.baixarXml = baixarXml;
+document.addEventListener('click', (e) => { const el = e.target.closest('[data-acao]'); if (!el) return;
+  const a = el.dataset.acao; if (a === 'sair') sair(); else if (a === 'imprimir') window.print(); else if (a === 'xml') { e.preventDefault(); baixarXml(el.dataset.id); } });
 // ---------- DANFE (gerado no navegador a partir do XML autorizado) ----------
 async function montarDanfe(id) {
   const r = await api('/api/nfe/xml?id=' + encodeURIComponent(id));
@@ -269,9 +271,9 @@ async function montarDanfe(id) {
   const dhE = new Date(g('dhEmi')).toLocaleString('pt-BR');
   const chaveF = chave.replace(/(\d{4})(?=\d)/g, '$1 ');
   const itens = [...doc.getElementsByTagName('det')].map((d) => `<tr><td>${esc(g('cProd', d))}</td><td>${esc(g('xProd', d))}</td><td>${esc(g('NCM', d))}</td><td>${esc((g('CSOSN', d) ? g('orig', d) + g('CSOSN', d) : g('CST', d)))}</td><td>${esc(g('CFOP', d))}</td><td>${esc(g('uCom', d))}</td><td class="n">${Number(g('qCom', d)).toLocaleString('pt-BR')}</td><td class="n">${money(g('vUnCom', d))}</td><td class="n">${money(g('vProd', d))}</td></tr>`).join('');
-  setTimeout(() => { if (window.JsBarcode) JsBarcode('#barra', chave, { format: 'CODE128C', displayValue: false, height: 46, margin: 0, width: 1.1 }); else { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js'; sc.onload = () => JsBarcode('#barra', chave, { format: 'CODE128C', displayValue: false, height: 46, margin: 0, width: 1.1 }); document.head.appendChild(sc); } }, 0);
+  setTimeout(() => { if (window.JsBarcode) JsBarcode('#barra', chave, { format: 'CODE128C', displayValue: false, height: 46, margin: 0, width: 1.1 }); else { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js'; sc.integrity = 'sha384-Kk5SjBOKprEnGfyBWfD2zROFd1Cu8kwOXxG2GIhYPcoDL2rBJS9P8Ud1ZMy4412a'; sc.crossOrigin = 'anonymous'; sc.onload = () => JsBarcode('#barra', chave, { format: 'CODE128C', displayValue: false, height: 46, margin: 0, width: 1.1 }); document.head.appendChild(sc); } }, 0);
   const homolog = r.ambiente === 2;
-  return `<div class="danfe-barra"><button class="btn primario" onclick="window.print()">Imprimir / salvar PDF</button> <button class="btn" onclick="baixarXml('${esc(id)}')">Baixar XML</button></div>
+  return `<div class="danfe-barra"><button class="btn primario" data-acao="imprimir">Imprimir / salvar PDF</button> <button class="btn" data-acao="xml" data-id="${esc(id)}">Baixar XML</button></div>
   <div class="danfe">${homolog ? '<div class="marca-dagua">SEM VALOR FISCAL<br><small>Emitida em ambiente de homologação</small></div>' : ''}
     <div class="dx canhoto"><div>RECEBEMOS DE ${esc(g('xNome', emit))} OS PRODUTOS CONSTANTES DA NOTA FISCAL INDICADA AO LADO</div><div class="dx-n"><b>NF-e</b><br>Nº ${esc(g('nNF').padStart(9, '0').replace(/(\d{3})(\d{3})(\d{3})/, '$1.$2.$3'))}<br>Série ${esc(g('serie'))}</div></div>
     <div class="dx topo-d">
