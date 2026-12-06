@@ -196,7 +196,7 @@ const TELAS = {
     const neg = d.itens.filter((i) => i.qtd < 0).length;
     return `<div><h1>Estoque e compras</h1><div class="sub-titulo">Estoque físico (peça que existe de verdade), separado do estoque anunciado no ML. Nota fiscal nunca é barrada: sem peça, o item fica negativo até a entrada da compra.</div></div>
     <div class="bloco"><label class="sel-emp">Estoque <select id="selest">${ests.map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.nome)}${e.meu ? '' : ' — de ' + esc(e.dono_nome || e.dono_email)}${e.lojas ? ' · ' + esc(e.lojas) : ''}</option>`).join('')}</select></label>
-      ${neg ? `<div class="aviso">${neg} item(ns) com estoque negativo: está devendo peça (vendeu sem ter) até dar entrada.</div>` : ''}</div>
+      ${neg ? `<div class="aviso">${neg} item(ns) com estoque negativo: saída registrada sem saldo; regulariza na próxima entrada.</div>` : ''}</div>
     ${pode ? `<div class="bloco"><h2>Lançar movimento</h2><form id="fmov" class="form-cert" autocomplete="off">
       <label>Tipo<select name="tipo"><option value="entrada">Entrada (compra / recebimento)</option><option value="saida">Saída</option><option value="ajuste">Ajuste (+ ou −)</option></select></label>
       <label>SKU / código<input name="sku" required maxlength="60"></label><label>Descrição<input name="descricao" maxlength="200"></label>
@@ -216,8 +216,8 @@ const TELAS = {
     const [r, es] = await Promise.all([api('/api/emprestimos'), api('/api/estoques')]);
     const meus = es.estoques.filter((e) => e.nivel >= 2);
     return `<div><h1>Empréstimos de estoque</h1><div class="sub-titulo">Quem usou a peça física de quem. Entre contas ligadas por gerenciamento não precisa de aprovação do outro dono.</div></div>
-    <div class="bloco"><h2>Quem deve para quem</h2><div class="tabela"><table><thead><tr><th>Deve</th><th>Para</th><th>SKU</th><th>Qtd</th></tr></thead><tbody>
-      ${r.saldos.map((s) => `<tr><td>${esc(s.deve)}</td><td>${esc(s.a_quem)}</td><td>${esc(s.sku)}</td><td><span class="pill alerta">${n(s.qtd)}</span></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Ninguém deve nada.</td></tr>'}
+    <div class="bloco"><h2>Empréstimos em aberto</h2><div class="tabela"><table><thead><tr><th>Estoque que recebeu</th><th>Estoque de origem</th><th>SKU</th><th>Qtd</th></tr></thead><tbody>
+      ${r.saldos.map((s) => `<tr><td>${esc(s.recebeu)}</td><td>${esc(s.origem)}</td><td>${esc(s.sku)}</td><td><span class="pill alerta">${n(s.qtd)}</span></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Nenhum empréstimo em aberto.</td></tr>'}
     </tbody></table></div></div>
     ${meus.length ? `<div class="bloco"><h2>Pegar emprestado</h2><form id="femp" class="form-cert" autocomplete="off">
       <label>Para o estoque<select name="para">${meus.map((e) => `<option value="${e.id}">${esc(e.nome)}</option>`).join('')}</select></label>

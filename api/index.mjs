@@ -600,7 +600,7 @@ const ROTAS = {
         p.de_estoque::text de_id, ed.nome de_nome, p.para_estoque::text para_id, ep.nome para_nome, us.email por
         from emprestimos p join estoques ed on ed.id=p.de_estoque join estoques ep on ep.id=p.para_estoque left join usuarios us on us.id=p.criado_por
         where p.de_estoque = any($1::bigint[]) or p.para_estoque = any($1::bigint[]) order by p.quitado_em is not null, p.id desc limit 300`, [arr]);
-    const saldos = await q(`select ep.nome deve, ed.nome a_quem, p.sku, sum(p.qtd-p.devolvido)::float qtd
+    const saldos = await q(`select ep.nome recebeu, ed.nome origem, p.sku, sum(p.qtd-p.devolvido)::float qtd
         from emprestimos p join estoques ed on ed.id=p.de_estoque join estoques ep on ep.id=p.para_estoque
         where (p.de_estoque = any($1::bigint[]) or p.para_estoque = any($1::bigint[])) and p.qtd > p.devolvido
         group by 1,2,3 order by 1,2,3`, [arr]);
