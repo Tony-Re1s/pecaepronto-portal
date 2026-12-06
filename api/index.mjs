@@ -215,8 +215,9 @@ const ROTAS = {
     const ids = lojas.map((l) => l.id);
     const [et] = await q(`select count(*) filter (where status in ('confirmada','corrigida'))::int gravadas,
         count(*) filter (where status='lida')::int a_conferir, count(*) filter (where status in ('corrigir','erro'))::int problema,
-        count(distinct codigo) filter (where status in ('confirmada','corrigida'))::int codigos from etiquetas`);
-    const [cat] = await q('select count(*)::int codigos, coalesce(sum(qtd_anuncios),0)::int anuncios from catalogo_anunciado');
+        count(distinct codigo) filter (where status in ('confirmada','corrigida'))::int codigos
+        from etiquetas e join bot_usuarios b on b.chat_id=e.chat_id where b.ml_user_id = any($1::bigint[])`, [ids]);
+    const [cat] = await q('select count(*)::int codigos, coalesce(sum(qtd_anuncios),0)::int anuncios from catalogo_anunciado where ml_user_id = any($1::bigint[])', [ids]);
     const [fila] = await q(`select count(*) filter (where status='pendente')::int pendentes, count(*) filter (where status='bloqueado')::int bloqueados,
         count(*) filter (where status='erro')::int erros, count(*) filter (where concluido_em > now()-interval '1 hour')::int ultima_hora
         from ml_jobs where ml_user_id = any($1::bigint[])`, [ids]);
@@ -224,9 +225,13 @@ const ROTAS = {
     const [trava] = await q(`select valor from app_config where chave='fila_escrita_ativa'`);
     return { lojas, etiquetas: et, catalogo: cat, fila, eventos: ev, escrita_global: trava?.valor === 'sim' };
   },
-  async 'GET /api/etiquetas'() {
-    return q(`select id, recebido_em, enviado_por, codigo, ean, texto_original, tipo, montadora, veiculos, ano_ini, ano_fim, portas,
-              comprimento_m, perfil, linha, confianca, status from etiquetas order by recebido_em desc limit 200`);
+  async 'GET /api/etiquetas'(u) {
+    // cada usuário vê só as etiquetas enviadas para as lojas a que ele tem acesso
+    const ids = (await lojasDo(u.uid)).map((l) => l.id);
+    return q(`select e.id, e.recebido_em, e.enviado_por, e.codigo, e.ean, e.texto_original, e.tipo, e.montadora, e.veiculos, e.ano_ini, e.ano_fim, e.portas,
+              e.comprimento_m, e.perfil, e.linha, e.confianca, e.status
+              from etiquetas e join bot_usuarios b on b.chat_id=e.chat_id
+              where b.ml_user_id = any($1::bigint[]) order by e.recebido_em desc limit 200`, [ids]);
   },
   async 'GET /api/fila'(u) {
     const ids = (await lojasDo(u.uid)).map((l) => l.id);
@@ -414,6 +419,14 @@ const ROTAS = {
       await q(`update nfe set status='erro', xmotivo=$1 where id=$2`, [String(e.code || e.message).slice(0, 200), reg.id]);
       return { erro: 'conexão', detalhe: String(e.code || e.message).slice(0, 200) };
     }
+  },
+  async 'POST /api/ml/conectar'(u) {
+    // pedido de conexão com o ML: state de uso único, válido por 10 minutos, amarrado a quem está logado
+    const state = crypto.randomBytes(24).toString('base64url');
+    await q("delete from ml_oauth_state where criado_em < now() - interval '1 day'");
+    await q('insert into ml_oauth_state (state, usuario_id) values ($1, $2)', [state, u.uid]);
+    const cid = await cfg('ml_client_id'), redir = await cfg('ml_redirect_uri');
+    return { url: 'https://auth.mercadolivre.com.br/authorization?' + new URLSearchParams({ response_type: 'code', client_id: cid, redirect_uri: redir, state }) };
   },
   async 'GET /api/dominios'(u) {
     const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);

@@ -124,7 +124,7 @@ const TELAS = {
     return `<div><h1>Empresas e lojas</h1><div class="sub-titulo">Cadastre as empresas e vincule cada conta do Mercado Livre à empresa que emite as notas dela. Pode fazer em qualquer ordem: nada é bloqueado, o portal só avisa o que falta para emitir nota.</div></div>
     <div class="bloco"><h2>Lojas do Mercado Livre</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Empresa vinculada</th><th>Situação para nota fiscal</th></tr></thead><tbody>
       ${r.lojas.map((l) => `<tr><td>${esc(l.apelido)}</td><td><select class="vinc" data-loja="${esc(l.id)}">${opcoes(l.empresa)}</select></td><td>${sitLoja(l)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja conectada em seu nome.</td></tr>'}
-    </tbody></table></div><div id="mvinc"></div></div>
+    </tbody></table></div><div id="mvinc"></div><p><button class="btn" id="btconml" type="button">Conectar conta do Mercado Livre</button></p></div>
     <div class="bloco"><h2>Empresas</h2><div class="tabela"><table><thead><tr><th>Empresa</th><th>Tipo</th><th>Situação</th><th>Certificado</th><th></th></tr></thead><tbody>
       ${r.empresas.map((e) => `<tr><td>${esc(e.dados.xNome)}${e.dados.cnpj ? '<br><small>CNPJ ' + esc(e.dados.cnpj) + '</small>' : ''}</td><td>${e.dados.tipo === 'cpf' ? 'CPF' : 'CNPJ'}</td><td><span class="pill ${e.situacao.pode ? 'ok' : e.dados.tipo === 'cpf' ? '' : 'alerta'}">${esc(e.situacao.motivo)}</span></td><td>${e.dados.tipo === 'cpf' ? '—' : e.certificado ? 'até ' + new Date(e.certificado.valido_ate).toLocaleDateString('pt-BR') : '<a href="#certificado">enviar</a>'}</td><td><button class="btn editar" type="button" data-id="${esc(e.id)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma empresa cadastrada.</td></tr>'}
     </tbody></table></div><p><button class="btn primario" id="btnova" type="button">+ Nova empresa</button></p></div>
@@ -230,6 +230,7 @@ function prepararEmpresa() {
     for (const [k, v] of Object.entries(e?.dados || { tipo: 'cnpj', crt: 4 })) if (fe[k] && v != null) fe[k].value = v;
     ajustarTipo(); bloco.style.display = ''; bloco.scrollIntoView({ behavior: 'smooth' }); };
   document.getElementById('btnova').onclick = () => abrir(null);
+  document.getElementById('btconml').onclick = async () => { const r = await api('/api/ml/conectar', { method: 'POST', body: '{}' }); if (r.url) location.href = r.url; };
   document.querySelectorAll('button.editar').forEach((b) => (b.onclick = () => abrir(r.empresas.find((e) => e.id === b.dataset.id))));
   fe.tipo.addEventListener('change', ajustarTipo);
   fe.CEP.addEventListener('blur', async () => {
