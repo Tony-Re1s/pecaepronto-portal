@@ -100,7 +100,10 @@ const TELAS = {
       <button class="btn primario" type="submit">Conferir e salvar</button><div id="mcert"></div></form>`
       : '<div class="aviso">Só o dono da loja pode enviar o certificado.</div>'}</div>
     ${lojas.length ? `<div class="bloco"><h2>Teste de conexão com a SEFAZ-SP</h2><div class="sub-titulo">Só pergunta se o serviço está no ar, usando o certificado. Não emite nota.</div>
-      <p><button class="btn primario" id="btsefaz" type="button">Testar homologação</button></p><div id="msefaz"></div></div>` : ''}
+      <p><button class="btn primario" id="btsefaz" type="button">Testar homologação</button></p><div id="msefaz"></div></div>
+    <div class="bloco"><h2>Nota fiscal de teste (homologação)</h2><div class="sub-titulo">Emite uma NF-e de R$ 10,00 sem valor fiscal, só para testar a emissão.</div>
+      <p><button class="btn primario" id="btnfe" type="button">Emitir nota de teste</button></p><div id="mnfe"></div>
+      <div class="tabela"><table><thead><tr><th>Quando</th><th>Nº</th><th>Chave</th><th>Resultado</th><th>Protocolo</th></tr></thead><tbody id="lnfe"><tr><td colspan="5" class="vazio">Carregando…</td></tr></tbody></table></div></div>` : ''}
     <div class="bloco"><h2>Certificados enviados</h2><div class="tabela"><table><thead><tr><th>Enviado</th><th>Titular</th><th>CNPJ</th><th>Válido até</th><th>Situação</th><th>Por</th></tr></thead><tbody>
     ${lista.map((c) => { const f = dias(c.valido_ate); return `<tr><td>${dt(c.enviado_em)}</td><td>${esc(c.titular)}</td><td>${esc(c.cnpj)}</td><td>${d(c.valido_ate)}${f != null ? ` <span class="pill ${f < 30 ? 'erro' : f < 60 ? 'alerta' : 'ok'}">${f} dias</span>` : ''}</td><td>${c.ativo ? '<span class="pill ok">em uso</span>' : '<span class="pill">substituído</span>'}</td><td>${esc(c.enviado_por)}</td></tr>`; }).join('') || '<tr><td colspan="6" class="vazio">Nenhum certificado enviado.</td></tr>'}
     </tbody></table></div></div>`;
@@ -125,6 +128,19 @@ function prepararCert() {
       m.innerHTML = r.cStat ? `<div class="aviso ${r.cStat === '107' ? 'ok' : 'erro'}">SEFAZ respondeu: <b>${esc(r.cStat)} — ${esc(r.xMotivo)}</b> · ambiente ${esc(r.ambiente)} · ${esc(r.ms)} ms</div>`
         : `<div class="aviso erro">${esc(r.erro || 'Sem resposta')}${r.detalhe ? ' · ' + esc(r.detalhe) : ''}${r.http ? ' · HTTP ' + esc(r.http) : ''}</div>`;
     } catch { m.innerHTML = '<div class="aviso erro">Falhou. Tente de novo.</div>'; } finally { bs.disabled = false; }
+  };
+  const lojaSel = () => document.querySelector('#fcert select[name=loja]')?.value;
+  const listarNfe = async () => { const el = document.getElementById('lnfe'); if (!el) return; const l = await api('/api/nfe');
+    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
+  listarNfe();
+  const bn = document.getElementById('btnfe');
+  if (bn) bn.onclick = async () => {
+    const m = document.getElementById('mnfe'); bn.disabled = true; m.innerHTML = '<div class="aviso">Montando, assinando e enviando a nota para a SEFAZ-SP…</div>';
+    try { const r = await api('/api/nfe/teste', { method: 'POST', body: JSON.stringify({ loja: lojaSel() }) });
+      m.innerHTML = r.cStat ? `<div class="aviso ${r.cStat === '100' ? 'ok' : 'erro'}">Nota ${esc(r.serie)}-${esc(r.numero)}: <b>${esc(r.cStat)} — ${esc(r.xMotivo)}</b>${r.protocolo ? ' · protocolo ' + esc(r.protocolo) : ''}</div>`
+        : `<div class="aviso erro">${esc(r.erro || 'Sem resposta')}${r.detalhe ? ' · ' + esc(r.detalhe) : ''}</div>`;
+      listarNfe();
+    } catch { m.innerHTML = '<div class="aviso erro">Falhou. Tente de novo.</div>'; } finally { bn.disabled = false; }
   };
   const f = document.getElementById('fcert'); if (!f) return;
   const msg = (t, tipo = '') => { document.getElementById('mcert').innerHTML = `<div class="aviso ${tipo}">${esc(t)}</div>`; };

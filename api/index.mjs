@@ -113,6 +113,43 @@ async function certDaLoja(uid, loja) {
   return { key: (await decifrar(c.chave_cifrada)).toString('utf8'), cert: c.cadeia_pem, ca: icp ? [...tls.rootCertificates, icp] : undefined };
 }
 
+// ---------- NF-e 4.00 (teste em homologação) ----------
+const NS = 'http://www.portalfiscal.inf.br/nfe', DS = 'http://www.w3.org/2000/09/xmldsig#';
+const C14N = 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315';
+const x = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#xD;');
+const t = (n, v) => (v === undefined || v === null || v === '' ? '' : `<${n}>${x(v)}</${n}>`);
+function dvChave(c) { let s = 0, p = 2; for (let i = c.length - 1; i >= 0; i--) { s += +c[i] * p; p = p === 9 ? 2 : p + 1; } const r = s % 11; return r < 2 ? 0 : 11 - r; }
+function dhSP(d = new Date()) { const l = new Date(d.getTime() - 3 * 3600e3); return l.toISOString().slice(0, 19) + '-03:00'; }
+function montarNFe(e, numero, serie) {
+  const agora = new Date(), aamm = dhSP(agora).slice(2, 4) + dhSP(agora).slice(5, 7);
+  const cNF = String(crypto.randomInt(10000000, 99999999));
+  const base = `35${aamm}${e.cnpj}55${String(serie).padStart(3, '0')}${String(numero).padStart(9, '0')}1${cNF}`;
+  const cDV = dvChave(base), chave = base + cDV;
+  const end = (p) => t('xLgr', p.xLgr) + t('nro', p.nro) + t('xCpl', p.xCpl) + t('xBairro', p.xBairro) + t('cMun', p.cMun) + t('xMun', p.xMun) + t('UF', 'SP') + t('CEP', p.CEP) + t('cPais', '1058') + t('xPais', 'BRASIL') + t('fone', p.fone);
+  const homolog = 'NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL';
+  const v = '10.00';
+  const ide = `<ide>${t('cUF', 35)}${t('cNF', cNF)}${t('natOp', 'VENDA DE MERCADORIA')}${t('mod', 55)}${t('serie', serie)}${t('nNF', numero)}${t('dhEmi', dhSP(agora))}${t('tpNF', 1)}${t('idDest', 1)}${t('cMunFG', e.cMun)}${t('tpImp', 1)}${t('tpEmis', 1)}${t('cDV', cDV)}${t('tpAmb', 2)}${t('finNFe', 1)}${t('indFinal', 1)}${t('indPres', 2)}${t('indIntermed', 0)}${t('procEmi', 0)}${t('verProc', 'PecaEPronto 1.0')}</ide>`;
+  const emit = `<emit>${t('CNPJ', e.cnpj)}${t('xNome', e.xNome)}${t('xFant', e.xFant)}<enderEmit>${end(e)}</enderEmit>${t('IE', e.ie)}${t('CRT', e.crt || 4)}</emit>`;
+  const dest = `<dest>${t('CNPJ', '99999999000191')}${t('xNome', homolog)}<enderDest>${end({ ...e, fone: '' })}</enderDest>${t('indIEDest', 9)}</dest>`;
+  const prod = `<prod>${t('cProd', 'TESTE-001')}${t('cEAN', 'SEM GTIN')}${t('xProd', homolog)}${t('NCM', '40169300')}${t('CFOP', '5102')}${t('uCom', 'UN')}${t('qCom', '1.0000')}${t('vUnCom', '10.0000000000')}${t('vProd', v)}${t('cEANTrib', 'SEM GTIN')}${t('uTrib', 'UN')}${t('qTrib', '1.0000')}${t('vUnTrib', '10.0000000000')}${t('indTot', 1)}</prod>`;
+  const imp = `<imposto><ICMS><ICMSSN102>${t('orig', 0)}${t('CSOSN', 102)}</ICMSSN102></ICMS><PIS><PISOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pPIS', '0.0000')}${t('vPIS', '0.00')}</PISOutr></PIS><COFINS><COFINSOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pCOFINS', '0.0000')}${t('vCOFINS', '0.00')}</COFINSOutr></COFINS></imposto>`;
+  const z = '0.00';
+  const tot = `<total><ICMSTot>${['vBC', 'vICMS', 'vICMSDeson', 'vFCP', 'vBCST', 'vST', 'vFCPST', 'vFCPSTRet'].map((n) => t(n, z)).join('')}${t('vProd', v)}${['vFrete', 'vSeg', 'vDesc', 'vII', 'vIPI', 'vIPIDevol', 'vPIS', 'vCOFINS', 'vOutro'].map((n) => t(n, z)).join('')}${t('vNF', v)}</ICMSTot></total>`;
+  const resto = `<transp>${t('modFrete', 9)}</transp><pag><detPag>${t('indPag', 0)}${t('tPag', '01')}${t('vPag', v)}</detPag></pag><infAdic>${t('infCpl', 'Nota de teste do Portal Peca e Pronto')}</infAdic><infRespTec>${t('CNPJ', e.cnpj)}${t('xContato', e.contato || e.xNome)}${t('email', e.email)}${t('fone', e.fone)}</infRespTec>`;
+  const corpo = `${ide}${emit}${dest}<det nItem="1">${prod}${imp}</det>${tot}${resto}`;
+  return { chave, corpo };
+}
+function assinarNFe(chave, corpo, key, certPem) {
+  const id = 'NFe' + chave;
+  const canon = `<infNFe xmlns="${NS}" Id="${id}" versao="4.00">${corpo}</infNFe>`;
+  const digest = crypto.createHash('sha1').update(canon, 'utf8').digest('base64');
+  const si = (ns) => `<SignedInfo${ns}><CanonicalizationMethod Algorithm="${C14N}"></CanonicalizationMethod><SignatureMethod Algorithm="${DS}rsa-sha1"></SignatureMethod><Reference URI="#${id}"><Transforms><Transform Algorithm="${DS}enveloped-signature"></Transform><Transform Algorithm="${C14N}"></Transform></Transforms><DigestMethod Algorithm="${DS}sha1"></DigestMethod><DigestValue>${digest}</DigestValue></Reference></SignedInfo>`;
+  const sig = crypto.createSign('RSA-SHA1').update(si(` xmlns="${DS}"`), 'utf8').sign(key, 'base64');
+  const leaf = certPem.split('-----END CERTIFICATE-----')[0].replace(/-----BEGIN CERTIFICATE-----|\s/g, '');
+  return `<NFe xmlns="${NS}"><infNFe Id="${id}" versao="4.00">${corpo}</infNFe><Signature xmlns="${DS}">${si('')}<SignatureValue>${sig}</SignatureValue><KeyInfo><X509Data><X509Certificate>${leaf}</X509Certificate></X509Data></KeyInfo></Signature></NFe>`;
+}
+const SEFAZ_AUT = { 2: 'https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx', 1: 'https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx' };
+
 // ---------- rotas ----------
 const ROTAS = {
   async 'GET /api/config'() {
@@ -223,6 +260,38 @@ const ROTAS = {
     if (!inter || !new crypto.X509Certificate(inter.pem).verify(raiz.publicKey)) return { erro: 'raiz não assina a cadeia da SEFAZ' };
     await q(`insert into app_config(chave,valor,atualizado_em) values('sefaz_ca_pem',$1,now()) on conflict (chave) do update set valor=excluded.valor, atualizado_em=now()`, [raiz.toString()]);
     return { ok: true, raiz: raiz.subject.split('\n').find((x) => x.startsWith('CN=')), sha256: raiz.fingerprint256, valida_ate: raiz.validTo };
+  },
+  async 'GET /api/nfe'(u) {
+    const ids = (await lojasDo(u.uid)).map((l) => l.id);
+    return q(`select id, criado_em, ambiente, serie, numero, chave, status, cstat, xmotivo, protocolo from nfe where ml_user_id = any($1::bigint[]) order by id desc limit 20`, [ids]);
+  },
+  async 'POST /api/nfe/teste'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const c = await certDaLoja(u.uid, b.loja);
+    if (!c) return { erro: 'Só o dono da loja.' };
+    if (typeof c === 'string') return { erro: c === 'sem' ? 'Nenhum certificado enviado.' : 'Envie o certificado de novo.' };
+    const emit = JSON.parse((await cfg('emitente_' + String(b.loja))) || 'null');
+    if (!emit?.cMun) return { erro: 'Endereço do emitente ainda não cadastrado.' };
+    const serie = 1;
+    const [{ n }] = await q(`select coalesce(max(numero),0)+1 n from nfe where ml_user_id=$1 and ambiente=2 and serie=$2`, [b.loja, serie]);
+    const { chave, corpo } = montarNFe(emit, n, serie);
+    const nfeXml = assinarNFe(chave, corpo, c.key, c.cert);
+    const lote = String(Date.now()).slice(-15);
+    const env = `<enviNFe xmlns="${NS}" versao="4.00"><idLote>${lote}</idLote><indSinc>1</indSinc>${nfeXml}</enviNFe>`;
+    const soapXml = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4">${env}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
+    const [reg] = await q(`insert into nfe(ml_user_id, ambiente, serie, numero, chave, status, xml_enviado, criado_por) values ($1,2,$2,$3,$4,'enviando',$5,$6) returning id`, [b.loja, serie, n, chave, nfeXml, u.uid]);
+    try {
+      const r = await soap(SEFAZ_AUT[2], soapXml, c, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4/nfeAutorizacaoLote');
+      const prot = (r.corpo.match(/<infProt[\s\S]*?<\/infProt>/) || [''])[0];
+      const tag = (txt, nm) => (txt.match(new RegExp(`<${nm}>([^<]*)</${nm}>`)) || [])[1] || null;
+      const cStat = tag(prot, 'cStat') || tag(r.corpo, 'cStat'), xMotivo = tag(prot, 'xMotivo') || tag(r.corpo, 'xMotivo'), nProt = tag(prot, 'nProt');
+      const status = cStat === '100' ? 'autorizada' : 'rejeitada';
+      await q(`update nfe set status=$1, cstat=$2, xmotivo=$3, protocolo=$4, xml_retorno=$5 where id=$6`, [status, cStat, xMotivo, nProt, r.corpo.slice(0, 20000), reg.id]);
+      return { status, numero: n, serie, chave, cStat, xMotivo, protocolo: nProt, http: r.status };
+    } catch (e) {
+      await q(`update nfe set status='erro', xmotivo=$1 where id=$2`, [String(e.code || e.message).slice(0, 200), reg.id]);
+      return { erro: 'conexão', detalhe: String(e.code || e.message).slice(0, 200) };
+    }
   },
   async 'GET /api/dominios'(u) {
     const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
