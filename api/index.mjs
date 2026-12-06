@@ -315,7 +315,9 @@ const ROTAS = {
     const [n] = await q(`select n.xml_enviado, n.xml_retorno, n.protocolo, n.status, n.ambiente from nfe n join empresas e on e.id=n.empresa_id where n.id=$1 and e.dono_id=$2`, [url.searchParams.get('id'), u.uid]);
     if (!n) return { erro: 'Nota não encontrada.' };
     const dh = ((n.xml_retorno || '').match(/<infProt[\s\S]*?<dhRecbto>([^<]*)<\/dhRecbto>/) || [])[1] || null;
-    return { xml: n.xml_enviado, protocolo: n.protocolo, dhRecbto: dh, status: n.status, ambiente: n.ambiente };
+    const prot = ((n.xml_retorno || '').match(/<protNFe[\s\S]*?<\/protNFe>/) || [])[0] || '';
+    const proc = prot ? `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="${NS}" versao="4.00">${n.xml_enviado}${prot.replace(/^<protNFe(?![^>]*xmlns=)/, `<protNFe xmlns="${NS}"`)}</nfeProc>` : null;
+    return { xml: n.xml_enviado, proc, protocolo: n.protocolo, dhRecbto: dh, status: n.status, ambiente: n.ambiente };
   },
   async 'POST /api/nfe/teste'(u, url, req) {
     const b = await req.json().catch(() => ({}));

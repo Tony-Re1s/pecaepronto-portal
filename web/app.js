@@ -175,7 +175,7 @@ function prepararCert() {
   };
   const listarNfe = async () => { const el = document.getElementById('lnfe'); if (!el) return; const l = await api('/api/nfe');
     const nome = (id) => esc(window.__EMPC?.empresas.find((e) => e.id === id)?.dados?.xNome || '');
-    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${nome(n.empresa)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}${n.status === 'autorizada' ? ` <a href="#danfe-${esc(n.id)}" target="_blank" rel="noopener">DANFE</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
+    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${nome(n.empresa)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}${n.status === 'autorizada' ? ` <a href="#danfe-${esc(n.id)}" target="_blank" rel="noopener">DANFE</a> · <a href="#" onclick="baixarXml('${esc(n.id)}');return false">XML</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
   listarNfe();
   const bn = document.getElementById('btnfe');
   bn.onclick = async () => {
@@ -246,6 +246,14 @@ function prepararEmpresa() {
   });
 }
 
+async function baixarXml(id) {
+  const r = await api('/api/nfe/xml?id=' + encodeURIComponent(id));
+  if (!r.proc) return alert(r.erro || 'XML autorizado indisponível.');
+  const chave = (r.proc.match(/Id="NFe(\d{44})"/) || [])[1] || id;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.proc], { type: 'application/xml' }));
+  a.download = `${chave}-procNFe.xml`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+window.baixarXml = baixarXml;
 // ---------- DANFE (gerado no navegador a partir do XML autorizado) ----------
 async function montarDanfe(id) {
   const r = await api('/api/nfe/xml?id=' + encodeURIComponent(id));
@@ -263,7 +271,7 @@ async function montarDanfe(id) {
   const itens = [...doc.getElementsByTagName('det')].map((d) => `<tr><td>${esc(g('cProd', d))}</td><td>${esc(g('xProd', d))}</td><td>${esc(g('NCM', d))}</td><td>${esc((g('CSOSN', d) ? g('orig', d) + g('CSOSN', d) : g('CST', d)))}</td><td>${esc(g('CFOP', d))}</td><td>${esc(g('uCom', d))}</td><td class="n">${Number(g('qCom', d)).toLocaleString('pt-BR')}</td><td class="n">${money(g('vUnCom', d))}</td><td class="n">${money(g('vProd', d))}</td></tr>`).join('');
   setTimeout(() => { if (window.JsBarcode) JsBarcode('#barra', chave, { format: 'CODE128C', displayValue: false, height: 46, margin: 0, width: 1.1 }); else { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js'; sc.onload = () => JsBarcode('#barra', chave, { format: 'CODE128C', displayValue: false, height: 46, margin: 0, width: 1.1 }); document.head.appendChild(sc); } }, 0);
   const homolog = r.ambiente === 2;
-  return `<div class="danfe-barra"><button class="btn primario" onclick="window.print()">Imprimir / salvar PDF</button></div>
+  return `<div class="danfe-barra"><button class="btn primario" onclick="window.print()">Imprimir / salvar PDF</button> <button class="btn" onclick="baixarXml('${esc(id)}')">Baixar XML</button></div>
   <div class="danfe">${homolog ? '<div class="marca-dagua">SEM VALOR FISCAL<br><small>Emitida em ambiente de homologação</small></div>' : ''}
     <div class="dx canhoto"><div>RECEBEMOS DE ${esc(g('xNome', emit))} OS PRODUTOS CONSTANTES DA NOTA FISCAL INDICADA AO LADO</div><div class="dx-n"><b>NF-e</b><br>Nº ${esc(g('nNF').padStart(9, '0').replace(/(\d{3})(\d{3})(\d{3})/, '$1.$2.$3'))}<br>Série ${esc(g('serie'))}</div></div>
     <div class="dx topo-d">
