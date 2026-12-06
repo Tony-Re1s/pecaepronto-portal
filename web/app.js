@@ -138,8 +138,10 @@ const TELAS = {
       if (!e.situacao.pode) return `<span class="pill alerta">${esc(e.situacao.motivo)}</span>`;
       return e.certificado ? '<span class="pill ok">Pronta para emitir nota</span>' : '<span class="pill alerta">Falta o certificado digital</span>'; };
     return `<div><h1>Empresas e lojas</h1><div class="sub-titulo">Cadastre as empresas e vincule cada conta do Mercado Livre à empresa que emite as notas dela. Pode fazer em qualquer ordem: nada é bloqueado, o portal só avisa o que falta para emitir nota.</div></div>
-    <div class="bloco"><h2>Lojas do Mercado Livre</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Empresa vinculada</th><th>Situação para nota fiscal</th></tr></thead><tbody>
-      ${r.lojas.map((l) => `<tr><td>${esc(l.apelido)}</td><td><select class="vinc" data-loja="${esc(l.id)}">${opcoes(l.empresa)}</select></td><td>${sitLoja(l)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja conectada em seu nome.</td></tr>'}
+    <div class="bloco"><h2>Lojas do Mercado Livre</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Empresa vinculada</th><th>Situação para nota fiscal</th><th></th></tr></thead><tbody>
+      ${r.lojas.map((l) => l.desconectada_em
+        ? `<tr><td>${esc(l.apelido)}</td><td colspan="2"><span class="pill alerta">Desconectada em ${new Date(l.desconectada_em).toLocaleDateString('pt-BR')}</span> Os dados ficam guardados até ${new Date(new Date(l.desconectada_em).getTime() + 90 * 864e5).toLocaleDateString('pt-BR')} e depois podem ser apagados. Para voltar, use "Conectar conta do Mercado Livre".</td><td></td></tr>`
+        : `<tr><td>${esc(l.apelido)}</td><td><select class="vinc" data-loja="${esc(l.id)}">${opcoes(l.empresa)}</select></td><td>${sitLoja(l)}</td><td>${l.papel === 'dono' ? `<button class="btn" type="button" data-acao="desconectar" data-loja="${esc(l.id)}" data-nome="${esc(l.apelido)}">Desconectar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Nenhuma loja conectada em seu nome.</td></tr>'}
     </tbody></table></div><div id="mvinc"></div><p><button class="btn" id="btconml" type="button">Conectar conta do Mercado Livre</button></p></div>
     <div class="bloco"><h2>Empresas</h2><div class="tabela"><table><thead><tr><th>Empresa</th><th>Tipo</th><th>Situação</th><th>Certificado</th><th></th></tr></thead><tbody>
       ${r.empresas.map((e) => `<tr><td>${esc(e.dados.xNome)}${e.dados.cnpj ? '<br><small>CNPJ ' + esc(e.dados.cnpj) + '</small>' : ''}</td><td>${e.dados.tipo === 'cpf' ? 'CPF' : 'CNPJ'}</td><td><span class="pill ${e.situacao.pode ? 'ok' : e.dados.tipo === 'cpf' ? '' : 'alerta'}">${esc(e.situacao.motivo)}</span></td><td>${e.dados.tipo === 'cpf' ? '—' : e.certificado ? 'até ' + new Date(e.certificado.valido_ate).toLocaleDateString('pt-BR') : '<a href="#certificado">enviar</a>'}</td><td><button class="btn editar" type="button" data-id="${esc(e.id)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma empresa cadastrada.</td></tr>'}
@@ -419,6 +421,8 @@ document.addEventListener('click', async (ev) => {
   const a = b.dataset.acao;
   if (a === 'tirar-acesso') { if (!confirm('Confirma tirar este acesso?')) return;
     const r = await api('/api/acessos/remover', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja, usuario: b.dataset.usuario }) }); if (r.erro) alert(r.erro); EU = null; rotear(); }
+  if (a === 'desconectar') { if (!confirm('Desconectar a loja ' + b.dataset.nome + ' do portal?\n\n• A autorização do Mercado Livre será revogada.\n• Todos perdem o acesso a esta loja, menos você (dono).\n• As tarefas pendentes da loja são canceladas.\n• Vendas, notas e estoque já registrados ficam guardados por 90 dias e depois podem ser apagados.\n\nPara voltar, é só conectar a conta de novo.')) return;
+    const r = await api('/api/lojas/desconectar', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja }) }); if (r.erro) alert(r.erro); EU = null; rotear(); }
   if (a === 'devolver') { if (!confirm('Registrar a devolução completa deste empréstimo?')) return;
     const r = await api('/api/emprestimos/devolver', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) }); if (r.erro) alert(r.erro); rotear(); }
   if (a === 'salvar-par') { const k = b.dataset.chave; const v = document.getElementById('par-' + k).value;

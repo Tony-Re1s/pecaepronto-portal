@@ -392,11 +392,11 @@ const ROTAS = {
   async 'GET /api/empresas'(u) {
     const emps = await q('select id::text, dados, atualizado_em from empresas where dono_id=$1 order by id', [u.uid]);
     const lojas = (await lojasDo(u.uid)).filter((l) => DONOS.includes(l.papel));
-    const vinc = lojas.length ? await q('select ml_user_id::text id, empresa_id::text empresa from lojas where ml_user_id = any($1::bigint[])', [lojas.map((l) => l.id)]) : [];
+    const vinc = lojas.length ? await q('select ml_user_id::text id, empresa_id::text empresa, desconectada_em from lojas where ml_user_id = any($1::bigint[])', [lojas.map((l) => l.id)]) : [];
     const certs = await q(`select distinct on (c.empresa_id) c.empresa_id::text empresa, c.valido_ate from certificados c join empresas e on e.id=c.empresa_id where e.dono_id=$1 and c.ativo order by c.empresa_id, c.id desc`, [u.uid]);
     return {
       empresas: emps.map((e) => ({ id: e.id, dados: e.dados, situacao: empresaCompleta(e.dados), certificado: certs.find((c) => c.empresa === e.id) || null })),
-      lojas: lojas.map((l) => ({ id: l.id, apelido: l.apelido, empresa: vinc.find((v) => v.id === l.id)?.empresa || null })),
+      lojas: lojas.map((l) => { const v = vinc.find((x) => x.id === l.id); return { id: l.id, apelido: l.apelido, papel: l.papel, empresa: v?.empresa || null, desconectada_em: v?.desconectada_em || null }; }),
     };
   },
   async 'POST /api/empresas'(u, url, req) {
@@ -425,6 +425,19 @@ const ROTAS = {
     if (!loja) return { erro: 'Só o dono da loja pode vincular.' };
     if (b.empresa && !(await empresaDo(u.uid, b.empresa))) return { erro: 'Empresa não encontrada.' };
     await q('update lojas set empresa_id=$1 where ml_user_id=$2', [b.empresa || null, loja.id]);
+    return { ok: true };
+  },
+  async 'POST /api/lojas/desconectar'(u, url, req) {
+    const b = await req.json();
+    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja) && l.papel === 'dono');
+    if (!loja) return { erro: 'Só o dono da loja pode desconectar.' };
+    const cid = await cfg('ml_client_id');
+    // Marca a loja, tira o acesso de todos menos do dono, cancela a fila da loja e pede ao ML para revogar a autorização.
+    await q(`with m as (update lojas set desconectada_em=now(), escrita_ativa=false where ml_user_id=$1 and desconectada_em is null returning ml_user_id),
+        a as (delete from acessos where ml_user_id in (select ml_user_id from m) and papel<>'dono'),
+        c as (update ml_jobs set status='cancelado', concluido_em=now() where ml_user_id in (select ml_user_id from m) and status in ('pendente','executando'))
+        insert into ml_jobs (tipo, metodo, caminho, status, ml_user_id, usuario_id)
+        select 'revogar', 'DELETE', '/users/' || ml_user_id || '/applications/' || $2, 'pendente', ml_user_id, $3::bigint from m`, [loja.id, cid, u.uid]);
     return { ok: true };
   },
   async 'GET /api/nfe'(u) {
