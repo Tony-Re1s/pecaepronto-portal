@@ -51,3 +51,4 @@ td{padding:9px 8px;border-bottom:1px solid #F3F4F6;vertical-align:top}
 
 .form-emit{max-width:none;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
 .form-emit button,.form-emit #memit{grid-column:1/-1;justify-self:start}
+.sel-emp{display:grid;gap:4px;font-weight:600;font-size:14px;max-width:520px}.sel-emp select,select.vinc{height:40px;border:1px solid #D1D5DB;border-radius:8px;padding:0 10px;font-size:14px;background:var(--branco)}

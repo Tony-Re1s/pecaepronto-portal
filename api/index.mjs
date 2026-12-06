@@ -102,15 +102,24 @@ function soap(url, xml, cred, action) {
     r.on('timeout', () => r.destroy(new Error('timeout'))); r.on('error', falha); r.end(xml);
   });
 }
-async function certDaLoja(uid, loja) {
-  const l = (await lojasDo(uid)).find((x) => x.id === String(loja));
-  const [me] = await q('select admin_sistema from usuarios where id=$1', [uid]);
-  if (!l || !(l.papel === 'dono' || me?.admin_sistema)) return null;
-  const [c] = await q('select chave_cifrada, cadeia_pem from certificados where ml_user_id=$1 and ativo order by id desc limit 1', [l.id]);
+async function empresaDo(uid, id) {
+  const [e] = await q('select id, dados from empresas where id=$1 and dono_id=$2', [id, uid]);
+  return e || null;
+}
+function empresaCompleta(d) {
+  if (d?.tipo === 'cpf') return { pode: false, falta: [], motivo: 'CPF — não emite nota fiscal' };
+  const req = [['cnpj', 14, 'CNPJ'], ['ie', 2, 'Inscrição estadual'], ['xNome', 2, 'Razão social'], ['xLgr', 2, 'Rua'], ['nro', 1, 'Número'], ['xBairro', 2, 'Bairro'], ['cMun', 7, 'Código do município'], ['xMun', 2, 'Cidade'], ['CEP', 8, 'CEP']];
+  const falta = req.filter(([k, n]) => String(d?.[k] || '').length < n).map((r) => r[2]);
+  return { pode: !falta.length, falta, motivo: falta.length ? 'Falta completar: ' + falta.join(', ') : 'Pronta para emitir nota' };
+}
+async function certDaEmpresa(uid, empresaId) {
+  const e = await empresaDo(uid, empresaId);
+  if (!e) return null;
+  const [c] = await q('select chave_cifrada, cadeia_pem from certificados where empresa_id=$1 and ativo order by id desc limit 1', [e.id]);
   if (!c) return 'sem';
   if (!c.chave_cifrada) return 'reenviar';
   const icp = (await cfg('sefaz_ca_pem')) || '';
-  return { key: (await decifrar(c.chave_cifrada)).toString('utf8'), cert: c.cadeia_pem, ca: icp ? [...tls.rootCertificates, icp] : undefined };
+  return { key: (await decifrar(c.chave_cifrada)).toString('utf8'), cert: c.cadeia_pem, ca: icp ? [...tls.rootCertificates, icp] : undefined, empresa: e };
 }
 
 // ---------- NF-e 4.00 (teste em homologação) ----------
@@ -188,36 +197,35 @@ const ROTAS = {
               from auditoria where ml_user_id = any($1::bigint[]) order by id desc limit 100`, [ids]);
   },
   async 'GET /api/certificado'(u) {
-    const ids = (await lojasDo(u.uid)).map((l) => l.id);
-    return q(`select c.id, c.ml_user_id::text loja, c.nome_arquivo, c.titular, c.cnpj, c.valido_de, c.valido_ate, c.enviado_em, c.ativo, us.nome enviado_por
-              from certificados c left join usuarios us on us.id=c.enviado_por where c.ml_user_id = any($1::bigint[]) order by c.id desc limit 20`, [ids]);
+    return q(`select c.id, c.empresa_id::text empresa, c.nome_arquivo, c.titular, c.cnpj, c.valido_de, c.valido_ate, c.enviado_em, c.ativo, us.nome enviado_por
+              from certificados c join empresas e on e.id=c.empresa_id left join usuarios us on us.id=c.enviado_por where e.dono_id=$1 order by c.id desc limit 30`, [u.uid]);
   },
   async 'POST /api/certificado'(u, url, req) {
     const b = await req.json();
-    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja));
-    const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
-    if (!loja || !(loja.papel === 'dono' || me?.admin_sistema)) return { erro: 'Só o dono da loja pode enviar o certificado.' };
+    const emp = await empresaDo(u.uid, b.empresa);
+    if (!emp) return { erro: 'Escolha uma empresa sua.' };
     const der = Buffer.from(String(b.pfx_b64 || ''), 'base64');
     if (!der.length || der.length > 60000) return { erro: 'Arquivo inválido (envie o .pfx ou .p12 do certificado A1).' };
     if (!b.senha) return { erro: 'Informe a senha do certificado.' };
     // metadados lidos no navegador (que já conferiu a senha); a assinatura da NF-e revalida no uso
     const cnpj = String(b.cnpj || '').replace(/\D/g, '').slice(0, 14) || null;
+    if (emp.dados?.cnpj && cnpj && emp.dados.cnpj !== cnpj) return { erro: 'Este certificado é de outro CNPJ (' + cnpj + ').' };
     const info = { titular: String(b.titular || '').slice(0, 200), cnpj, de: b.valido_de ? new Date(b.valido_de) : null, ate: b.valido_ate ? new Date(b.valido_ate) : null };
     if (info.ate && info.ate < new Date()) return { erro: 'Este certificado está vencido.' };
     const kp = String(b.key_pem || ''), cp = String(b.cert_pem || '');
     if (!/BEGIN (RSA )?PRIVATE KEY/.test(kp) || !/BEGIN CERTIFICATE/.test(cp) || kp.length > 10000 || cp.length > 30000) return { erro: 'Não consegui ler a chave do certificado. Atualize a página e tente de novo.' };
     try { crypto.createPrivateKey(kp); } catch { return { erro: 'Chave do certificado inválida.' }; }
     const pfx = await cifrar(der), senha = await cifrar(Buffer.from(String(b.senha), 'utf8')), chave = await cifrar(Buffer.from(kp, 'utf8'));
-    await q('update certificados set ativo=false where ml_user_id=$1 and ativo', [loja.id]);
-    await q(`insert into certificados(ml_user_id, nome_arquivo, titular, cnpj, valido_de, valido_ate, pfx_cifrado, senha_cifrada, enviado_por, chave_cifrada, cadeia_pem)
-             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [loja.id, String(b.nome_arquivo || '').slice(0, 120), info.titular, info.cnpj, info.de, info.ate, pfx, senha, u.uid, chave, cp]);
+    await q('update certificados set ativo=false where empresa_id=$1 and ativo', [emp.id]);
+    await q(`insert into certificados(empresa_id, nome_arquivo, titular, cnpj, valido_de, valido_ate, pfx_cifrado, senha_cifrada, enviado_por, chave_cifrada, cadeia_pem)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [emp.id, String(b.nome_arquivo || '').slice(0, 120), info.titular, info.cnpj, info.de, info.ate, pfx, senha, u.uid, chave, cp]);
     return { ok: true, titular: info.titular, cnpj: info.cnpj, valido_ate: info.ate };
   },
   async 'GET /api/sefaz/status'(u, url) {
     const amb = url.searchParams.get('amb') === '1' ? 1 : 2;
-    const c = await certDaLoja(u.uid, url.searchParams.get('loja'));
-    if (!c) return { erro: 'Só o dono da loja.' };
-    if (c === 'sem') return { erro: 'Nenhum certificado enviado para esta loja.' };
+    const c = await certDaEmpresa(u.uid, url.searchParams.get('empresa'));
+    if (!c) return { erro: 'Escolha uma empresa sua.' };
+    if (c === 'sem') return { erro: 'Nenhum certificado enviado para esta empresa.' };
     if (c === 'reenviar') return { erro: 'Envie o certificado de novo (formato atualizado).' };
     const corpo = `<consStatServ xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><cUF>35</cUF><xServ>STATUS</xServ></consStatServ>`;
     const xml = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeStatusServico4">${corpo}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
@@ -261,55 +269,63 @@ const ROTAS = {
     await q(`insert into app_config(chave,valor,atualizado_em) values('sefaz_ca_pem',$1,now()) on conflict (chave) do update set valor=excluded.valor, atualizado_em=now()`, [raiz.toString()]);
     return { ok: true, raiz: raiz.subject.split('\n').find((x) => x.startsWith('CN=')), sha256: raiz.fingerprint256, valida_ate: raiz.validTo };
   },
-  async 'GET /api/emitente'(u, url) {
-    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(url.searchParams.get('loja')));
-    if (!loja) return { erro: 'loja' };
-    const e = JSON.parse((await cfg('emitente_' + loja.id)) || 'null');
-    const [c] = await q('select titular, cnpj from certificados where ml_user_id=$1 and ativo order by id desc limit 1', [loja.id]);
-    return { emitente: e, sugestao: c ? { xNome: c.titular, cnpj: c.cnpj } : null };
+  async 'GET /api/empresas'(u) {
+    const emps = await q('select id::text, dados, atualizado_em from empresas where dono_id=$1 order by id', [u.uid]);
+    const lojas = (await lojasDo(u.uid)).filter((l) => l.papel === 'dono');
+    const vinc = lojas.length ? await q('select ml_user_id::text id, empresa_id::text empresa from lojas where ml_user_id = any($1::bigint[])', [lojas.map((l) => l.id)]) : [];
+    const certs = await q(`select distinct on (c.empresa_id) c.empresa_id::text empresa, c.valido_ate from certificados c join empresas e on e.id=c.empresa_id where e.dono_id=$1 and c.ativo order by c.empresa_id, c.id desc`, [u.uid]);
+    return {
+      empresas: emps.map((e) => ({ id: e.id, dados: e.dados, situacao: empresaCompleta(e.dados), certificado: certs.find((c) => c.empresa === e.id) || null })),
+      lojas: lojas.map((l) => ({ id: l.id, apelido: l.apelido, empresa: vinc.find((v) => v.id === l.id)?.empresa || null })),
+    };
   },
-  async 'POST /api/emitente'(u, url, req) {
+  async 'POST /api/empresas'(u, url, req) {
     const b = await req.json();
-    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja));
-    const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
-    if (!loja || !(loja.papel === 'dono' || me?.admin_sistema)) return { erro: 'Só o dono da loja.' };
     const d = (v, n) => String(v || '').replace(/\D/g, '').slice(0, n);
     const txt = (v, n) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, n);
-    if (b.tipo === 'cpf') {
-      const e = { tipo: 'cpf', xNome: txt(b.xNome, 60), emite_nfe: false };
-      if (e.xNome.length < 2) return { erro: 'Informe o nome do titular.' };
-      await q(`insert into app_config(chave,valor,atualizado_em) values($1,$2,now()) on conflict (chave) do update set valor=excluded.valor, atualizado_em=now()`, ['emitente_' + loja.id, JSON.stringify(e)]);
-      return { ok: true, emitente: e };
+    const dados = b.tipo === 'cpf'
+      ? { tipo: 'cpf', xNome: txt(b.xNome, 60) }
+      : { tipo: 'cnpj', cnpj: d(b.cnpj, 14), xNome: txt(b.xNome, 60), xFant: txt(b.xFant, 60), ie: d(b.ie, 14), crt: [1, 2, 3, 4].includes(+b.crt) ? +b.crt : 4,
+          xLgr: txt(b.xLgr, 60), nro: txt(b.nro, 60), xCpl: txt(b.xCpl, 60), xBairro: txt(b.xBairro, 60), cMun: d(b.cMun, 7), xMun: txt(b.xMun, 60), UF: 'SP', CEP: d(b.CEP, 8),
+          fone: d(b.fone, 14), email: txt(b.email, 60), contato: txt(b.contato, 60) };
+    if (dados.xNome.length < 2) return { erro: 'Informe ao menos o nome / razão social.' };
+    if (dados.cMun && !dados.cMun.startsWith('35')) return { erro: 'Por enquanto só empresas de SP.' };
+    let id = b.id;
+    if (id) {
+      if (!(await empresaDo(u.uid, id))) return { erro: 'Empresa não encontrada.' };
+      await q('update empresas set dados=$1, atualizado_em=now() where id=$2 and dono_id=$3', [JSON.stringify(dados), id, u.uid]);
+    } else {
+      [{ id }] = await q('insert into empresas(dono_id, dados) values ($1,$2) returning id::text', [u.uid, JSON.stringify(dados)]);
     }
-    const e = { tipo: 'cnpj', emite_nfe: true, cnpj: d(b.cnpj, 14), xNome: txt(b.xNome, 60), xFant: txt(b.xFant, 60), ie: d(b.ie, 14), crt: [1, 2, 3, 4].includes(+b.crt) ? +b.crt : 4,
-      xLgr: txt(b.xLgr, 60), nro: txt(b.nro, 60), xCpl: txt(b.xCpl, 60), xBairro: txt(b.xBairro, 60), cMun: d(b.cMun, 7), xMun: txt(b.xMun, 60), UF: 'SP', CEP: d(b.CEP, 8),
-      fone: d(b.fone, 14), email: txt(b.email, 60), contato: txt(b.contato, 60) };
-    const falta = [['cnpj', 14], ['ie', 2], ['xNome', 2], ['xLgr', 2], ['nro', 1], ['xBairro', 2], ['cMun', 7], ['xMun', 2], ['CEP', 8]].filter(([k, n]) => (e[k] || '').length < n).map(([k]) => k);
-    if (falta.length) return { erro: 'Faltam ou estão incompletos: ' + falta.join(', ') };
-    if (!e.cMun.startsWith('35')) return { erro: 'Por enquanto só emitente de SP.' };
-    await q(`insert into app_config(chave,valor,atualizado_em) values($1,$2,now()) on conflict (chave) do update set valor=excluded.valor, atualizado_em=now()`, ['emitente_' + loja.id, JSON.stringify(e)]);
-    return { ok: true, emitente: e };
+    return { ok: true, id: String(id), situacao: empresaCompleta(dados) };
+  },
+  async 'POST /api/lojas/vincular'(u, url, req) {
+    const b = await req.json();
+    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja) && l.papel === 'dono');
+    if (!loja) return { erro: 'Só o dono da loja pode vincular.' };
+    if (b.empresa && !(await empresaDo(u.uid, b.empresa))) return { erro: 'Empresa não encontrada.' };
+    await q('update lojas set empresa_id=$1 where ml_user_id=$2', [b.empresa || null, loja.id]);
+    return { ok: true };
   },
   async 'GET /api/nfe'(u) {
-    const ids = (await lojasDo(u.uid)).map((l) => l.id);
-    return q(`select id, criado_em, ambiente, serie, numero, chave, status, cstat, xmotivo, protocolo from nfe where ml_user_id = any($1::bigint[]) order by id desc limit 20`, [ids]);
+    return q(`select n.id, n.empresa_id::text empresa, n.criado_em, n.ambiente, n.serie, n.numero, n.chave, n.status, n.cstat, n.xmotivo, n.protocolo
+              from nfe n join empresas e on e.id=n.empresa_id where e.dono_id=$1 order by n.id desc limit 20`, [u.uid]);
   },
   async 'POST /api/nfe/teste'(u, url, req) {
     const b = await req.json().catch(() => ({}));
-    const c = await certDaLoja(u.uid, b.loja);
-    if (!c) return { erro: 'Só o dono da loja.' };
-    if (typeof c === 'string') return { erro: c === 'sem' ? 'Nenhum certificado enviado.' : 'Envie o certificado de novo.' };
-    const emit = JSON.parse((await cfg('emitente_' + String(b.loja))) || 'null');
-    if (emit?.tipo === 'cpf') return { erro: 'Esta loja é de CPF: não emite nota fiscal.' };
-    if (!emit?.cMun) return { erro: 'Endereço do emitente ainda não cadastrado.' };
+    const c = await certDaEmpresa(u.uid, b.empresa);
+    if (!c) return { erro: 'Escolha uma empresa sua.' };
+    if (typeof c === 'string') return { erro: c === 'sem' ? 'Nenhum certificado enviado para esta empresa.' : 'Envie o certificado de novo.' };
+    const emit = c.empresa.dados, sit = empresaCompleta(emit);
+    if (!sit.pode) return { erro: sit.motivo };
     const serie = 1;
-    const [{ n }] = await q(`select coalesce(max(numero),0)+1 n from nfe where ml_user_id=$1 and ambiente=2 and serie=$2`, [b.loja, serie]);
+    const [{ n }] = await q(`select coalesce(max(numero),0)+1 n from nfe where empresa_id=$1 and ambiente=2 and serie=$2`, [c.empresa.id, serie]);
     const { chave, corpo } = montarNFe(emit, n, serie);
     const nfeXml = assinarNFe(chave, corpo, c.key, c.cert);
     const lote = String(Date.now()).slice(-15);
     const env = `<enviNFe xmlns="${NS}" versao="4.00"><idLote>${lote}</idLote><indSinc>1</indSinc>${nfeXml}</enviNFe>`;
     const soapXml = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4">${env}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
-    const [reg] = await q(`insert into nfe(ml_user_id, ambiente, serie, numero, chave, status, xml_enviado, criado_por) values ($1,2,$2,$3,$4,'enviando',$5,$6) returning id`, [b.loja, serie, n, chave, nfeXml, u.uid]);
+    const [reg] = await q(`insert into nfe(empresa_id, ambiente, serie, numero, chave, status, xml_enviado, criado_por) values ($1,2,$2,$3,$4,'enviando',$5,$6) returning id`, [c.empresa.id, serie, n, chave, nfeXml, u.uid]);
     try {
       const r = await soap(SEFAZ_AUT[2], soapXml, c, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4/nfeAutorizacaoLote');
       const prot = (r.corpo.match(/<infProt[\s\S]*?<\/infProt>/) || [''])[0];

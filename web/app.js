@@ -87,51 +87,65 @@ const TELAS = {
     </tbody></table></div></div>`;
   },
   async certificado() {
+    const { empresas } = await api('/api/empresas');
+    const cnpjs = empresas.filter((e) => e.dados?.tipo !== 'cpf');
     const lista = await api('/api/certificado');
-    const lojas = (EU?.lojas || []).filter((l) => l.papel === 'dono' || EU?.admin_sistema);
     const d = (x) => (x ? new Date(x).toLocaleDateString('pt-BR') : '—');
     const dias = (x) => (x ? Math.floor((new Date(x) - Date.now()) / 864e5) : null);
+    const nomeEmp = (id) => esc(empresas.find((e) => e.id === id)?.dados?.xNome || '—');
+    if (!cnpjs.length) return `<h1>Certificado digital (A1)</h1><div class="aviso">Cadastre primeiro uma empresa com CNPJ em <a href="#empresas">Empresas e lojas</a>.</div>`;
     setTimeout(prepararCert, 0);
     return `<div><h1>Certificado digital (A1)</h1><div class="sub-titulo">Usado só para assinar a NF-e. O arquivo e a senha ficam cifrados no banco e nunca aparecem em tela.</div></div>
-    <div class="aviso" id="empcert">Empresa desta loja: carregando…</div>
-    <div class="bloco"><h2>Enviar certificado</h2>${lojas.length ? `<form id="fcert" class="form-cert" autocomplete="off">
-      <label>Loja<select name="loja">${lojas.map((l) => `<option value="${esc(l.id)}">${esc(l.apelido)}</option>`).join('')}</select></label>
+    <div class="bloco"><label class="sel-emp">Empresa<select id="selemp">${cnpjs.map((e) => `<option value="${esc(e.id)}">${esc(e.dados.xNome)} · CNPJ ${esc(e.dados.cnpj || '—')}</option>`).join('')}</select></label>
+      <div id="sitemp"></div></div>
+    <div class="bloco"><h2>Enviar certificado</h2><form id="fcert" class="form-cert" autocomplete="off">
       <label>Arquivo do certificado (.pfx ou .p12)<input type="file" name="arq" accept=".pfx,.p12" required></label>
       <label>Senha do certificado<input type="password" name="senha" required autocomplete="new-password"></label>
-      <button class="btn primario" type="submit">Conferir e salvar</button><div id="mcert"></div></form>`
-      : '<div class="aviso">Só o dono da loja pode enviar o certificado.</div>'}</div>
-    ${lojas.length ? `<div class="bloco"><h2>Teste de conexão com a SEFAZ-SP</h2><div class="sub-titulo">Só pergunta se o serviço está no ar, usando o certificado. Não emite nota.</div>
+      <button class="btn primario" type="submit">Conferir e salvar</button><div id="mcert"></div></form></div>
+    <div class="bloco"><h2>Teste de conexão com a SEFAZ-SP</h2><div class="sub-titulo">Só pergunta se o serviço está no ar, usando o certificado. Não emite nota.</div>
       <p><button class="btn primario" id="btsefaz" type="button">Testar homologação</button></p><div id="msefaz"></div></div>
     <div class="bloco"><h2>Nota fiscal de teste (homologação)</h2><div class="sub-titulo">Emite uma NF-e de R$ 10,00 sem valor fiscal, só para testar a emissão.</div>
       <p><button class="btn primario" id="btnfe" type="button">Emitir nota de teste</button></p><div id="mnfe"></div>
-      <div class="tabela"><table><thead><tr><th>Quando</th><th>Nº</th><th>Chave</th><th>Resultado</th><th>Protocolo</th></tr></thead><tbody id="lnfe"><tr><td colspan="5" class="vazio">Carregando…</td></tr></tbody></table></div></div>` : ''}
-    <div class="bloco"><h2>Certificados enviados</h2><div class="tabela"><table><thead><tr><th>Enviado</th><th>Titular</th><th>CNPJ</th><th>Válido até</th><th>Situação</th><th>Por</th></tr></thead><tbody>
-    ${lista.map((c) => { const f = dias(c.valido_ate); return `<tr><td>${dt(c.enviado_em)}</td><td>${esc(c.titular)}</td><td>${esc(c.cnpj)}</td><td>${d(c.valido_ate)}${f != null ? ` <span class="pill ${f < 30 ? 'erro' : f < 60 ? 'alerta' : 'ok'}">${f} dias</span>` : ''}</td><td>${c.ativo ? '<span class="pill ok">em uso</span>' : '<span class="pill">substituído</span>'}</td><td>${esc(c.enviado_por)}</td></tr>`; }).join('') || '<tr><td colspan="6" class="vazio">Nenhum certificado enviado.</td></tr>'}
+      <div class="tabela"><table><thead><tr><th>Quando</th><th>Empresa</th><th>Nº</th><th>Chave</th><th>Resultado</th><th>Protocolo</th></tr></thead><tbody id="lnfe"><tr><td colspan="6" class="vazio">Carregando…</td></tr></tbody></table></div></div>
+    <div class="bloco"><h2>Certificados enviados</h2><div class="tabela"><table><thead><tr><th>Enviado</th><th>Empresa</th><th>Titular</th><th>CNPJ</th><th>Válido até</th><th>Situação</th><th>Por</th></tr></thead><tbody>
+    ${lista.map((c) => { const f = dias(c.valido_ate); return `<tr><td>${dt(c.enviado_em)}</td><td>${nomeEmp(c.empresa)}</td><td>${esc(c.titular)}</td><td>${esc(c.cnpj)}</td><td>${d(c.valido_ate)}${f != null ? ` <span class="pill ${f < 30 ? 'erro' : f < 60 ? 'alerta' : 'ok'}">${f} dias</span>` : ''}</td><td>${c.ativo ? '<span class="pill ok">em uso</span>' : '<span class="pill">substituído</span>'}</td><td>${esc(c.enviado_por)}</td></tr>`; }).join('') || '<tr><td colspan="7" class="vazio">Nenhum certificado enviado.</td></tr>'}
     </tbody></table></div></div>`;
   },
   async empresas() {
-    const lojas = (EU?.lojas || []).filter((l) => l.papel === 'dono' || EU?.admin_sistema);
+    const r = await api('/api/empresas');
+    window.__EMP = r;
     setTimeout(prepararEmpresa, 0);
-    return `<div><h1>Empresas e lojas</h1><div class="sub-titulo">Cada conta do Mercado Livre fica ligada à empresa (CNPJ) que emite as notas dela. Quem tem várias empresas cadastra uma por loja.</div></div>
-    ${lojas.length ? `<div class="bloco"><h2>Dados da empresa (emitente das notas)</h2><div class="sub-titulo">Precisam ser iguais ao cadastro na SEFAZ (CADESP). O CEP preenche o endereço e o código do município.</div>
-      <form id="femit" class="form-cert form-emit" autocomplete="off">
-        <label>Loja (conta do Mercado Livre)<select name="loja">${lojas.map((l) => `<option value="${esc(l.id)}">${esc(l.apelido)}</option>`).join('')}</select></label>
-        <label>Tipo da loja<select name="tipo"><option value="cnpj">CNPJ — emite nota fiscal</option><option value="cpf">CPF — não emite nota fiscal</option></select></label>
+    const opcoes = (sel) => `<option value="">— sem empresa vinculada —</option>` + r.empresas.map((e) => `<option value="${esc(e.id)}" ${e.id === sel ? 'selected' : ''}>${esc(e.dados.xNome)}${e.dados.cnpj ? ' · ' + esc(e.dados.cnpj) : ' · CPF'}</option>`).join('');
+    const sitLoja = (l) => { const e = r.empresas.find((x) => x.id === l.empresa);
+      if (!e) return '<span class="pill alerta">Falta vincular uma empresa para emitir nota</span>';
+      if (e.dados.tipo === 'cpf') return '<span class="pill">CPF — não emite nota</span>';
+      if (!e.situacao.pode) return `<span class="pill alerta">${esc(e.situacao.motivo)}</span>`;
+      return e.certificado ? '<span class="pill ok">Pronta para emitir nota</span>' : '<span class="pill alerta">Falta o certificado digital</span>'; };
+    return `<div><h1>Empresas e lojas</h1><div class="sub-titulo">Cadastre as empresas e vincule cada conta do Mercado Livre à empresa que emite as notas dela. Pode fazer em qualquer ordem: nada é bloqueado, o portal só avisa o que falta para emitir nota.</div></div>
+    <div class="bloco"><h2>Lojas do Mercado Livre</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Empresa vinculada</th><th>Situação para nota fiscal</th></tr></thead><tbody>
+      ${r.lojas.map((l) => `<tr><td>${esc(l.apelido)}</td><td><select class="vinc" data-loja="${esc(l.id)}">${opcoes(l.empresa)}</select></td><td>${sitLoja(l)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja conectada em seu nome.</td></tr>'}
+    </tbody></table></div><div id="mvinc"></div></div>
+    <div class="bloco"><h2>Empresas</h2><div class="tabela"><table><thead><tr><th>Empresa</th><th>Tipo</th><th>Situação</th><th>Certificado</th><th></th></tr></thead><tbody>
+      ${r.empresas.map((e) => `<tr><td>${esc(e.dados.xNome)}${e.dados.cnpj ? '<br><small>CNPJ ' + esc(e.dados.cnpj) + '</small>' : ''}</td><td>${e.dados.tipo === 'cpf' ? 'CPF' : 'CNPJ'}</td><td><span class="pill ${e.situacao.pode ? 'ok' : e.dados.tipo === 'cpf' ? '' : 'alerta'}">${esc(e.situacao.motivo)}</span></td><td>${e.dados.tipo === 'cpf' ? '—' : e.certificado ? 'até ' + new Date(e.certificado.valido_ate).toLocaleDateString('pt-BR') : '<a href="#certificado">enviar</a>'}</td><td><button class="btn editar" type="button" data-id="${esc(e.id)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma empresa cadastrada.</td></tr>'}
+    </tbody></table></div><p><button class="btn primario" id="btnova" type="button">+ Nova empresa</button></p></div>
+    <div class="bloco" id="blocoform" style="display:none"><h2 id="tituloform">Nova empresa</h2><div class="sub-titulo">Os dados precisam ser iguais ao cadastro na SEFAZ (CADESP). Pode salvar incompleto e terminar depois. O CEP preenche o endereço e o código do município.</div>
+      <form id="femit" class="form-cert form-emit" autocomplete="off"><input type="hidden" name="id">
+        <label>Tipo<select name="tipo"><option value="cnpj">CNPJ — emite nota fiscal</option><option value="cpf">CPF — não emite nota fiscal</option></select></label>
         <label>Razão social / nome do titular<input name="xNome" maxlength="60" required></label>
         <label>Nome fantasia<input name="xFant" maxlength="60"></label>
-        <label>CNPJ<input name="cnpj" inputmode="numeric" required></label>
-        <label>Inscrição estadual<input name="ie" inputmode="numeric" required></label>
+        <label>CNPJ<input name="cnpj" inputmode="numeric"></label>
+        <label>Inscrição estadual<input name="ie" inputmode="numeric"></label>
         <label>Regime<select name="crt"><option value="4">MEI (Simples Nacional – MEI)</option><option value="1">Simples Nacional</option><option value="3">Regime normal</option></select></label>
-        <label>CEP<input name="CEP" inputmode="numeric" required></label>
-        <label>Rua<input name="xLgr" maxlength="60" required></label>
-        <label>Número<input name="nro" maxlength="60" required></label>
+        <label>CEP<input name="CEP" inputmode="numeric"></label>
+        <label>Rua<input name="xLgr" maxlength="60"></label>
+        <label>Número<input name="nro" maxlength="60"></label>
         <label>Complemento<input name="xCpl" maxlength="60"></label>
-        <label>Bairro<input name="xBairro" maxlength="60" required></label>
-        <label>Cidade<input name="xMun" maxlength="60" required></label>
-        <label>Código IBGE do município<input name="cMun" inputmode="numeric" required></label>
+        <label>Bairro<input name="xBairro" maxlength="60"></label>
+        <label>Cidade<input name="xMun" maxlength="60"></label>
+        <label>Código IBGE do município<input name="cMun" inputmode="numeric"></label>
         <label>Telefone<input name="fone" inputmode="tel"></label>
         <label>E-mail<input name="email" type="email" maxlength="60"></label>
-        <button class="btn primario" type="submit">Salvar dados da empresa</button><div id="memit"></div></form></div>` : '<div class="aviso">Só o dono da loja pode ver e editar os dados da empresa.</div>'}`;
+        <button class="btn primario" type="submit">Salvar empresa</button><div id="memit"></div></form></div>`;
   },
   async 'em-breve'() {
     return `<h1>Em construção</h1><div class="aviso">Esta tela ainda não está ligada aos dados. Veja como ela vai ficar no <a href="${MOCK}" target="_blank" rel="noopener">mock do portal</a>.</div>`;
@@ -144,33 +158,35 @@ function carregarForge() {
     sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/forge/1.3.1/forge.min.js'; sc.onload = ok; sc.onerror = falha; document.head.appendChild(sc); });
 }
 function prepararCert() {
+  const sel = document.getElementById('selemp'); if (!sel) return;
+  const emp = () => sel.value;
+  const info = () => { const r = window.__EMPC; const e = r?.empresas.find((x) => x.id === emp()); const el = document.getElementById('sitemp'); if (!e || !el) return;
+    el.innerHTML = `<div class="aviso ${e.situacao.pode ? 'ok' : ''}">${esc(e.situacao.motivo)}${e.situacao.pode ? '' : ' · <a href="#empresas">completar em Empresas e lojas</a>'}</div>`; };
+  api('/api/empresas').then((r) => { window.__EMPC = r; info(); });
+  sel.addEventListener('change', info);
   const bs = document.getElementById('btsefaz');
-  if (bs) bs.onclick = async () => {
-    const m = document.getElementById('msefaz'), loja = document.querySelector('#fcert select[name=loja]')?.value;
-    bs.disabled = true; m.innerHTML = '<div class="aviso">Conectando na SEFAZ-SP (homologação)…</div>';
+  bs.onclick = async () => {
+    const m = document.getElementById('msefaz'); bs.disabled = true; m.innerHTML = '<div class="aviso">Conectando na SEFAZ-SP (homologação)…</div>';
     try {
-      const r = await api('/api/sefaz/status?amb=2&loja=' + encodeURIComponent(loja));
+      const r = await api('/api/sefaz/status?amb=2&empresa=' + encodeURIComponent(emp()));
       m.innerHTML = r.cStat ? `<div class="aviso ${r.cStat === '107' ? 'ok' : 'erro'}">SEFAZ respondeu: <b>${esc(r.cStat)} — ${esc(r.xMotivo)}</b> · ambiente ${esc(r.ambiente)} · ${esc(r.ms)} ms</div>`
         : `<div class="aviso erro">${esc(r.erro || 'Sem resposta')}${r.detalhe ? ' · ' + esc(r.detalhe) : ''}${r.http ? ' · HTTP ' + esc(r.http) : ''}</div>`;
     } catch { m.innerHTML = '<div class="aviso erro">Falhou. Tente de novo.</div>'; } finally { bs.disabled = false; }
   };
-  const lojaSel = () => document.querySelector('#fcert select[name=loja]')?.value;
   const listarNfe = async () => { const el = document.getElementById('lnfe'); if (!el) return; const l = await api('/api/nfe');
-    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
+    const nome = (id) => esc(window.__EMPC?.empresas.find((e) => e.id === id)?.dados?.xNome || '');
+    el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${nome(n.empresa)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
   listarNfe();
-  const ec = document.getElementById('empcert');
-  if (ec) api('/api/emitente?loja=' + encodeURIComponent(lojaSel() || (EU?.lojas || [])[0]?.id)).then((r) => { const e = r.emitente;
-    ec.innerHTML = e?.tipo === 'cpf' ? 'Esta loja é de <b>CPF</b> e não emite nota fiscal. <a href="#empresas">Alterar em Empresas e lojas</a>' : e ? `Empresa desta loja: <b>${esc(e.xNome)}</b> · CNPJ ${esc(e.cnpj)} · IE ${esc(e.ie)} · <a href="#empresas">ver/editar em Empresas e lojas</a>` : 'Esta loja ainda não tem empresa cadastrada. <a href="#empresas">Cadastrar em Empresas e lojas</a>'; });
   const bn = document.getElementById('btnfe');
-  if (bn) bn.onclick = async () => {
+  bn.onclick = async () => {
     const m = document.getElementById('mnfe'); bn.disabled = true; m.innerHTML = '<div class="aviso">Montando, assinando e enviando a nota para a SEFAZ-SP…</div>';
-    try { const r = await api('/api/nfe/teste', { method: 'POST', body: JSON.stringify({ loja: lojaSel() }) });
+    try { const r = await api('/api/nfe/teste', { method: 'POST', body: JSON.stringify({ empresa: emp() }) });
       m.innerHTML = r.cStat ? `<div class="aviso ${r.cStat === '100' ? 'ok' : 'erro'}">Nota ${esc(r.serie)}-${esc(r.numero)}: <b>${esc(r.cStat)} — ${esc(r.xMotivo)}</b>${r.protocolo ? ' · protocolo ' + esc(r.protocolo) : ''}</div>`
         : `<div class="aviso erro">${esc(r.erro || 'Sem resposta')}${r.detalhe ? ' · ' + esc(r.detalhe) : ''}</div>`;
       listarNfe();
     } catch { m.innerHTML = '<div class="aviso erro">Falhou. Tente de novo.</div>'; } finally { bn.disabled = false; }
   };
-  const f = document.getElementById('fcert'); if (!f) return;
+  const f = document.getElementById('fcert');
   const msg = (t, tipo = '') => { document.getElementById('mcert').innerHTML = `<div class="aviso ${tipo}">${esc(t)}</div>`; };
   f.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -183,16 +199,15 @@ function prepararCert() {
       let p12;
       try { p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(bin), senha); } catch { throw new Error('Não consegui abrir: confira a senha e se o arquivo é o .pfx do A1.'); }
       const o = forge.pki.oids, certs = (p12.getBags({ bagType: o.certBag })[o.certBag] || []).map((b) => b.cert).filter(Boolean);
-      const temChave = (p12.getBags({ bagType: o.pkcs8ShroudedKeyBag })[o.pkcs8ShroudedKeyBag] || []).length || (p12.getBags({ bagType: o.keyBag })[o.keyBag] || []).length;
-      const c = certs.find((x) => !(x.getExtension('basicConstraints') || {}).cA) || certs[0];
       const kb = (p12.getBags({ bagType: o.pkcs8ShroudedKeyBag })[o.pkcs8ShroudedKeyBag] || [])[0] || (p12.getBags({ bagType: o.keyBag })[o.keyBag] || [])[0];
-      const key_pem = kb?.key ? forge.pki.privateKeyToPem(kb.key) : '';
-      const cert_pem = c ? [c, ...certs.filter((x) => x !== c)].map((x) => forge.pki.certificateToPem(x)).join('') : '';
-      if (!c || !temChave) throw new Error('O arquivo não tem o certificado com a chave privada (precisa ser o A1 .pfx).');
+      const c = certs.find((x) => !(x.getExtension('basicConstraints') || {}).cA) || certs[0];
+      if (!c || !kb?.key) throw new Error('O arquivo não tem o certificado com a chave privada (precisa ser o A1 .pfx).');
+      const key_pem = forge.pki.privateKeyToPem(kb.key);
+      const cert_pem = [c, ...certs.filter((x) => x !== c)].map((x) => forge.pki.certificateToPem(x)).join('');
       const cn = c.subject.getField('CN')?.value || '';
       const cnpj = (cn.match(/(\d{14})\s*$/) || [])[1] || '';
       if (c.validity.notAfter < new Date()) throw new Error('Este certificado está vencido.');
-      const r = await api('/api/certificado', { method: 'POST', body: JSON.stringify({ loja: f.loja.value, nome_arquivo: arq.name, pfx_b64: btoa(bin), senha, key_pem, cert_pem,
+      const r = await api('/api/certificado', { method: 'POST', body: JSON.stringify({ empresa: emp(), nome_arquivo: arq.name, pfx_b64: btoa(bin), senha, key_pem, cert_pem,
         titular: cn.replace(/:\d{14}\s*$/, ''), cnpj, valido_de: c.validity.notBefore, valido_ate: c.validity.notAfter }) });
       f.senha.value = '';
       if (r.erro) throw new Error(r.erro);
@@ -203,29 +218,33 @@ function prepararCert() {
 }
 
 function prepararEmpresa() {
-  const fe = document.getElementById('femit'); if (!fe) return;
-  const carregar = () => { [...fe.elements].forEach((el) => { if (el.name && el.name !== 'loja' && el.tagName !== 'BUTTON') el.value = el.name === 'crt' ? '4' : el.name === 'tipo' ? 'cnpj' : ''; });
-    api('/api/emitente?loja=' + encodeURIComponent(fe.loja.value)).then((r) => { const v = r.emitente || { ...(r.sugestao || {}) };
-      for (const [k, val] of Object.entries(v)) if (fe[k] && k !== 'loja' && val != null) fe[k].value = val;
-      fe.tipo.value = v.tipo || 'cnpj'; ajustarTipo(); }); };
+  const r = window.__EMP; const fe = document.getElementById('femit'); if (!fe || !r) return;
+  document.querySelectorAll('select.vinc').forEach((s) => s.addEventListener('change', async () => {
+    const x = await api('/api/lojas/vincular', { method: 'POST', body: JSON.stringify({ loja: s.dataset.loja, empresa: s.value || null }) });
+    if (x.erro) document.getElementById('mvinc').innerHTML = `<div class="aviso erro">${esc(x.erro)}</div>`; else rotear();
+  }));
+  const bloco = document.getElementById('blocoform');
   const ajustarTipo = () => { const cpf = fe.tipo.value === 'cpf';
-    [...fe.elements].forEach((el) => { if (!el.name || ['loja', 'tipo', 'xNome'].includes(el.name) || el.tagName === 'BUTTON') return;
-      el.closest('label').style.display = cpf ? 'none' : ''; if (el.hasAttribute('required') || el.dataset.req) { el.dataset.req = '1'; el.required = !cpf; } }); };
+    [...fe.elements].forEach((el) => { if (!el.name || ['id', 'tipo', 'xNome'].includes(el.name) || el.tagName === 'BUTTON') return; el.closest('label').style.display = cpf ? 'none' : ''; }); };
+  const abrir = (e) => { fe.reset(); fe.elements.namedItem('id').value = e?.id || ''; document.getElementById('tituloform').textContent = e ? 'Editar empresa' : 'Nova empresa';
+    for (const [k, v] of Object.entries(e?.dados || { tipo: 'cnpj', crt: 4 })) if (fe[k] && v != null) fe[k].value = v;
+    ajustarTipo(); bloco.style.display = ''; bloco.scrollIntoView({ behavior: 'smooth' }); };
+  document.getElementById('btnova').onclick = () => abrir(null);
+  document.querySelectorAll('button.editar').forEach((b) => (b.onclick = () => abrir(r.empresas.find((e) => e.id === b.dataset.id))));
   fe.tipo.addEventListener('change', ajustarTipo);
-  fe.loja.addEventListener('change', carregar); carregar();
-    fe.CEP.addEventListener('blur', async () => {
-      const cep = fe.CEP.value.replace(/\D/g, ''); if (cep.length !== 8) return;
-      try { const c = await (await fetch(`https://viacep.com.br/ws/${cep}/json/`)).json();
-        if (!c.erro) { fe.xLgr.value = c.logradouro || fe.xLgr.value; fe.xBairro.value = c.bairro || fe.xBairro.value; fe.xMun.value = c.localidade || ''; fe.cMun.value = c.ibge || ''; if (!fe.xCpl.value) fe.xCpl.value = c.complemento || ''; }
-      } catch {}
-    });
-    fe.addEventListener('submit', async (ev) => {
-      ev.preventDefault(); const m = document.getElementById('memit');
-      const dados = Object.fromEntries(new FormData(fe)); dados.loja = fe.loja.value;
-      const r = await api('/api/emitente', { method: 'POST', body: JSON.stringify(dados) });
-      m.innerHTML = r.ok ? '<div class="aviso ok">Dados da empresa salvos.</div>' : `<div class="aviso erro">${esc(r.erro || 'Falhou')}</div>`;
-    });
-  }
+  fe.CEP.addEventListener('blur', async () => {
+    const cep = fe.CEP.value.replace(/\D/g, ''); if (cep.length !== 8) return;
+    try { const c = await (await fetch(`https://viacep.com.br/ws/${cep}/json/`)).json();
+      if (!c.erro) { fe.xLgr.value = c.logradouro || fe.xLgr.value; fe.xBairro.value = c.bairro || fe.xBairro.value; fe.xMun.value = c.localidade || ''; fe.cMun.value = c.ibge || ''; if (!fe.xCpl.value) fe.xCpl.value = c.complemento || ''; }
+    } catch {}
+  });
+  fe.addEventListener('submit', async (ev) => {
+    ev.preventDefault(); const m = document.getElementById('memit');
+    const x = await api('/api/empresas', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(fe))) });
+    if (x.erro) { m.innerHTML = `<div class="aviso erro">${esc(x.erro)}</div>`; return; }
+    m.innerHTML = `<div class="aviso ok">Empresa salva. ${esc(x.situacao.motivo)}.</div>`; setTimeout(rotear, 1500);
+  });
+}
 
 // ---------- login ----------
 async function telaLogin(msg) {
