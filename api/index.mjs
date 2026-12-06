@@ -5,7 +5,7 @@ import https from 'node:https';
 import tls from 'node:tls';
 
 const DB = process.env.DATABASE_URL;
-const ORIGENS = [/^https:\/\/([a-z0-9-]+\.)?pecaepronto-portal\.pages\.dev$/, /^https:\/\/(www\.)?lojapecaepronto\.com\.br$/, /^http:\/\/localhost(:\d+)?$/];
+const ORIGENS = [/^https:\/\/([a-z0-9-]+\.)?pecaepronto-portal\.pages\.dev$/, /^https:\/\/(www\.|portal\.)?lojapecaepronto\.com\.br$/, /^http:\/\/localhost(:\d+)?$/];
 
 async function q(query, params = []) {
   const host = new URL(DB.replace(/^postgres(ql)?:/, 'https:')).hostname;
