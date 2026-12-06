@@ -261,6 +261,29 @@ const ROTAS = {
     await q(`insert into app_config(chave,valor,atualizado_em) values('sefaz_ca_pem',$1,now()) on conflict (chave) do update set valor=excluded.valor, atualizado_em=now()`, [raiz.toString()]);
     return { ok: true, raiz: raiz.subject.split('\n').find((x) => x.startsWith('CN=')), sha256: raiz.fingerprint256, valida_ate: raiz.validTo };
   },
+  async 'GET /api/emitente'(u, url) {
+    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(url.searchParams.get('loja')));
+    if (!loja) return { erro: 'loja' };
+    const e = JSON.parse((await cfg('emitente_' + loja.id)) || 'null');
+    const [c] = await q('select titular, cnpj from certificados where ml_user_id=$1 and ativo order by id desc limit 1', [loja.id]);
+    return { emitente: e, sugestao: c ? { xNome: c.titular, cnpj: c.cnpj } : null };
+  },
+  async 'POST /api/emitente'(u, url, req) {
+    const b = await req.json();
+    const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja));
+    const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
+    if (!loja || !(loja.papel === 'dono' || me?.admin_sistema)) return { erro: 'Só o dono da loja.' };
+    const d = (v, n) => String(v || '').replace(/\D/g, '').slice(0, n);
+    const txt = (v, n) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, n);
+    const e = { cnpj: d(b.cnpj, 14), xNome: txt(b.xNome, 60), xFant: txt(b.xFant, 60), ie: d(b.ie, 14), crt: [1, 2, 3, 4].includes(+b.crt) ? +b.crt : 4,
+      xLgr: txt(b.xLgr, 60), nro: txt(b.nro, 60), xCpl: txt(b.xCpl, 60), xBairro: txt(b.xBairro, 60), cMun: d(b.cMun, 7), xMun: txt(b.xMun, 60), UF: 'SP', CEP: d(b.CEP, 8),
+      fone: d(b.fone, 14), email: txt(b.email, 60), contato: txt(b.contato, 60) };
+    const falta = [['cnpj', 14], ['ie', 2], ['xNome', 2], ['xLgr', 2], ['nro', 1], ['xBairro', 2], ['cMun', 7], ['xMun', 2], ['CEP', 8]].filter(([k, n]) => (e[k] || '').length < n).map(([k]) => k);
+    if (falta.length) return { erro: 'Faltam ou estão incompletos: ' + falta.join(', ') };
+    if (!e.cMun.startsWith('35')) return { erro: 'Por enquanto só emitente de SP.' };
+    await q(`insert into app_config(chave,valor,atualizado_em) values($1,$2,now()) on conflict (chave) do update set valor=excluded.valor, atualizado_em=now()`, ['emitente_' + loja.id, JSON.stringify(e)]);
+    return { ok: true, emitente: e };
+  },
   async 'GET /api/nfe'(u) {
     const ids = (await lojasDo(u.uid)).map((l) => l.id);
     return q(`select id, criado_em, ambiente, serie, numero, chave, status, cstat, xmotivo, protocolo from nfe where ml_user_id = any($1::bigint[]) order by id desc limit 20`, [ids]);

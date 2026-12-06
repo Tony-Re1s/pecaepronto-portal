@@ -101,6 +101,23 @@ const TELAS = {
       : '<div class="aviso">Só o dono da loja pode enviar o certificado.</div>'}</div>
     ${lojas.length ? `<div class="bloco"><h2>Teste de conexão com a SEFAZ-SP</h2><div class="sub-titulo">Só pergunta se o serviço está no ar, usando o certificado. Não emite nota.</div>
       <p><button class="btn primario" id="btsefaz" type="button">Testar homologação</button></p><div id="msefaz"></div></div>
+    <div class="bloco"><h2>Dados da empresa (emitente das notas)</h2><div class="sub-titulo">Precisam ser iguais ao cadastro na SEFAZ (CADESP). O CEP preenche o endereço e o código do município.</div>
+      <form id="femit" class="form-cert form-emit" autocomplete="off">
+        <label>Razão social<input name="xNome" maxlength="60" required></label>
+        <label>Nome fantasia<input name="xFant" maxlength="60"></label>
+        <label>CNPJ<input name="cnpj" inputmode="numeric" required></label>
+        <label>Inscrição estadual<input name="ie" inputmode="numeric" required></label>
+        <label>Regime<select name="crt"><option value="4">MEI (Simples Nacional – MEI)</option><option value="1">Simples Nacional</option><option value="3">Regime normal</option></select></label>
+        <label>CEP<input name="CEP" inputmode="numeric" required></label>
+        <label>Rua<input name="xLgr" maxlength="60" required></label>
+        <label>Número<input name="nro" maxlength="60" required></label>
+        <label>Complemento<input name="xCpl" maxlength="60"></label>
+        <label>Bairro<input name="xBairro" maxlength="60" required></label>
+        <label>Cidade<input name="xMun" maxlength="60" required></label>
+        <label>Código IBGE do município<input name="cMun" inputmode="numeric" required></label>
+        <label>Telefone<input name="fone" inputmode="tel"></label>
+        <label>E-mail<input name="email" type="email" maxlength="60"></label>
+        <button class="btn primario" type="submit">Salvar dados da empresa</button><div id="memit"></div></form></div>
     <div class="bloco"><h2>Nota fiscal de teste (homologação)</h2><div class="sub-titulo">Emite uma NF-e de R$ 10,00 sem valor fiscal, só para testar a emissão.</div>
       <p><button class="btn primario" id="btnfe" type="button">Emitir nota de teste</button></p><div id="mnfe"></div>
       <div class="tabela"><table><thead><tr><th>Quando</th><th>Nº</th><th>Chave</th><th>Resultado</th><th>Protocolo</th></tr></thead><tbody id="lnfe"><tr><td colspan="5" class="vazio">Carregando…</td></tr></tbody></table></div></div>` : ''}
@@ -133,6 +150,25 @@ function prepararCert() {
   const listarNfe = async () => { const el = document.getElementById('lnfe'); if (!el) return; const l = await api('/api/nfe');
     el.innerHTML = l.map((n) => `<tr><td>${dt(n.criado_em)}</td><td>${esc(n.serie)}-${esc(n.numero)}</td><td style="font-size:12px">${esc(n.chave)}</td><td><span class="pill ${n.status === 'autorizada' ? 'ok' : 'erro'}">${esc(n.cstat || '')} ${esc(n.xmotivo || n.status)}</span></td><td>${esc(n.protocolo || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma nota de teste ainda.</td></tr>'; };
   listarNfe();
+  const fe = document.getElementById('femit');
+  if (fe) {
+    api('/api/emitente?loja=' + encodeURIComponent(lojaSel())).then((r) => {
+      const v = r.emitente || { ...(r.sugestao || {}) };
+      for (const [k, val] of Object.entries(v)) if (fe[k] && val != null) fe[k].value = val;
+    });
+    fe.CEP.addEventListener('blur', async () => {
+      const cep = fe.CEP.value.replace(/\D/g, ''); if (cep.length !== 8) return;
+      try { const c = await (await fetch(`https://viacep.com.br/ws/${cep}/json/`)).json();
+        if (!c.erro) { fe.xLgr.value = c.logradouro || fe.xLgr.value; fe.xBairro.value = c.bairro || fe.xBairro.value; fe.xMun.value = c.localidade || ''; fe.cMun.value = c.ibge || ''; if (!fe.xCpl.value) fe.xCpl.value = c.complemento || ''; }
+      } catch {}
+    });
+    fe.addEventListener('submit', async (ev) => {
+      ev.preventDefault(); const m = document.getElementById('memit');
+      const dados = Object.fromEntries(new FormData(fe)); dados.loja = lojaSel();
+      const r = await api('/api/emitente', { method: 'POST', body: JSON.stringify(dados) });
+      m.innerHTML = r.ok ? '<div class="aviso ok">Dados da empresa salvos.</div>' : `<div class="aviso erro">${esc(r.erro || 'Falhou')}</div>`;
+    });
+  }
   const bn = document.getElementById('btnfe');
   if (bn) bn.onclick = async () => {
     const m = document.getElementById('mnfe'); bn.disabled = true; m.innerHTML = '<div class="aviso">Montando, assinando e enviando a nota para a SEFAZ-SP…</div>';

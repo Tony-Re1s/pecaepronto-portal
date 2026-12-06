@@ -48,3 +48,6 @@ td{padding:9px 8px;border-bottom:1px solid #F3F4F6;vertical-align:top}
 .btn:disabled{opacity:.6;cursor:wait}
 .aviso.ok{background:#ECFDF5;border-color:#A7F3D0}
 .aviso.erro{background:#FEF2F2;border-color:#FECACA}
+
+.form-emit{max-width:none;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.form-emit button,.form-emit #memit{grid-column:1/-1;justify-self:start}
