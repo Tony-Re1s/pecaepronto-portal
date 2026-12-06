@@ -1,6 +1,7 @@
 // API do Portal Peça & Pronto (Neon Function "portal").
 // Somente leitura nesta fase: nada é enviado ao Mercado Livre por aqui.
 import crypto from 'node:crypto';
+import https from 'node:https';
 
 const DB = process.env.DATABASE_URL;
 const ORIGENS = [/^https:\/\/([a-z0-9-]+\.)?pecaepronto-portal\.pages\.dev$/, /^https:\/\/(www\.)?lojapecaepronto\.com\.br$/, /^http:\/\/localhost(:\d+)?$/];
@@ -83,6 +84,33 @@ async function cifrar(buf) {
   const enc = Buffer.concat([c.update(buf), c.final()]);
   return [iv, c.getAuthTag(), enc].map((b) => b.toString('base64')).join('.');
 }
+async function decifrar(txt) {
+  const k = Buffer.from(await cfg('cert_cifra_key'), 'hex');
+  const [iv, tag, enc] = txt.split('.').map((x) => Buffer.from(x, 'base64'));
+  const d = crypto.createDecipheriv('aes-256-gcm', k, iv); d.setAuthTag(tag);
+  return Buffer.concat([d.update(enc), d.final()]);
+}
+const SEFAZ_SP = { 2: 'https://homologacao.nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx', 1: 'https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx' };
+function soap(url, xml, cred, action) {
+  return new Promise((ok, falha) => {
+    const u = new URL(url);
+    const r = https.request({ host: u.host, path: u.pathname, method: 'POST', key: cred.key, cert: cred.cert, timeout: 20000,
+      headers: { 'content-type': `application/soap+xml; charset=utf-8; action="${action}"` } }, (res) => {
+      let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => ok({ status: res.statusCode, corpo: b }));
+    });
+    r.on('timeout', () => r.destroy(new Error('timeout'))); r.on('error', falha); r.end(xml);
+  });
+}
+async function certDaLoja(uid, loja) {
+  const l = (await lojasDo(uid)).find((x) => x.id === String(loja));
+  const [me] = await q('select admin_sistema from usuarios where id=$1', [uid]);
+  if (!l || !(l.papel === 'dono' || me?.admin_sistema)) return null;
+  const [c] = await q('select chave_cifrada, cadeia_pem from certificados where ml_user_id=$1 and ativo order by id desc limit 1', [l.id]);
+  if (!c) return 'sem';
+  if (!c.chave_cifrada) return 'reenviar';
+  return { key: (await decifrar(c.chave_cifrada)).toString('utf8'), cert: c.cadeia_pem };
+}
+
 // ---------- rotas ----------
 const ROTAS = {
   async 'GET /api/config'() {
@@ -137,11 +165,30 @@ const ROTAS = {
     const cnpj = String(b.cnpj || '').replace(/\D/g, '').slice(0, 14) || null;
     const info = { titular: String(b.titular || '').slice(0, 200), cnpj, de: b.valido_de ? new Date(b.valido_de) : null, ate: b.valido_ate ? new Date(b.valido_ate) : null };
     if (info.ate && info.ate < new Date()) return { erro: 'Este certificado está vencido.' };
-    const pfx = await cifrar(der), senha = await cifrar(Buffer.from(String(b.senha), 'utf8'));
+    const kp = String(b.key_pem || ''), cp = String(b.cert_pem || '');
+    if (!/BEGIN (RSA )?PRIVATE KEY/.test(kp) || !/BEGIN CERTIFICATE/.test(cp) || kp.length > 10000 || cp.length > 30000) return { erro: 'Não consegui ler a chave do certificado. Atualize a página e tente de novo.' };
+    try { crypto.createPrivateKey(kp); } catch { return { erro: 'Chave do certificado inválida.' }; }
+    const pfx = await cifrar(der), senha = await cifrar(Buffer.from(String(b.senha), 'utf8')), chave = await cifrar(Buffer.from(kp, 'utf8'));
     await q('update certificados set ativo=false where ml_user_id=$1 and ativo', [loja.id]);
-    await q(`insert into certificados(ml_user_id, nome_arquivo, titular, cnpj, valido_de, valido_ate, pfx_cifrado, senha_cifrada, enviado_por)
-             values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [loja.id, String(b.nome_arquivo || '').slice(0, 120), info.titular, info.cnpj, info.de, info.ate, pfx, senha, u.uid]);
+    await q(`insert into certificados(ml_user_id, nome_arquivo, titular, cnpj, valido_de, valido_ate, pfx_cifrado, senha_cifrada, enviado_por, chave_cifrada, cadeia_pem)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [loja.id, String(b.nome_arquivo || '').slice(0, 120), info.titular, info.cnpj, info.de, info.ate, pfx, senha, u.uid, chave, cp]);
     return { ok: true, titular: info.titular, cnpj: info.cnpj, valido_ate: info.ate };
+  },
+  async 'GET /api/sefaz/status'(u, url) {
+    const amb = url.searchParams.get('amb') === '1' ? 1 : 2;
+    const c = await certDaLoja(u.uid, url.searchParams.get('loja'));
+    if (!c) return { erro: 'Só o dono da loja.' };
+    if (c === 'sem') return { erro: 'Nenhum certificado enviado para esta loja.' };
+    if (c === 'reenviar') return { erro: 'Envie o certificado de novo (formato atualizado).' };
+    const corpo = `<consStatServ xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>${amb}</tpAmb><cUF>35</cUF><xServ>STATUS</xServ></consStatServ>`;
+    const xml = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeStatusServico4">${corpo}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
+    const t0 = Date.now();
+    try {
+      const r = await soap(SEFAZ_SP[amb], xml, c, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeStatusServico4/nfeStatusServicoNF');
+      const tag = (n) => (r.corpo.match(new RegExp(`<${n}>([^<]*)</${n}>`)) || [])[1] || null;
+      return { ambiente: amb === 2 ? 'homologação' : 'produção', http: r.status, cStat: tag('cStat'), xMotivo: tag('xMotivo'), dhRecbto: tag('dhRecbto'), tMed: tag('tMed'), ms: Date.now() - t0,
+        trecho: tag('cStat') ? null : r.corpo.slice(0, 300) };
+    } catch (e) { return { erro: 'conexão', detalhe: String(e.code || e.message).slice(0, 200), ms: Date.now() - t0 }; }
   },
   async 'GET /api/dominios'(u) {
     const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);

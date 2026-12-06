@@ -129,11 +129,14 @@ function prepararCert() {
       const o = forge.pki.oids, certs = (p12.getBags({ bagType: o.certBag })[o.certBag] || []).map((b) => b.cert).filter(Boolean);
       const temChave = (p12.getBags({ bagType: o.pkcs8ShroudedKeyBag })[o.pkcs8ShroudedKeyBag] || []).length || (p12.getBags({ bagType: o.keyBag })[o.keyBag] || []).length;
       const c = certs.find((x) => !(x.getExtension('basicConstraints') || {}).cA) || certs[0];
+      const kb = (p12.getBags({ bagType: o.pkcs8ShroudedKeyBag })[o.pkcs8ShroudedKeyBag] || [])[0] || (p12.getBags({ bagType: o.keyBag })[o.keyBag] || [])[0];
+      const key_pem = kb?.key ? forge.pki.privateKeyToPem(kb.key) : '';
+      const cert_pem = c ? [c, ...certs.filter((x) => x !== c)].map((x) => forge.pki.certificateToPem(x)).join('') : '';
       if (!c || !temChave) throw new Error('O arquivo não tem o certificado com a chave privada (precisa ser o A1 .pfx).');
       const cn = c.subject.getField('CN')?.value || '';
       const cnpj = (cn.match(/(\d{14})\s*$/) || [])[1] || '';
       if (c.validity.notAfter < new Date()) throw new Error('Este certificado está vencido.');
-      const r = await api('/api/certificado', { method: 'POST', body: JSON.stringify({ loja: f.loja.value, nome_arquivo: arq.name, pfx_b64: btoa(bin), senha,
+      const r = await api('/api/certificado', { method: 'POST', body: JSON.stringify({ loja: f.loja.value, nome_arquivo: arq.name, pfx_b64: btoa(bin), senha, key_pem, cert_pem,
         titular: cn.replace(/:\d{14}\s*$/, ''), cnpj, valido_de: c.validity.notBefore, valido_ate: c.validity.notAfter }) });
       f.senha.value = '';
       if (r.erro) throw new Error(r.erro);
