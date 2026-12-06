@@ -102,6 +102,8 @@ async function lojasDo(uid) {
 
 // ---------- níveis de acesso ----------
 // sócio = controle total (igual ao dono); gerente = dia a dia; operador = parte física; leitura = só vê
+const EMAIL_NORM = `case when split_part(lower(email),'@',2) in ('gmail.com','googlemail.com') then replace(split_part(lower(email),'@',1),'.','') || '@gmail.com' else lower(email) end`;
+function normEmail(e) { e = String(e || '').trim().toLowerCase(); const [l, d] = e.split('@'); return (d === 'gmail.com' || d === 'googlemail.com') ? l.replace(/\./g, '') + '@gmail.com' : e; }
 const DONOS = ['dono', 'socio'];
 const PAPEIS = ['socio', 'gerente', 'operador', 'leitura'];
 const NIVEL_SQL = `case a.papel when 'dono' then 5 when 'socio' then 5 when 'gerente' then 3 when 'operador' then 2 when 'leitura' then 1 else 0 end`;
@@ -493,7 +495,7 @@ const ROTAS = {
     if ((await nivelLoja(u.uid, ml)) < 5) return { erro: 'Só o dono ou um sócio da loja libera acessos.' };
     if (!PAPEIS.includes(papel)) return { erro: 'Nível inválido.' };
     if (!/^[^\s@<>"']{1,64}@[^\s@<>"']{1,190}\.[a-z]{2,}$/.test(email)) return { erro: 'E-mail inválido (use o Gmail com que a pessoa vai entrar).' };
-    let [us] = await q('select id from usuarios where lower(email)=$1', [email]);
+    let [us] = await q(`select id from usuarios where ${EMAIL_NORM}=$1`, [normEmail(email)]);
     if (!us) [us] = await q('insert into usuarios (email) values ($1) returning id', [email]);
     const [atual] = await q('select papel from acessos where usuario_id=$1 and ml_user_id=$2', [us.id, ml]);
     if (atual?.papel === 'dono') return { erro: 'Essa pessoa já é a dona da loja.' };
@@ -654,7 +656,7 @@ export default {
         const { credential } = await req.json();
         let g;
         try { g = await verificarGoogle(String(credential || '')); } catch { return json(req, { erro: 'Login inválido.' }, 401); }
-        const [u] = await q('select id, nome from usuarios where lower(email)=lower($1)', [g.email]);
+        const [u] = await q(`select id, nome from usuarios where ${EMAIL_NORM}=$1`, [normEmail(g.email)]);
         if (!u) return json(req, { erro: 'Este e-mail não tem acesso. Peça um convite ao dono da loja.' }, 403);
         if (!u.nome && g.name) await q('update usuarios set nome=$1 where id=$2', [g.name, u.id]);
         return json(req, { token: await assinar({ uid: u.id, exp: Date.now() + 12 * 3600e3 }), nome: u.nome || g.name });
