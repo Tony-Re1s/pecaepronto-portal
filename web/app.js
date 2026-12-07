@@ -1339,7 +1339,7 @@ const TELAS = {
         </div>
         <div class="filtros-linha" data-nf="venda"><label>Pedido do Mercado Livre<input name="pedido" inputmode="numeric" placeholder="nº do pedido"></label><button class="btn" type="button" data-acao="nf-pedido">Buscar pedido</button><input type="hidden" name="loja"><span id="nf-pedinfo"></span></div>
         <div class="filtros-linha" data-nf="devolucao_fornecedor"><label class="largo">Nota de compra já lançada<select id="nf-compra"><option value="">— escolha —</option>${(Array.isArray(compras) ? compras : []).map((c) => `<option value="${esc(c.chave)}">${esc(c.resumo?.fornecedor || '')} · NF ${esc(c.resumo?.numero || '')} · ${esc(c.resumo?.emissao || '')} · ${brl(c.resumo?.total || 0)}${c.devolucoes ? ` · ${c.devolucoes} devolução(ões)` : ''}</option>`).join('')}</select></label>
-          <label>ou o XML da compra<input type="file" id="nf-compra-xml" accept=".xml,text/xml"></label><button class="btn" type="button" data-acao="nf-compra">Abrir nota de compra</button><label>IE do fornecedor<input name="ie_fornecedor" inputmode="numeric" placeholder="se a nota de compra não trouxer"></label><input type="hidden" name="compra_chave"><span id="nf-compinfo"></span></div>
+          <label>ou o XML da compra<input type="file" id="nf-compra-xml" accept=".xml,text/xml"></label><button class="btn" type="button" data-acao="nf-compra">Abrir nota de compra</button><label>IE do fornecedor<input name="ie_fornecedor" inputmode="numeric" placeholder="se a nota de compra não trouxer"></label><button class="btn" type="button" data-acao="nf-buscar-ie">Buscar IE na SEFAZ</button><input type="hidden" name="compra_chave"><span id="nf-compinfo"></span></div>
         <div class="filtros-linha" data-nf="devolucao avulsa"><label class="largo">Chave da nota de referência<input name="ref_chave" inputmode="numeric" maxlength="44" placeholder="44 números (na devolução, a nota de venda)"></label></div>
         <div class="filtros-linha" data-nf="avulsa"><label class="largo">Natureza da operação<input name="natOp" maxlength="60" placeholder="VENDA DE MERCADORIA"></label>
           <label>Entrada/saída<select name="tpNF"><option value="1">Saída</option><option value="0">Entrada</option></select></label><label>Finalidade<select name="finNFe"><option value="1">Normal</option><option value="4">Devolução</option></select></label></div>
@@ -1395,6 +1395,8 @@ const TELAS = {
     const sem = l.filter((p) => !p.ncm).length, semCfop = l.filter((p) => !p.cfop).length;
     const RG = (rg && rg.empresas) || [];
     return `<div><h1>Fiscal (NCM e CFOP)</h1><div class="sub-titulo">NCM, CFOP de venda e origem de cada produto, e as regras de CFOP por operação usadas na nota fiscal. ${sem ? `<strong>${n(sem)} sem NCM.</strong>` : 'Todos com NCM.'} ${semCfop ? `<strong>${n(semCfop)} sem CFOP de venda</strong> (na nota sai o automático da regra).` : 'Todos com CFOP de venda.'} Confirme a classificação com o contador.</div></div>
+    <div class="bloco"><h2>Consulta de cadastro na SEFAZ</h2><div class="sub-titulo">Inscrição estadual, situação no ICMS e credenciamento para NF-e, direto da SEFAZ com o certificado A1 da empresa (gratuito). Por enquanto só contribuintes de SP; o serviço da SEFAZ às vezes fica fora do ar.</div>
+      <form id="fcad" class="form-cert"><label>CNPJ, CPF ou IE<input name="doc" required inputmode="numeric" maxlength="18"></label><label>UF<input name="uf" value="SP" maxlength="2" style="text-transform:uppercase"></label><button class="btn primario">Consultar</button><div id="mcad"></div></form><div id="rcad"></div></div>
     ${RG.map((e) => `<div class="bloco"><h2>Regras fiscais — ${esc(e.nome || 'Empresa')} <small>${esc(e.regime)}</small></h2>
       <div class="sub-titulo">O CFOP muda pela operação e pelo destino: o portal usa o "dentro do estado" e troca para o "fora do estado" quando o destinatário é de outra UF. O CFOP de venda do produto vale para ele; sem CFOP no produto, vale o da regra "Venda".${e.regime === 'mei' ? ` <b>MEI</b> só emite com ${esc((rg.cfop_mei || []).join(', '))} (NT 2024.001): produto com ST sai como 5102.` : ''}</div>
       <div class="tabela"><table class="sem-ordem"><thead><tr><th>Operação</th><th>Dentro do estado</th><th>Fora do estado</th><th>Natureza da operação</th><th></th></tr></thead><tbody>
@@ -1761,6 +1763,10 @@ function nfAjustarForm() {
   if (!modoCompra && !tb.querySelector('tr')) tb.insertAdjacentHTML('beforeend', nfLinha());
   nfTotal();
 }
+function cadResultado(r) {
+  if (!r.cadastros || !r.cadastros.length) return `<p class="vazio">${esc(r.cStat)} · ${esc(r.xMotivo || 'Nada encontrado.')}</p>`;
+  return `<div class="tabela"><table class="sem-ordem"><thead><tr><th>IE</th><th>Nome</th><th>Situação</th><th>NF-e</th><th>Regime</th><th>Endereço</th></tr></thead><tbody>${r.cadastros.map((c) => `<tr><td>${esc(c.ie)}<br><small>${esc(c.cnpj || c.cpf)} · ${esc(c.uf)}</small></td><td>${esc(c.nome)}${c.fantasia ? `<br><small>${esc(c.fantasia)}</small>` : ''}</td><td>${esc(c.situacao)}${c.baixa ? `<br><small>baixa ${esc(c.baixa)}</small>` : ''}</td><td>${esc(c.nfe)}</td><td>${esc(c.regime)}</td><td><small>${esc([c.endereco.xLgr, c.endereco.nro, c.endereco.xBairro, c.endereco.xMun, c.endereco.CEP].filter(Boolean).join(', '))}</small></td></tr>`).join('')}</tbody></table></div><small>${r.cache ? 'Consulta das últimas 24 h, guardada no portal.' : 'Consultado agora na SEFAZ.'}</small>`;
+}
 function nfPreencherDest(d) {
   const f = document.getElementById('fnota'); if (!f || !d) return;
   const e = d.end || {};
@@ -1829,6 +1835,14 @@ document.addEventListener('click', async (ev) => {
     f.loja.value = r.loja; document.querySelector('#nf-itens tbody').innerHTML = r.itens.map(nfLinha).join('');
     document.getElementById('nf-pedinfo').innerHTML = `${esc(r.apelido)} · ${brl(r.total)}${r.nota_existente ? ` · <b>já tem a nota ${esc(r.nota_existente.numero)}</b>` : ''}${r.itens.some((i) => i.falta_ncm) ? ' · <b>produto sem NCM: preencha</b>' : ''}`;
     msg('mnota', 'Itens do pedido carregados. O Mercado Livre não passa os dados do comprador pela API que o portal usa: preencha o destinatário.', true); nfTotal(); }
+  if (a === 'nf-buscar-ie') { const f = document.getElementById('fnota'); const doc = (f.d_doc?.value || '').replace(/\D/g, ''), uf = (f.d_UF?.value || 'SP').toUpperCase();
+    if (!doc) return msg('mnota', 'Abra a nota de compra ou informe o CNPJ do fornecedor antes.');
+    b.disabled = true; const r = await api('/api/fiscal/cadastro', { method: 'POST', body: JSON.stringify({ doc, uf, empresa: f.empresa?.value }) }); b.disabled = false;
+    if (r.erro) return msg('mnota', r.erro);
+    const c = (r.cadastros || []).find((x) => x.cSit === '1') || (r.cadastros || [])[0];
+    if (!c || !c.ie) return msg('mnota', `A SEFAZ não encontrou inscrição estadual para este CNPJ em ${uf} (${r.cStat} · ${r.xMotivo}).`);
+    f.ie_fornecedor.value = c.ie; if (f.d_ie) f.d_ie.value = c.ie;
+    msg('mnota', `IE ${c.ie} (${c.situacao}${c.nfe ? ', NF-e ' + c.nfe : ''}) preenchida pela SEFAZ.`, true); }
   if (a === 'nf-compra') { const f = document.getElementById('fnota'); const arq = document.getElementById('nf-compra-xml').files[0], ch = document.getElementById('nf-compra').value;
     if (!arq && !ch) return msg('mnota', 'Escolha a nota de compra ou envie o XML.');
     const r = await api('/api/nfe/compra', { method: 'POST', body: JSON.stringify(arq ? { xml: await arq.text() } : { chave: ch }) }); if (r.erro) return msg('mnota', r.erro);
@@ -2338,6 +2352,7 @@ document.addEventListener('submit', async (ev) => {
   if (id === 'fresp') { ev.preventDefault(); await enviar('/api/respostas', corpo(), 'mresp'); }
   if (id === 'fkit') { ev.preventDefault(); await enviar('/api/kits', corpo(), 'mkit'); }
   if (id === 'fcusto') { ev.preventDefault(); await enviar('/api/custos', corpo(), 'mcusto'); }
+  if (id === 'fcad') { ev.preventDefault(); const r = await api('/api/fiscal/cadastro', { method: 'POST', body: JSON.stringify(corpo()) }); if (r.erro) { document.getElementById('rcad').innerHTML = ''; return msg('mcad', r.erro); } document.getElementById('mcad').innerHTML = ''; document.getElementById('rcad').innerHTML = cadResultado(r); }
   if (id === 'fdreaj') { ev.preventDefault(); await enviar('/api/dre/ajuste', corpo(), 'mdreaj'); }
   if (id === 'fdrepar') { ev.preventDefault(); await enviar('/api/dre/parametros', corpo(), 'mdrepar'); }
   if (id === 'fcfopauto') { ev.preventDefault(); const cf = (corpo().cfop || '').replace(/\D/g, '');
