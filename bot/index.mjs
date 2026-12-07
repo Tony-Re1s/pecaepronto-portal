@@ -35,11 +35,11 @@ um desenho do perfil, código de barras EAN-13 (ex.: 7 908428 402266) e "Data de
 Abreviações: BORR PT = borracha de porta; PEST = pestana; CAN/CANAL = canaleta; 2/4P = 2 e 4 portas; DIANT = dianteira;
 TRAS = traseira; LD/LE = lado direito/esquerdo; C/ABA = com aba; S/ABA = sem aba; ORIG = original; anos "96/04" = 1996 a 2004;
 ano aberto "08/" = de 2008 em diante (ano_fim null); "/90" = até 1990. Linha: PREMIUM, MAX, RINO, ORIGINAL ou vazio.
-O ano escrito vale para o grupo de carros que vem depois dele, salvo carro com ano próprio.\nA etiqueta pode trazer uma lista longa de aplicações por montadora (ex.: \"VW: Gol/Parati (95/...)\", \"GM: ...\", \"IMPORTADOS: ...\"): coloque cada carro como um item em veiculos, com a montadora; \"(95/...)\" = de 1995 em diante; \"(todos)\" ou sem ano = ano_ini e ano_fim null.
+O ano escrito vale para o grupo de carros que vem depois dele, salvo carro com ano próprio.\nA etiqueta pode trazer uma lista longa de aplicações por montadora (ex.: \"VW: Gol/Parati (95/...)\", \"GM: ...\", \"IMPORTADOS: ...\"): NÃO resuma essa lista em obs: coloque cada carro como um item em aplicacoes (montadora, modelo, anos e o texto como está impresso); em veiculos ficam só os carros da linha de DESCRIÇÃO; \"(95/...)\" = de 1995 em diante; \"(todos)\" ou sem ano = ano_ini e ano_fim null.
 Se algum caractere estiver coberto ou borrado, deduza pelo contexto e marque confianca "media"; se não der para ler o código, "baixa".
 Se a imagem NÃO for uma etiqueta, responda {"eh_etiqueta": false}.
 Responda SOMENTE um JSON válido, sem texto extra, neste formato:
-{"eh_etiqueta":true,"codigo":"","ean":"","texto_original":"","tipo":"","montadora":"","veiculos":[{"modelo":"","ano_ini":null,"ano_fim":null}],
+{"eh_etiqueta":true,"codigo":"","ean":"","texto_original":"","tipo":"","montadora":"","veiculos":[{"modelo":"","ano_ini":null,"ano_fim":null}],"aplicacoes":[{"montadora":"","modelo":"","ano_ini":null,"ano_fim":null,"texto":""}],
 "ano_ini":null,"ano_fim":null,"portas":"","comprimento_m":null,"perfil":"","linha":"","data_embalagem":"aaaa-mm-dd","confianca":"alta|media|baixa","obs":""}`;
 
 const hoje = () => `Data de hoje: ${new Date().toISOString().slice(0, 10)}. Datas de embalagem até hoje são normais.\n`;
@@ -54,6 +54,8 @@ const FERRAMENTA_ETIQUETA = {
       eh_etiqueta: { type: 'boolean' },
       codigo: { type: 'string' }, ean: { type: 'string' }, texto_original: { type: 'string' }, tipo: { type: 'string' }, montadora: { type: 'string' },
       veiculos: { type: 'array', items: { type: 'object', properties: { montadora: { type: 'string' }, modelo: { type: 'string' }, ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] } }, required: ['modelo'] } },
+      aplicacoes: { type: 'array', description: 'Lista COMPLETA de aplicações impressa no corpo da etiqueta (abaixo da descrição), um item por carro.',
+        items: { type: 'object', properties: { montadora: { type: 'string' }, modelo: { type: 'string' }, ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] }, texto: { type: 'string' } }, required: ['modelo'] } },
       ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] }, portas: { type: 'string' }, comprimento_m: { type: ['number', 'null'] },
       perfil: { type: 'string' }, linha: { type: 'string' }, data_embalagem: { type: 'string' }, confianca: { type: 'string', enum: ['alta', 'media', 'baixa'] }, obs: { type: 'string' },
     },
@@ -151,6 +153,8 @@ function resumo(e, cat, dup) {
     `<b>Tipo:</b> ${esc(e.tipo)}\n<b>Montadora:</b> ${esc(e.montadora)}\n<b>Veículos:</b> ${esc(veic)}\n<b>Anos:</b> ${anos}\n` +
     `<b>Portas:</b> ${esc(e.portas)}\n<b>Comprimento:</b> ${e.comprimento_m ? String(e.comprimento_m).replace('.', ',') + ' m' : '—'}\n` +
     `<b>Perfil:</b> ${esc(e.perfil)}\n<b>Linha:</b> ${esc(e.linha)}\n<b>Embalagem:</b> ${esc(e.data_embalagem)}`;
+  const apl = Array.isArray(e.aplicacoes) ? e.aplicacoes : [];
+  if (apl.length) t += `\n\n<b>Aplicações na etiqueta (${apl.length}):</b>\n` + apl.map((a) => `• ${esc([a.montadora, a.modelo].filter(Boolean).join(' '))}${a.ano_ini || a.ano_fim ? ` (${a.ano_ini ?? '…'}–${a.ano_fim ?? 'atual'})` : ''}`).join('\n');
   if (e.obs) t += `\n<i>${esc(e.obs)}</i>`;
   t += cat ? `\n\n✅ Código conhecido: já temos ${cat.qtd_anuncios} anúncio(s) dessa peça.` : `\n\n🆕 Código ainda sem anúncio nosso.`;
   if (dup) t += `\n⚠️ Esse código já foi enviado antes (registro #${dup}).`;
@@ -193,16 +197,16 @@ async function responderLeitura(chat, usuario, file_id, buf, e, msgId, idExisten
   const cat = e.codigo ? (await q('select * from catalogo_anunciado where codigo=$1', [e.codigo]))[0] : null;
   const dup = e.codigo ? (await q(`select min(id) id from etiquetas where codigo=$1 and status in ('lida','confirmada')`, [e.codigo]))[0]?.id : null;
   const vals = [e.codigo, e.ean, e.texto_original, e.tipo, e.montadora, JSON.stringify(e.veiculos || []), e.ano_ini, e.ano_fim, e.portas, e.comprimento_m,
-    e.perfil, e.linha, /^\d{4}-\d{2}-\d{2}$/.test(e.data_embalagem || '') ? e.data_embalagem : null, e.confianca, JSON.stringify(e), dup];
+    e.perfil, e.linha, /^\d{4}-\d{2}-\d{2}$/.test(e.data_embalagem || '') ? e.data_embalagem : null, e.confianca, JSON.stringify(e), dup, JSON.stringify(Array.isArray(e.aplicacoes) ? e.aplicacoes : [])];
   let row;
   if (idExistente) {
     [row] = await q(`update etiquetas set codigo=$1,ean=$2,texto_original=$3,tipo=$4,montadora=$5,veiculos=$6::jsonb,ano_ini=$7::int,ano_fim=$8::int,portas=$9,
-      comprimento_m=$10::numeric,perfil=$11,linha=$12,data_embalagem=$13::date,confianca=$14,extracao=$15::jsonb,duplicada_de=$16::bigint,status='lida' where id=$17 returning id`,
+      comprimento_m=$10::numeric,perfil=$11,linha=$12,data_embalagem=$13::date,confianca=$14,extracao=$15::jsonb,duplicada_de=$16::bigint,aplicacoes=$17::jsonb,status='lida' where id=$18 returning id`,
       [...vals, idExistente]);
   } else {
-    [row] = await q(`insert into etiquetas(codigo,ean,texto_original,tipo,montadora,veiculos,ano_ini,ano_fim,portas,comprimento_m,perfil,linha,data_embalagem,confianca,extracao,duplicada_de,
+    [row] = await q(`insert into etiquetas(codigo,ean,texto_original,tipo,montadora,veiculos,ano_ini,ano_fim,portas,comprimento_m,perfil,linha,data_embalagem,confianca,extracao,duplicada_de,aplicacoes,
       chat_id,enviado_por,telegram_file_id,foto,msg_id)
-      values($1,$2,$3,$4,$5,$6::jsonb,$7::int,$8::int,$9,$10::numeric,$11,$12,$13::date,$14,$15::jsonb,$16::bigint,$17,$18,$19,decode($20,'base64'),$21::bigint) returning id`,
+      values($1,$2,$3,$4,$5,$6::jsonb,$7::int,$8::int,$9,$10::numeric,$11,$12,$13::date,$14,$15::jsonb,$16::bigint,$17::jsonb,$18,$19,$20,decode($21,'base64'),$22::bigint) returning id`,
       [...vals, chat, usuario, file_id, buf.toString('base64'), msgId]);
   }
   const extra = { reply_markup: { inline_keyboard: [[
