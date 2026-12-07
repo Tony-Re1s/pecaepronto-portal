@@ -299,6 +299,12 @@ function arrumarLayout() {
     g.classList.toggle('impar', cols > 1 && qtd % 2 === 1);
   });
   document.querySelectorAll('main .grade2').forEach((g) => { const f = [...g.children]; f.forEach((c) => (c.style.gridColumn = '')); if (f.length % 2 === 1) f[f.length - 1].style.gridColumn = '1 / -1'; });
+  // blocos que só têm um seletor ou um campo de busca viram barra de filtros no mesmo padrão
+  document.querySelectorAll('main .bloco:not(.filtros)').forEach((b) => {
+    const f = [...b.children];
+    if (f.length && f.every((c) => c.matches('label.sel-emp, input.filtro, select, button, a.btn'))) b.classList.add('filtros');
+  });
+  document.querySelectorAll('main .bloco.filtros > label.sel-emp').forEach((l) => l.classList.remove('sel-emp'));
   document.querySelectorAll('main .filtros').forEach((f) => {
     if (f.dataset.ok) return; f.dataset.ok = '1';
     const acoes = [...f.children].filter((c) => c.matches('button, a.btn, small'));
