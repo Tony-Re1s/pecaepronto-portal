@@ -949,6 +949,10 @@ const ROTAS = {
       if (c.estoque && (await nivelEstoque(u.uid, c.estoque)) < 2) return { erro: 'Você não mexe no estoque desta nota de compra.' };
       const n = lerNfeXml(c.xml);
       if (soDig(n.dest_doc, 14) && soDig(n.dest_doc, 14) !== soDig(e.cnpj, 14)) return { erro: 'Essa nota de compra não foi emitida para esta empresa (o destinatário dela é outro CNPJ).' };
+      // devolução de compra sai com CSOSN 900, que a SEFAZ não aceita para destinatário não contribuinte (rejeição 600)
+      const ieForn = soDig(b.ie_fornecedor || n.emit.ie, 14);
+      if (ieForn.length < 2) return { erro: 'A nota de compra não traz a inscrição estadual do fornecedor. A devolução de compra sai com CSOSN 900, que a SEFAZ não aceita para quem não é contribuinte (rejeição 600). Confira a inscrição estadual com o fornecedor e informe no campo da nota.', pede_ie: true };
+      n.emit.ie = ieForn;
       const devs = await q(`select itens from nfe where ref_chave=$1 and tipo='devolucao_fornecedor' and status in ('autorizada','enviando')`, [n.chave]);
       const ja = {}; for (const d of devs) for (const i of d.itens || []) ja[i.nItem] = (ja[i.nItem] || 0) + Number(i.qtd || 0);
       const pedidos = (Array.isArray(b.itens) ? b.itens : []).map((i) => ({ nItem: Number(i.nItem), qtd: Number(String(i.qtd).replace(',', '.')), sku: limpaSku(i.sku) })).filter((i) => i.qtd > 0);
