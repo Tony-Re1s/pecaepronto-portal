@@ -13,7 +13,18 @@ const n = (x) => (x ?? 0).toLocaleString('pt-BR');
 const $app = () => document.getElementById('app');
 
 // loja escolhida no topo (vale para painel, etiquetas, fila e histórico); vazio = todas as lojas
-function lojaSel() { try { const v = localStorage.getItem('pp_loja') || ''; return (EU?.lojas || []).some((l) => l.id === v) ? v : ''; } catch { return ''; } }
+function lojaSel() { try { const v = localStorage.getItem('pp_loja') || ''; return escoposLoja().some((o) => o.v === v) ? v : ''; } catch { return ''; } }
+// opções do seletor do topo: todas, grupos (minhas, que gerencio, por empresa) e cada loja
+function escoposLoja() {
+  const ls = EU?.lojas || [], out = [];
+  const minhas = ls.filter((l) => ['dono', 'socio'].includes(l.papel)), outras = ls.filter((l) => !['dono', 'socio'].includes(l.papel));
+  if (minhas.length && outras.length) { out.push({ v: 'g:minhas', t: `Minhas lojas (${minhas.length})`, g: 'Grupos' }); out.push({ v: 'g:gerencio', t: `Lojas que gerencio (${outras.length})`, g: 'Grupos' }); }
+  const emps = {}; for (const l of ls) if (l.empresa) (emps[l.empresa] ||= { nome: l.empresa_nome || 'Empresa ' + l.empresa, n: 0 }).n++;
+  if (Object.keys(emps).length > 1 || Object.values(emps).some((e) => e.n > 1 && e.n < ls.length)) for (const [id, e] of Object.entries(emps)) out.push({ v: 'e:' + id, t: `${e.nome} (${e.n} loja${e.n > 1 ? 's' : ''})`, g: 'Por empresa' });
+  for (const l of ls) out.push({ v: l.id, t: `${l.apelido} · ${NOME_PAPEL[l.papel] || l.papel}`, g: 'Lojas' });
+  return out;
+}
+function nomeEscopo() { const v = lojaSel(); return v ? (escoposLoja().find((o) => o.v === v)?.t || '').replace(/ · .*$/, '') : 'todas as lojas'; }
 // ---------- modo simulação (liga/desliga no Admin; vale só neste navegador) ----------
 // Mistura vendas de exemplo às respostas das telas. Nada é gravado no banco nem enviado ao Mercado Livre.
 const simLigado = () => guardar.get('pp_simulacao') === 'sim';
@@ -80,7 +91,7 @@ async function apiReal(caminho, opts = {}) {
 const GRUPOS = [
   ['Vendas', [['Vendas, envios e lucro', 'vendas'], ['Análise de vendas e frete', 'analise'], ['Frete: previsto × cobrado', 'frete'], ['Expedição', 'expedicao'], ['Devoluções', 'devolucoes']]],
   ['Comunicação', [['Perguntas (IA)', 'perguntas'], ['Respostas e automações', 'respostas'], ['Mensagens e reclamações', 'reclamacoes']]],
-  ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
+  ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Notas recebidas (compras)', 'compras'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
   ['Anúncios', [['Anúncios', 'anuncios'], ['Cadastro via API', 'cadastro'], ['Edição em massa', 'massa'], ['Compatibilidade', 'compat'], ['Multicontas e cópia', 'multicontas'], ['Promoções e Ads', 'promocoes'], ['Infrações e qualidade', 'qualidade']]],
   ['Financeiro', [['Financeiro e DRE', 'dre'], ['Notas fiscais', 'notas'], ['Fiscal (NCM)', 'fiscal'], ['Certificado digital (A1)', 'certificado']]],
   ['Métricas', [['Raio-X do anúncio', 'raiox'], ['Concorrência e mercado', 'concorrencia'], ['Relatórios', 'relatorios']]],
@@ -94,7 +105,7 @@ const MIN_TELA = {
   'Expedição': 2, 'Devoluções': 2, 'Fotos e capas': 2,
   'Perguntas (IA)': 3, 'Respostas e automações': 3, 'Mensagens e reclamações': 3, 'Produtos e fornecedores': 3, 'Kits': 3,
   'Cadastro via API': 3, 'Edição em massa': 3, 'Compatibilidade': 3, 'Multicontas e cópia': 3, 'Promoções e Ads': 3, 'Infrações e qualidade': 3,
-  'Financeiro e DRE': 3, 'Notas fiscais': 3, 'Fiscal (NCM)': 3,
+  'Financeiro e DRE': 3, 'Notas fiscais': 3, 'Notas recebidas (compras)': 3, 'Fiscal (NCM)': 3,
   'Domínios': 9, 'Admin (parâmetros)': 9,
 };
 function meuNivel() {
@@ -106,7 +117,10 @@ function grupoDa(rota) { for (const [g, it] of GRUPOS) if (it.some((i) => i[1] =
 function topo(rota) {
   const ag = grupoDa(rota);
   const ls = EU?.lojas || [], sel = lojaSel();
-  const lojas = ls.length ? (ls.length > 1 ? `<option value="" ${sel ? '' : 'selected'}>Todas as lojas</option>` : '') + ls.map((l) => `<option value="${esc(l.id)}" ${l.id === sel ? 'selected' : ''}>${esc(l.apelido)} · ${esc(NOME_PAPEL[l.papel] || l.papel)}</option>`).join('') : '';
+  const ops = escoposLoja(), grupos = [...new Set(ops.map((o) => o.g))];
+  const lojas = ls.length ? (ls.length > 1 ? `<option value="" ${sel ? '' : 'selected'}>Todas as lojas (${ls.length})</option>` : '') +
+    (grupos.length > 1 ? grupos.map((g) => `<optgroup label="${esc(g)}">${ops.filter((o) => o.g === g).map((o) => `<option value="${esc(o.v)}" ${o.v === sel ? 'selected' : ''}>${esc(o.t)}</option>`).join('')}</optgroup>`).join('')
+      : ops.map((o) => `<option value="${esc(o.v)}" ${o.v === sel ? 'selected' : ''}>${esc(o.t)}</option>`).join('')) : '';
   return `<header class="topo"><a class="marca" href="#painel"><span class="selo">P&amp;</span>Peça &amp; Pronto</a>
     <div class="usuario">${lojas ? `<select aria-label="Loja" id="sel-loja">${lojas}</select>` : ''}<span class="so-pc">${esc(EU?.nome || EU?.email || '')}</span><button class="btn so-pc" data-acao="sair">Sair</button></div>
     <button class="btn-menu so-cel" data-acao="menu" aria-label="Abrir menu" aria-expanded="false">☰</button></header>
@@ -336,7 +350,7 @@ const TELAS = {
     const doPer = (ini, fim) => peds.filter((x) => { const c = new Date(x.criado).getTime(); return c >= ini && c < fim; });
     const atual = doPer(agora - per * dia, agora + 1), antes = doPer(agora - 2 * per * dia, agora - per * dia);
     const A = resumoPedidos(atual), B = resumoPedidos(antes);
-    const lojaNome = (EU?.lojas || []).find((l) => l.id === lojaSel())?.apelido || (p.lojas.length === 1 ? p.lojas[0].apelido : 'todas as lojas');
+    const lojaNome = lojaSel() ? nomeEscopo() : (p.lojas.length === 1 ? p.lojas[0].apelido : 'todas as lojas');
     // série diária do período e do anterior (para o gráfico de área)
     const serie = (lista, ini) => { const v = Array(per).fill(0); for (const x of lista) { if (x.status === 'cancelled') continue; const i = Math.floor((new Date(x.criado).getTime() - ini) / dia); if (i >= 0 && i < per) v[i] += x.total; } return v; };
     const sA = serie(atual, agora - per * dia), sB = serie(antes, agora - 2 * per * dia);
@@ -1086,6 +1100,43 @@ const TELAS = {
       ${r.lancamentos.map((c) => `<tr><td>${esc(String(c.data).slice(0, 10))}</td><td>${esc(CATS[c.categoria] || c.categoria)}</td><td>${esc(c.descricao)}</td><td>${esc(c.referencia)}</td><td>${brl(c.valor)}</td><td><button class="btn" data-acao="apagar-custo" data-id="${esc(c.id)}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhum lançamento.</td></tr>'}
     </tbody></table></div></div>`;
   },
+  async compras() {
+    const r = await api('/api/dfe');
+    window.__DFE = r;
+    const agora = Date.now(), hora = (d) => new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const MN = { ciencia: 'ciência', confirmacao: 'confirmada', desconhecimento: 'desconhecida', nao_realizada: 'não realizada' };
+    const docs = r.docs || [];
+    const k = { total: docs.length, sem: docs.filter((d) => !d.manifestacao && d.situacao !== 'cancelada').length, ciencia: docs.filter((d) => d.manifestacao === 'ciencia').length, lanc: docs.filter((d) => d.lancada).length };
+    const empN = (id) => (r.empresas.find((e) => e.id === id) || {}).nome || '';
+    return `<div><h1>Notas recebidas (compras)</h1><div class="sub-titulo">Notas fiscais emitidas contra o CNPJ das suas empresas, direto da SEFAZ Nacional com o certificado A1. A busca traz só o resumo; nada é enviado à SEFAZ sem o seu clique. Com a ciência, o XML completo é baixado e a nota pode ser lançada no estoque ou devolvida ao fornecedor.</div></div>
+    <div class="grade">
+      <div class="kpi"><span>Notas recebidas</span><strong>${n(k.total)}</strong><small>últimos 90 dias na SEFAZ</small></div>
+      <div class="kpi"><span>Sem manifestação</span><strong>${n(k.sem)}</strong><small>só o resumo</small></div>
+      <div class="kpi"><span>Com ciência</span><strong>${n(k.ciencia)}</strong><small>falta a resposta final</small></div>
+      <div class="kpi"><span>Lançadas no estoque</span><strong>${n(k.lanc)}</strong><small>entrada pela nota</small></div>
+    </div>
+    ${r.empresas.map((e) => { const prox = e.prox_consulta ? new Date(e.prox_consulta).getTime() : 0, livre = !prox || prox <= agora;
+      return `<div class="bloco"><h2>${esc(e.nome || 'Empresa')} <small>${esc(e.cnpj || '')}</small></h2>
+      <p>${e.consultado_em ? `Última busca: ${hora(e.consultado_em)}${e.ultimo_motivo ? ' · ' + esc(e.ultimo_motivo) : ''}` : 'Ainda não buscou.'}${r.automatica ? ` · busca automática a cada ${r.intervalo} h` : ' · busca automática desligada no Admin'}</p>
+      ${!e.certificado ? '<div class="aviso">Envie o certificado A1 desta empresa para buscar as notas.</div>' : e.pode ? `<button class="btn primario" style="width:auto" data-acao="dfe-buscar" data-emp="${e.id}" ${livre ? '' : 'disabled'}>Buscar notas emitidas para mim</button> ${livre ? '' : `<small>liberado às ${hora(e.prox_consulta)} (regra da SEFAZ: sem nota nova, só depois de 1 hora)</small>`}<div id="mdfe-${e.id}"></div>` : ''}</div>`; }).join('') || '<div class="aviso">Nenhuma empresa com CNPJ ligada às suas lojas.</div>'}
+    <div class="bloco"><h2>Notas</h2>
+      <div class="filtros-linha"><label class="largo">Buscar <input id="dfe-busca" placeholder="fornecedor, CNPJ, chave"></label>
+        <label>Manifestação <select id="dfe-man"><option value="">todas</option><option value="-">sem manifestação</option>${Object.entries(MN).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
+        <label>Estoque <select id="dfe-lanc"><option value="">todas</option><option value="nao">não lançadas</option><option value="sim">lançadas</option></select></label></div>
+      <div class="tabela"><table id="tab-dfe"><thead><tr><th>Emissão</th><th>Fornecedor</th><th>Valor</th><th>Situação</th><th>Manifestação</th><th></th></tr></thead><tbody>
+      ${docs.map((d) => `<tr data-busca="${esc([d.emit_nome, d.emit_doc, d.chave].join(' ').toLowerCase())}" data-man="${esc(d.manifestacao || '-')}" data-lanc="${d.lancada ? 'sim' : 'nao'}">
+        <td data-v="${esc(d.emissao || '')}">${d.emissao ? dt(d.emissao) : '—'}${r.empresas.length > 1 ? `<br><small>${esc(empN(d.empresa))}</small>` : ''}</td>
+        <td>${esc(d.emit_nome || '')}<br><small>${esc(d.emit_doc || '')} · …${esc(d.chave.slice(-12))}</small></td><td data-v="${d.valor ?? ''}">${brl(d.valor || 0)}</td>
+        <td><span class="pill ${d.situacao === 'autorizada' ? 'ok' : 'erro'}">${esc(d.situacao || '')}</span>${d.tipo_nf === 'entrada' ? '<br><small>nota de entrada do emitente</small>' : ''}</td>
+        <td>${d.manifestacao ? `<span class="pill ${d.manifestacao === 'ciencia' ? 'alerta' : 'ok'}">${MN[d.manifestacao]}</span><br><small>${dt(d.manifestado_em)}</small>` : '<small>sem manifestação</small>'}${d.lancada ? '<br><span class="pill ok">no estoque</span>' : ''}${d.devolucoes ? `<br><small>${d.devolucoes} devolução(ões)</small>` : ''}</td>
+        <td class="acoes">${d.situacao === 'cancelada' ? '' : !d.manifestacao ? `<button class="btn" data-acao="dfe-man" data-tipo="ciencia" data-id="${d.id}">Dar ciência e baixar XML</button>` : ''}
+          ${d.tem_xml ? `<button class="btn" data-acao="dfe-xml" data-id="${d.id}">XML</button> ${d.lancada ? '' : `<button class="btn primario" data-acao="dfe-lancar" data-id="${d.id}">Lançar no estoque</button>`} <button class="btn" data-acao="dfe-devolver" data-chave="${esc(d.chave)}">Devolver</button>` : d.manifestacao ? `<button class="btn" data-acao="dfe-baixar" data-id="${d.id}">Baixar XML</button>` : ''}
+          ${d.situacao !== 'cancelada' && (!d.manifestacao || d.manifestacao === 'ciencia') ? `<details class="mais"><summary>Outras respostas</summary>
+            <button class="btn" data-acao="dfe-man" data-tipo="confirmacao" data-id="${d.id}">Confirmar operação</button>
+            <button class="btn" data-acao="dfe-man" data-tipo="nao_realizada" data-id="${d.id}">Operação não realizada</button>
+            <button class="btn" data-acao="dfe-man" data-tipo="desconhecimento" data-id="${d.id}">Desconhecer</button></details>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota ainda. Clique em "Buscar notas emitidas para mim".</td></tr>'}
+      </tbody></table></div></div>`;
+  },
   async notas() {
     const [l, cfgN, inut, compras] = await Promise.all([api('/api/nfe/painel'), api('/api/nfe/config'), api('/api/nfe/inutilizacoes'), api('/api/nfe/compras').catch(() => [])]);
     window.__NFCFG = cfgN; window.__NFL = l;
@@ -1371,6 +1422,39 @@ async function montarDanfe(id) {
 
 // ---------- ações das telas da fase 1 (sem onclick inline, por causa do CSP) ----------
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
+// ---------- notas recebidas (Distribuição DF-e) ----------
+function filtrarDfe() {
+  const b = (document.getElementById('dfe-busca')?.value || '').toLowerCase().trim(), m = document.getElementById('dfe-man')?.value || '', l = document.getElementById('dfe-lanc')?.value || '';
+  document.querySelectorAll('#tab-dfe tbody tr[data-busca]').forEach((tr) => { tr.hidden = (b && !tr.dataset.busca.includes(b)) || (m && tr.dataset.man !== m) || (l && tr.dataset.lanc !== l); });
+}
+document.addEventListener('input', (ev) => { if (ev.target.id === 'dfe-busca') filtrarDfe(); });
+document.addEventListener('change', (ev) => { if (['dfe-man', 'dfe-lanc'].includes(ev.target.id)) filtrarDfe(); });
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-acao]'); if (!b) return;
+  const a = b.dataset.acao;
+  if (a === 'dfe-buscar') { b.disabled = true; msg('mdfe-' + b.dataset.emp, 'Perguntando à SEFAZ Nacional…', true);
+    const r = await api('/api/dfe/consultar', { method: 'POST', body: JSON.stringify({ empresa: b.dataset.emp }) });
+    if (r.erro) { b.disabled = false; return msg('mdfe-' + b.dataset.emp, r.erro); }
+    if (r.espera) return msg('mdfe-' + b.dataset.emp, 'Ainda não liberado: a próxima busca fica liberada às ' + new Date(r.espera).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + '.');
+    alert(`${r.novos ? r.novos + ' nota(s) nova(s).' : 'Nenhuma nota nova.'}\nSEFAZ: ${r.cStat || ''} ${r.xMotivo || ''}\nPróxima busca liberada às ${new Date(r.proxima).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`); rotear(); }
+  if (a === 'dfe-man') {
+    const txt = { ciencia: 'Dar CIÊNCIA desta nota na SEFAZ?\n\nA ciência só diz que você sabe que a nota existe e libera o XML completo. Depois dela, a SEFAZ espera uma resposta final (confirmar a operação ou operação não realizada) dentro do prazo.',
+      confirmacao: 'CONFIRMAR a operação desta nota na SEFAZ?\n\nDiz que a compra aconteceu e a mercadoria chegou. É a resposta final.',
+      nao_realizada: 'Registrar OPERAÇÃO NÃO REALIZADA na SEFAZ?\n\nUse quando a nota é sua, mas a compra não aconteceu (mercadoria recusada ou devolvida sem nota). É a resposta final.',
+      desconhecimento: 'DESCONHECER esta nota na SEFAZ?\n\nUse quando a nota não é sua (você não fez essa compra). É a resposta final.' }[b.dataset.tipo];
+    if (!confirm(txt)) return;
+    let just = '';
+    if (b.dataset.tipo === 'nao_realizada') { just = prompt('Justificativa (mínimo 15 letras):'); if (just === null) return; if (just.trim().length < 15) return alert('A justificativa precisa de pelo menos 15 letras.'); }
+    b.disabled = true;
+    const r = await api('/api/dfe/manifestar', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, tipo: b.dataset.tipo, justificativa: just }) });
+    if (r.erro) { b.disabled = false; return alert(r.erro); }
+    alert('Registrado na SEFAZ.' + (r.xml_baixado ? '\nXML completo baixado.' : r.aviso ? '\n' + r.aviso : '')); rotear(); }
+  if (a === 'dfe-baixar') { b.disabled = true; const r = await api('/api/dfe/baixar', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) }); b.disabled = false; if (r.erro) return alert(r.erro); rotear(); }
+  if (a === 'dfe-xml') { const r = await api('/api/dfe/xml?id=' + b.dataset.id); if (r.erro) return alert(r.erro);
+    const u = URL.createObjectURL(new Blob([r.xml], { type: 'application/xml' })); const l = document.createElement('a'); l.href = u; l.download = r.chave + '-nfe.xml'; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); }
+  if (a === 'dfe-lancar') { sessionStorage.setItem('pp_xml_pend', b.dataset.id); location.hash = '#estoque'; }
+  if (a === 'dfe-devolver') { sessionStorage.setItem('pp_dev_forn', b.dataset.chave); location.hash = '#notas'; }
+});
 // ---------- notas fiscais: formulário de emissão, filtros, séries, cancelamento e inutilização ----------
 function nfLinhaCompra(i) {
   const ro = (c, v, sz) => `<input data-c="${c}" value="${esc(v ?? '')}" size="${sz}" readonly tabindex="-1" class="ro">`;
@@ -1597,7 +1681,10 @@ document.addEventListener('submit', async (ev) => {
   if (f.id === 'fxml') { ev.preventDefault();
     const arq = f.arq.files[0]; if (!arq) return;
     if (arq.size > 3e6) return msg('mxml', 'Arquivo grande demais para uma NF-e.');
-    const r = await api('/api/estoque/xml', { method: 'POST', body: JSON.stringify({ estoque: window.__EST, xml: await arq.text() }) });
+    await abrirXmlEstoque(await arq.text()); }
+});
+async function abrirXmlEstoque(texto) {
+    const r = await api('/api/estoque/xml', { method: 'POST', body: JSON.stringify({ estoque: window.__EST, xml: texto }) });
     if (r.erro) return msg('mxml', r.erro);
     window.__XML = r;
     document.getElementById('rxml').innerHTML = `${r.ja_lancada ? '<div class="aviso">Esta nota já foi lançada neste estoque. Lançar de novo duplica a entrada.</div>' : ''}
@@ -1605,8 +1692,9 @@ document.addEventListener('submit', async (ev) => {
       <div class="tabela"><table class="sem-ordem"><thead><tr><th>Item</th><th>Descrição na nota</th><th>SKU</th><th>Qtd</th><th>Custo unit.</th></tr></thead><tbody>
       ${r.itens.map((it, k) => `<tr><td>${it.item}</td><td>${esc(it.descricao)}<br><small>cód. ${esc(it.codigo)} · NCM ${esc(it.ncm)} · ${esc(it.unidade)}${it.cadastrado ? '' : ' · <b>não cadastrado nos produtos</b>'}</small></td>
         <td><input data-xk="${k}" data-xc="sku" value="${esc(it.sku)}" maxlength="60"></td><td><input data-xk="${k}" data-xc="qtd" value="${it.qtd}" inputmode="decimal" size="6"></td><td><input data-xk="${k}" data-xc="custo_unit" value="${it.custo_unit ?? ''}" inputmode="decimal" size="8"></td></tr>`).join('')}
-      </tbody></table></div><button class="btn primario" data-acao="xml-lancar">Lançar ${r.itens.length} item(ns) no estoque</button><div id="mxmll"></div>`; }
-});
+      </tbody></table></div><button class="btn primario" data-acao="xml-lancar">Lançar ${r.itens.length} item(ns) no estoque</button><div id="mxmll"></div>`;
+    document.getElementById('rxml').scrollIntoView({ behavior: 'smooth' });
+}
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-acao]'); if (!b) return;
   const a = b.dataset.acao;
@@ -1871,7 +1959,7 @@ function blocoRegras(R) {
 async function consultar(tipo, extra, alvo) {
   const el = document.getElementById(alvo);
   if (el) el.innerHTML = '<div class="carregando">Consultando o Mercado Livre pela fila (até 1 minuto)…</div>';
-  const r = await api('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo, loja: lojaSel() || (EU?.lojas || [])[0]?.id, ...extra }) });
+  const r = await api('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo, loja: (/^\d+$/.test(lojaSel()) ? lojaSel() : '') || (EU?.lojas || [])[0]?.id, ...extra }) });
   if (r.erro) { if (el) el.innerHTML = `<div class="aviso">${esc(r.erro)}</div>`; return null; }
   for (let k = 0; k < 60; k++) {
     await new Promise((ok) => setTimeout(ok, 3000));
@@ -2094,7 +2182,8 @@ async function rotear() {
     arrumarLayout();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();
-    if (rota === 'notas') nfAjustarForm();
+    if (rota === 'notas') { nfAjustarForm(); const ch = sessionStorage.getItem('pp_dev_forn'); if (ch) { sessionStorage.removeItem('pp_dev_forn'); const f = document.getElementById('fnota'); if (f) { f.tipo.value = 'devolucao_fornecedor'; nfAjustarForm(); document.getElementById('nf-compra').value = ch; document.querySelector('[data-acao="nf-compra"]').click(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' }); } } }
+    if (rota === 'estoque') { const id = sessionStorage.getItem('pp_xml_pend'); if (id) { sessionStorage.removeItem('pp_xml_pend'); api('/api/dfe/xml?id=' + id).then((x) => (x.erro ? msg('mxml', x.erro) : abrirXmlEstoque(x.xml))); } }
   } catch (e) { if (e.message !== 'login') $app().insertAdjacentHTML('beforeend', '<main><div class="aviso">Não consegui carregar agora. Tente de novo.</div></main>'); }
 }
 window.addEventListener('hashchange', () => { abrirMenu(false); rotear(); });

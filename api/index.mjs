@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import https from 'node:https';
 import tls from 'node:tls';
+import zlib from 'node:zlib';
 
 const DB = process.env.DATABASE_URL;
 const ORIGENS = [/^https:\/\/([a-z0-9-]+\.)?pecaepronto-portal\.pages\.dev$/, /^https:\/\/(www\.|portal\.)?lojapecaepronto\.com\.br$/, /^http:\/\/localhost(:\d+)?$/];
@@ -94,10 +95,20 @@ function cors(req) {
 }
 const json = (req, data, status = 200) => Response.json(data, { status, headers: cors(req) });
 
-// loja: filtra pela loja escolhida no topo do portal (cabeçalho X-Loja); sem ela, todas as lojas da pessoa.
+// loja: filtra pelas lojas escolhidas no topo do portal (cabeçalho X-Loja: uma loja, um grupo ou uma empresa); sem ela, todas as lojas da pessoa.
+const lojasArr = (loja) => (loja == null ? null : '{' + [].concat(loja).map((x) => String(x).replace(/\D/g, '') || '0').join(',') + '}');
 async function lojasDo(uid, loja = null) {
-  return q(`select l.ml_user_id::text id, coalesce(l.apelido, 'Loja ' || l.ml_user_id) apelido, l.escrita_ativa, a.papel
-            from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 and ($2::bigint is null or l.ml_user_id=$2::bigint) order by l.apelido`, [uid, loja]);
+  return q(`select l.ml_user_id::text id, coalesce(l.apelido, 'Loja ' || l.ml_user_id) apelido, l.escrita_ativa, a.papel, l.empresa_id::text empresa,
+              (select e.dados->>'xNome' from empresas e where e.id=l.empresa_id) empresa_nome
+            from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 and ($2::bigint[] is null or l.ml_user_id = any($2::bigint[])) order by l.apelido`, [uid, lojasArr(loja)]);
+}
+// escopo do topo: '123' (uma loja), 'g:minhas' (dono/sócio), 'g:gerencio' (lojas de outros que a pessoa gerencia), 'e:7' (lojas de uma empresa)
+async function escopoLojas(uid, v) {
+  if (/^\d{1,20}$/.test(v)) return [v];
+  if (!/^(g:(minhas|gerencio)|e:\d{1,20})$/.test(v)) return null;
+  const r = await q(`select l.ml_user_id::text id from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1
+      and (case when $2='g:minhas' then a.papel in ('dono','socio') when $2='g:gerencio' then a.papel not in ('dono','socio') else l.empresa_id::text = substr($2,3) end)`, [uid, v]);
+  return r.length ? r.map((x) => x.id) : ['0'];
 }
 
 
@@ -327,6 +338,111 @@ function assinarNFe(chave, corpo, key, certPem) {
 const SEFAZ_AUT = { 2: 'https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx', 1: 'https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx' };
 
 
+// ---------- Notas emitidas contra o CNPJ: Distribuição DF-e (NT 2014.002) e manifestação do destinatário ----------
+// Consulta em sequência (distNSU) guardando o último NSU; quando a fila esvazia (137 ou ultNSU = maxNSU), só pergunta de novo
+// depois do intervalo do Admin (mínimo 1 h + folga), para não cair no "consumo indevido" (656), que bloqueia o CNPJ por 1 hora.
+// A busca só traz o RESUMO: a ciência e as demais manifestações são sempre manuais, com confirmação.
+const DFE_URL = 'https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx';
+const AN_EVENTO_URL = 'https://www.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx';
+const MANIF = { ciencia: [210210, 'Ciencia da Operacao'], confirmacao: [210200, 'Confirmacao da Operacao'], desconhecimento: [210220, 'Desconhecimento da Operacao'], nao_realizada: [210240, 'Operacao nao Realizada'] };
+async function credEmpresa(id) {
+  const [c] = await q('select chave_cifrada, cadeia_pem from certificados where empresa_id=$1 and ativo order by id desc limit 1', [id]);
+  if (!c?.chave_cifrada) return null;
+  const icp = (await cfg('sefaz_ca_pem')) || '';
+  return { key: (await decifrar(c.chave_cifrada)).toString('utf8'), cert: c.cadeia_pem, ca: icp ? [...tls.rootCertificates, icp] : undefined };
+}
+async function dfeChamar(cred, cnpj, pedido) {
+  const corpo = `<distDFeInt xmlns="${NS}" versao="1.01"><tpAmb>1</tpAmb><cUFAutor>35</cUFAutor><CNPJ>${cnpj}</CNPJ>${pedido}</distDFeInt>`;
+  const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDistDFeInteresse xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe"><nfeDadosMsg>${corpo}</nfeDadosMsg></nfeDistDFeInteresse></soap12:Body></soap12:Envelope>`;
+  const r = await soap(DFE_URL, env, cred, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse');
+  const ret = (r.corpo.match(/<retDistDFeInt[\s\S]*?<\/retDistDFeInt>/) || [r.corpo])[0];
+  const docs = [...ret.matchAll(/<docZip[^>]*NSU="(\d+)"[^>]*schema="([^"]+)"[^>]*>([^<]+)<\/docZip>/g)].map(([, nsu, schema, b64]) => {
+    let xml = ''; try { xml = zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8'); } catch {}
+    return { nsu, schema, xml };
+  });
+  return { cStat: tagXml(ret, 'cStat'), xMotivo: tagXml(ret, 'xMotivo'), ultNSU: tagXml(ret, 'ultNSU'), maxNSU: tagXml(ret, 'maxNSU'), docs, http: r.status };
+}
+// grava um documento recebido: resumo da NF-e, NF-e completa (vira nota de compra) ou evento (ex.: cancelamento pelo emitente)
+async function dfeGravar(empresaId, d) {
+  const tg = (n) => tagXml(d.xml, n) || '';
+  if (/^resNFe/.test(d.schema)) {
+    const r = await q(`insert into dfe_docs (empresa_id, chave, nsu, emit_doc, emit_nome, emit_ie, emissao, valor, situacao, tipo_nf)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (empresa_id, chave) do update set situacao=excluded.situacao, nsu=greatest(dfe_docs.nsu, excluded.nsu) returning (xmax = 0) novo`,
+      [empresaId, tg('chNFe'), Number(d.nsu), tg('CNPJ') || tg('CPF'), tg('xNome'), tg('IE'), tg('dhEmi') || null, Number(tg('vNF') || 0), { 1: 'autorizada', 2: 'denegada', 3: 'cancelada' }[tg('cSitNFe')] || tg('cSitNFe'), tg('tpNF') === '0' ? 'entrada' : 'saida']);
+    return r[0]?.novo ? 1 : 0;
+  }
+  if (/^procNFe/.test(d.schema)) {
+    const n = lerNfeXml(d.xml); if (!n?.chave) return 0;
+    const r = await q(`insert into dfe_docs (empresa_id, chave, nsu, emit_doc, emit_nome, emit_ie, emissao, valor, situacao, xml)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,'autorizada',$9) on conflict (empresa_id, chave) do update set xml=excluded.xml, nsu=greatest(dfe_docs.nsu, excluded.nsu) returning (xmax = 0) novo`,
+      [empresaId, n.chave, Number(d.nsu), n.emit.doc, n.emit.xNome, n.emit.ie, tagXml(d.xml, 'dhEmi') || null, n.total, d.xml]);
+    // vira nota de compra: base do lançamento no estoque e da devolução ao fornecedor
+    const [est] = await q('select estoque_id from lojas where empresa_id=$1 and estoque_id is not null order by ml_user_id limit 1', [empresaId]);
+    await q(`insert into nfe_compras (chave, estoque_id, usuario_id, xml, resumo) values ($1,$2,null,$3,$4) on conflict (chave) do update set xml=excluded.xml`,
+      [n.chave, est?.estoque_id || null, d.xml, JSON.stringify({ numero: n.numero, serie: n.serie, emissao: n.emissao, fornecedor: n.emit.xNome, doc: n.emit.doc, total: n.total })]);
+    return r[0]?.novo ? 1 : 0;
+  }
+  if (/^(resEvento|procEventoNFe)/.test(d.schema)) {
+    const ch = tg('chNFe'), tp = tg('tpEvento'); if (!ch) return 0;
+    const ev = { tp, desc: tg('xEvento') || tg('descEvento'), em: tg('dhEvento') || tg('dhRecbto'), nsu: d.nsu };
+    await q(`update dfe_docs set eventos = coalesce(eventos,'[]'::jsonb) || $3::jsonb, situacao = case when $4 = '110111' then 'cancelada' else situacao end where empresa_id=$1 and chave=$2`, [empresaId, ch, JSON.stringify([ev]), tp]);
+  }
+  return 0;
+}
+async function dfeBaixarChave(empresaId, chave, cred = null) {
+  const [ok] = await q(`update dfe_estado set cons_qtd = case when cons_janela > now() - interval '1 hour' then cons_qtd + 1 else 1 end,
+      cons_janela = case when cons_janela > now() - interval '1 hour' then cons_janela else now() end
+      where empresa_id=$1 and not (coalesce(cons_janela, 'epoch') > now() - interval '1 hour' and cons_qtd >= 15) returning cons_qtd`, [empresaId]);
+  if (!ok) return { erro: 'Limite de downloads por chave nesta hora (a SEFAZ aceita 20 por hora). Tente mais tarde ou espere a próxima busca automática.' };
+  cred = cred || (await credEmpresa(empresaId)); if (!cred) return { erro: 'Certificado da empresa indisponível.' };
+  const [e] = await q('select dados from empresas where id=$1', [empresaId]);
+  const r = await dfeChamar(cred, soDig(e.dados.cnpj, 14), `<consChNFe><chNFe>${soDig(chave, 44)}</chNFe></consChNFe>`);
+  if (r.cStat === '656') await q(`update dfe_estado set prox_consulta = greatest(prox_consulta, now() + interval '65 minutes') where empresa_id=$1`, [empresaId]);
+  if (r.cStat !== '138') return { erro: `SEFAZ: ${r.cStat} — ${r.xMotivo}` };
+  for (const d of r.docs) await dfeGravar(empresaId, d);
+  const completo = r.docs.some((d) => /^procNFe/.test(d.schema));
+  return completo ? { ok: true } : { erro: 'A SEFAZ ainda mandou só o resumo. Depois da ciência pode levar alguns minutos; tente de novo daqui a pouco.' };
+}
+// uma rodada de busca para a empresa; respeita a trava (prox_consulta) gravada no banco, então chamar a mais não faz mal
+async function dfeConsultar(empresaId) {
+  const [emp] = await q('select id, dados from empresas where id=$1', [empresaId]);
+  const cnpj = soDig(emp?.dados?.cnpj, 14); if (cnpj.length !== 14) return { erro: 'Empresa sem CNPJ.' };
+  await q('insert into dfe_estado (empresa_id) values ($1) on conflict do nothing', [empresaId]);
+  // reserva a vez (evita duas buscas ao mesmo tempo); se não está liberado ainda, devolve o horário
+  const [vez] = await q(`update dfe_estado set prox_consulta = now() + interval '5 minutes' where empresa_id=$1 and (prox_consulta is null or prox_consulta <= now()) returning ult_nsu::text ult`, [empresaId]);
+  if (!vez) { const [st] = await q('select prox_consulta from dfe_estado where empresa_id=$1', [empresaId]); return { espera: st.prox_consulta }; }
+  const cred = await credEmpresa(empresaId);
+  if (!cred) { await q(`update dfe_estado set prox_consulta = now() + interval '1 hour', ultimo_motivo='Sem certificado A1 ativo' where empresa_id=$1`, [empresaId]); return { erro: 'Envie o certificado A1 desta empresa.' }; }
+  const horas = Math.max(1, Math.min(24, Number(await cfg('dfe_intervalo_horas')) || 2));
+  let ult = Number(vez.ult || 0), max = null, novos = 0, cStat = null, xMotivo = null, chamadas = 0, proxMin;
+  try {
+    while (chamadas < 10) {
+      chamadas++;
+      const r = await dfeChamar(cred, cnpj, `<distNSU><ultNSU>${String(ult).padStart(15, '0')}</ultNSU></distNSU>`);
+      cStat = r.cStat; xMotivo = r.xMotivo;
+      if (r.ultNSU) ult = Number(r.ultNSU); if (r.maxNSU) max = Number(r.maxNSU);
+      if (cStat === '138') for (const d of r.docs) novos += await dfeGravar(empresaId, d);
+      if (cStat !== '138' || max == null || ult >= max) break;
+    }
+    if (cStat === '656') proxMin = 65;                              // consumo indevido: CNPJ bloqueado 1 h
+    else if (cStat === '138' && max != null && ult < max) proxMin = 1; // ainda tem fila: continua na próxima rodada
+    else if (['137', '138'].includes(cStat)) proxMin = horas * 60 + 5; // fila vazia: espera o intervalo (mín. 1 h + folga)
+    else proxMin = 30;
+  } catch (err) { xMotivo = 'Sem resposta da SEFAZ: ' + String(err.code || err.message).slice(0, 100); proxMin = 15; }
+  await q(`update dfe_estado set ult_nsu=$2, max_nsu=coalesce($3, max_nsu), prox_consulta = now() + ($4 || ' minutes')::interval, ultimo_cstat=$5, ultimo_motivo=$6, consultado_em=now() where empresa_id=$1`,
+    [empresaId, ult, max, String(proxMin), cStat, xMotivo]);
+  const [st] = await q('select prox_consulta from dfe_estado where empresa_id=$1', [empresaId]);
+  return { ok: ['137', '138'].includes(cStat), novos, cStat, xMotivo, proxima: st.prox_consulta };
+}
+// rotina automática (gatilho agendado): todas as empresas com certificado, cada uma na sua vez
+async function dfeAuto() {
+  if ((await cfg('dfe_busca_automatica')) === 'nao') return { ok: true, desligada: true };
+  const emps = await q(`select distinct e.id::text id from empresas e join certificados c on c.empresa_id=e.id and c.ativo and c.chave_cifrada is not null
+      left join dfe_estado s on s.empresa_id=e.id where coalesce(e.dados->>'tipo','cnpj') <> 'cpf' and (s.prox_consulta is null or s.prox_consulta <= now())`);
+  const res = [];
+  for (const e of emps.slice(0, 5)) res.push({ empresa: e.id, ...(await dfeConsultar(e.id)) });
+  return { ok: true, res: res.map((r) => ({ empresa: r.empresa, novos: r.novos, cStat: r.cStat })) };
+}
 // ---------- NF-e: motor de emissão (venda, devolução e avulsa), séries, cancelamento e inutilização ----------
 // Tudo dentro do portal, direto na SEFAZ-SP, com o certificado da empresa. Separado das telas para facilitar manutenção.
 const ML_INTERMED_CNPJ = '03007331000141'; // Mercado Livre como intermediador (NT 2020.006), conforme a documentação do ML
@@ -465,6 +581,8 @@ async function liberadoNf(chave) { return (await cfg(chave)) === 'sim'; }
 
 // parâmetros que o Admin pode ver e mudar (lista fechada: nenhum segredo entra aqui)
 const PARAMS = {
+  dfe_intervalo_horas: { nome: 'Busca de notas recebidas: intervalo (horas)', tipo: 'numero', min: 1, max: 24, padrao: '2', ajuda: 'De quanto em quanto tempo o portal pergunta à SEFAZ Nacional pelas notas emitidas contra o CNPJ. A SEFAZ exige no mínimo 1 hora quando não há nota nova (senão bloqueia por 1 hora); o portal ainda soma 5 minutos de folga.' },
+  dfe_busca_automatica: { nome: 'Busca automática de notas recebidas', tipo: 'simnao', padrao: 'sim', ajuda: 'Busca sozinha no intervalo acima. Só traz o resumo das notas; nenhuma manifestação é enviada sem clique.' },
   fila_escrita_ativa: { nome: 'Trava geral de escrita no Mercado Livre', tipo: 'simnao', padrao: 'nao', ajuda: '"sim" libera a fila a alterar anúncios no ML. Deixe "não" até aprovar.' },
   fila_lote_por_minuto: { nome: 'Chamadas ao ML por minuto (fila)', tipo: 'numero', min: 1, max: 120, padrao: '30', ajuda: 'Ritmo da fila de chamadas à API do ML.' },
   estoque_minimo_ativar: { nome: 'Estoque mínimo para ativar anúncio', tipo: 'numero', min: 0, max: 1000, padrao: '5', ajuda: 'Abaixo disso o anúncio fica pausado.' },
@@ -480,7 +598,7 @@ const PARAMS = {
 // ---------- apoio das telas de operação ----------
 // lojas do usuário com nível mínimo, respeitando a loja escolhida no topo
 async function idsNivel(u, min) {
-  const r = await q(`select a.ml_user_id::text id from acessos a where a.usuario_id=$1 and ($2::bigint is null or a.ml_user_id=$2::bigint) and ${NIVEL_SQL} >= $3`, [u.uid, u.loja, min]);
+  const r = await q(`select a.ml_user_id::text id from acessos a where a.usuario_id=$1 and ($2::bigint[] is null or a.ml_user_id = any($2::bigint[])) and ${NIVEL_SQL} >= $3`, [u.uid, lojasArr(u.loja), min]);
   return r.map((x) => x.id);
 }
 // donos (empresa dona dos produtos) das lojas em que o usuário tem o nível mínimo
@@ -881,6 +999,64 @@ const ROTAS = {
     }
     const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
     return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null };
+  },
+  // notas emitidas contra o CNPJ das empresas que a pessoa vê
+  async 'GET /api/dfe'(u) {
+    const emps = await q(`select e.id::text id, e.dados->>'xNome' nome, e.dados->>'cnpj' cnpj, s.ult_nsu::text ult_nsu, s.max_nsu::text max_nsu, s.prox_consulta, s.consultado_em, s.ultimo_cstat, s.ultimo_motivo,
+        exists (select 1 from certificados c where c.empresa_id=e.id and c.ativo and c.chave_cifrada is not null) certificado,
+        (e.dono_id=$1 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$1 and a.papel in ('dono','socio','gerente'))) pode
+        from empresas e left join dfe_estado s on s.empresa_id=e.id where ${EMP_VISIVEL(1)} and coalesce(e.dados->>'tipo','cnpj') <> 'cpf' order by e.id`, [u.uid]);
+    const ids = emps.map((e) => e.id);
+    const docs = ids.length ? await q(`select d.id::text id, d.empresa_id::text empresa, d.chave, d.emit_doc, d.emit_nome, d.emissao, d.valor::float valor, d.situacao, d.tipo_nf, d.manifestacao, d.manifestado_em, d.manif_motivo, d.eventos, d.criado_em,
+        (d.xml is not null) tem_xml, exists (select 1 from estoque_mov m where m.documento=d.chave and m.origem='nfe_entrada' and not m.cancelado) lancada,
+        (select count(*)::int from nfe n where n.ref_chave=d.chave and n.tipo='devolucao_fornecedor' and n.status='autorizada') devolucoes
+        from dfe_docs d where d.empresa_id = any($1::bigint[]) order by d.emissao desc nulls last, d.id desc limit 500`, ['{' + ids.join(',') + '}']) : [];
+    return { empresas: emps, docs, intervalo: Number(await cfg('dfe_intervalo_horas')) || 2, automatica: (await cfg('dfe_busca_automatica')) !== 'nao' };
+  },
+  async 'POST /api/dfe/consultar'(u, url, req) {
+    const b = await req.json();
+    const [perm] = await q(`select 1 from empresas e where e.id=$1 and (e.dono_id=$2 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$2 and a.papel in ('dono','socio','gerente')))`, [b.empresa, u.uid]);
+    if (!perm) return { erro: 'Você não pode buscar as notas desta empresa.' };
+    return dfeConsultar(String(b.empresa));
+  },
+  // manifestação do destinatário: sempre a pedido, uma nota por vez
+  async 'POST /api/dfe/manifestar'(u, url, req) {
+    const b = await req.json();
+    const [d] = await q('select id, empresa_id, chave, manifestacao from dfe_docs where id=$1', [b.id]);
+    if (!d || !(await empresaDo(u.uid, d.empresa_id))) return { erro: 'Só o dono ou um sócio da empresa manifesta notas.' };
+    const m = MANIF[b.tipo]; if (!m) return { erro: 'Tipo de manifestação inválido.' };
+    if (b.tipo === 'ciencia' && d.manifestacao && d.manifestacao !== 'ciencia') return { erro: 'Esta nota já tem manifestação final; a ciência não cabe mais.' };
+    const just = semAcento(b.justificativa, 255);
+    if (b.tipo === 'nao_realizada' && just.length < 15) return { erro: 'Operação não realizada pede justificativa com pelo menos 15 caracteres.' };
+    const cred = await credEmpresa(d.empresa_id); if (!cred) return { erro: 'Certificado da empresa indisponível.' };
+    const [e] = await q('select dados from empresas where id=$1', [d.empresa_id]);
+    const cnpj = soDig(e.dados.cnpj, 14), id = `ID${m[0]}${d.chave}01`;
+    const corpo = `${t('cOrgao', 91)}${t('tpAmb', 1)}${t('CNPJ', cnpj)}${t('chNFe', d.chave)}${t('dhEvento', dhSP())}${t('tpEvento', m[0])}${t('nSeqEvento', 1)}${t('verEvento', '1.00')}<detEvento versao="1.00">${t('descEvento', m[1])}${b.tipo === 'nao_realizada' ? t('xJust', just) : ''}</detEvento>`;
+    const evento = `<evento xmlns="${NS}" versao="1.00">${assinarBloco('infEvento', id, corpo, cred.key, cred.cert)}</evento>`;
+    const env = `<envEvento xmlns="${NS}" versao="1.00"><idLote>${String(Date.now()).slice(-15)}</idLote>${evento}</envEvento>`;
+    try {
+      const r = await soap(AN_EVENTO_URL, envelope('NFeRecepcaoEvento4', env), cred, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEvento');
+      const ret = (r.corpo.match(/<retEvento[\s\S]*?<\/retEvento>/) || [r.corpo])[0];
+      const cStat = tagXml(ret, 'cStat'), xMotivo = tagXml(ret, 'xMotivo');
+      if (!['135', '136', '573'].includes(cStat)) return { erro: `SEFAZ: ${cStat} — ${xMotivo}` };
+      await q(`update dfe_docs set manifestacao=$2, manifestado_em=now(), manif_motivo=nullif($3,''), manif_protocolo=$4, manif_por=$5 where id=$1`, [d.id, b.tipo, just, tagXml(ret, 'nProt'), u.uid]);
+      // com a ciência (ou confirmação), o XML completo fica disponível: tenta baixar já pela chave
+      let xml = null;
+      if (['ciencia', 'confirmacao'].includes(b.tipo)) { await new Promise((ok) => setTimeout(ok, 2500)); xml = await dfeBaixarChave(d.empresa_id, d.chave, cred).catch(() => null); }
+      return { ok: true, cStat, xMotivo, xml_baixado: !!xml?.ok, aviso: xml && !xml.ok ? xml.erro : null };
+    } catch (err) { return { erro: 'Sem resposta da SEFAZ: ' + String(err.code || err.message).slice(0, 120) }; }
+  },
+  async 'POST /api/dfe/baixar'(u, url, req) {
+    const b = await req.json();
+    const [d] = await q('select id, empresa_id, chave from dfe_docs where id=$1', [b.id]);
+    const [perm] = d ? await q(`select 1 from empresas e where e.id=$1 and (e.dono_id=$2 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$2 and a.papel in ('dono','socio','gerente')))`, [d.empresa_id, u.uid]) : [];
+    if (!perm) return { erro: 'Nota não encontrada.' };
+    return dfeBaixarChave(d.empresa_id, d.chave);
+  },
+  async 'GET /api/dfe/xml'(u, url) {
+    const [d] = await q(`select d.xml, d.chave from dfe_docs d join empresas e on e.id=d.empresa_id where d.id=$1 and ${EMP_VISIVEL(2)}`, [url.searchParams.get('id'), u.uid]);
+    if (!d?.xml) return { erro: 'XML ainda não baixado (precisa da ciência).' };
+    return { chave: d.chave, xml: d.xml };
   },
   // notas de compra (XML) que já entraram nos estoques que o usuário mexe: base da devolução ao fornecedor
   async 'GET /api/nfe/compras'(u) {
@@ -1712,7 +1888,7 @@ Responda só com o texto da resposta.`;
   // ---------- consultas pontuais ao ML (GET pela fila, prioridade) ----------
   async 'POST /api/consulta'(u, url, req) {
     const b = await req.json().catch(() => ({}));
-    const loja = String(b.loja || u.loja || '');
+    const loja = String(b.loja || (u.loja?.length === 1 ? u.loja[0] : '') || '');
     if ((await nivelLoja(u.uid, loja)) < 1) return { erro: 'Escolha uma loja sua no topo.' };
     if (!(await lojasSyncPortal()).includes(loja)) return { erro: 'Esta loja ainda não está liberada para consultas.' };
     const item = String(b.item || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -1832,6 +2008,7 @@ export default {
         if (!u.nome && g.name) await q('update usuarios set nome=$1 where id=$2', [g.name, u.id]);
         return json(req, { token: await assinar({ uid: u.id, exp: Date.now() + 12 * 3600e3 }), nome: u.nome || g.name });
       }
+      if (url.pathname === '/interno/dfe') return json(req, await dfeAuto());
       const rota = ROTAS[`${req.method} ${url.pathname}`];
       if (!rota) return json(req, { ok: true, servico: 'Portal Peça & Pronto — API' });
       if (url.pathname === '/api/config') return json(req, await rota());
@@ -1840,7 +2017,7 @@ export default {
       // usuário removido perde o acesso na hora, mesmo com sessão ainda válida
       if (!(await q('select 1 from usuarios where id=$1', [sess.uid])).length) return json(req, { erro: 'login' }, 401);
       const xl = req.headers.get('x-loja') || '';
-      sess.loja = /^\d{1,20}$/.test(xl) ? xl : null;
+      sess.loja = await escopoLojas(sess.uid, xl);
       return json(req, await rota(sess, url, req));
     } catch (e) {
       console.error(e);
