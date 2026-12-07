@@ -168,8 +168,19 @@ async function gravarPerguntas(ml, lista) {
   return rows.length;
 }
 async function gravarReclamacoes(ml, lista) {
-  const rows = lista.map((c) => ({ id: c.id, tipo: c.type, status: c.status, etapa: c.stage, motivo: c.reason_id, pedido_id: /^\d+$/.test(String(c.resource_id)) ? c.resource_id : null, criada: c.date_created, atualizada: c.last_updated, dados: { recurso: c.resource, acoes: ((c.players || []).find((p) => p.role === 'respondent') || {}).available_actions || [] } }));
+  const rows = lista.filter((c) => c && c.id).map((c) => {
+    const res = c.resolution || null;
+    return { id: c.id, tipo: c.type, status: c.status, etapa: c.stage, motivo: c.reason_id, pedido_id: /^\d+$/.test(String(c.resource_id)) ? c.resource_id : null, criada: c.date_created, atualizada: c.last_updated,
+      dados: { recurso: c.resource, acoes: ((c.players || []).find((p) => p.role === 'respondent') || {}).available_actions || [],
+        acoes_comprador: ((c.players || []).find((p) => p.role === 'complainant') || {}).available_actions || [],
+        resolucao: res ? { motivo: res.reason || null, decisao: res.decision || res.benefited || null, em: res.date_created || null, fechada_por: res.closed_by || null } : null,
+        quantidade: c.claimed_quantity ?? null, tipo_qtd: c.quantity_type || null, relacionados: c.related_entities || [], versao: c.claim_version ?? null } };
+  });
   if (!rows.length) return 0;
+  // motivo por extenso: busca uma vez cada código novo (tabela reclamacao_motivos)
+  const cods = [...new Set(rows.map((r) => r.motivo).filter(Boolean))];
+  if (cods.length) { const ja = await q('select id from reclamacao_motivos where id = any($1::text[])', ['{' + cods.join(',') + '}']);
+    for (const m of cods.filter((m) => !ja.some((x) => x.id === m))) await enfileirar('sync_motivo', ml, '/post-purchase/v1/claims/reasons/' + encodeURIComponent(m), m); }
   await q(`insert into ml_reclamacoes(id,ml_user_id,tipo,status,etapa,motivo,pedido_id,criada,atualizada,dados)
     select r.id,$2::bigint,r.tipo,r.status,r.etapa,r.motivo,r.pedido_id,r.criada,r.atualizada,r.dados
     from jsonb_to_recordset($1::jsonb) r(id bigint,tipo text,status text,etapa text,motivo text,pedido_id bigint,criada timestamptz,atualizada timestamptz,dados jsonb)
@@ -293,6 +304,12 @@ async function posSync(j, d) {
     return 'perguntas ' + n + '/' + tot;
   }
   if (j.tipo === 'sync_pergunta') { await avisosPerguntas(ml, [d]); return 'perguntas ' + await gravarPerguntas(ml, [d]); }
+  if (j.tipo === 'sync_reclamacao') return 'reclamacoes ' + await gravarReclamacoes(ml, [d]);
+  if (j.tipo === 'sync_motivo') {
+    const nome = d.detail || d.name || d.description || null;
+    await q(`insert into reclamacao_motivos (id, nome, dados) values ($1,$2,$3) on conflict (id) do update set nome=excluded.nome, dados=excluded.dados, atualizado_em=now()`, [j.referencia || d.id, nome, JSON.stringify(d)]);
+    return 'motivo ' + (j.referencia || d.id);
+  }
   if (j.tipo === 'sync_reclamacoes') {
     const n = await gravarReclamacoes(ml, d.data || []);
     await avisosReclamacoes(ml, d.data || []);
@@ -315,6 +332,11 @@ async function agendarSync() {
     else if (e.topico === 'questions' && (m = r.match(/^\/questions\/(\d+)$/))) await enfileirar('sync_pergunta', ml, '/questions/' + m[1] + '?api_version=4');
     await sql`update ml_eventos set processado=true where id=${e.id}`;
   }
+  // ações do vendedor com prazo nas próximas 48 h (reclamações e devoluções): aviso no Telegram, um por ação e dia
+  const prazos = await q(`select r.id::text id, r.ml_user_id::text ml, r.tipo, r.pedido_id::text pedido, a->>'action' acao, a->>'due_date' prazo from ml_reclamacoes r cross join lateral jsonb_array_elements(coalesce(r.dados->'acoes','[]'::jsonb)) a
+      where r.ml_user_id::text = any($1::text[]) and (a->>'mandatory')::boolean is true and a->>'due_date' is not null and (a->>'due_date')::timestamptz between now() and now() + interval '48 hours'`, ['{' + lojas.join(',') + '}']);
+  for (const p of prazos) await aviso(p.ml, 'reclamacao_prazo', 'recl_prazo:' + p.id + ':' + p.acao + ':' + new Date().toISOString().slice(0, 10),
+    `⏰ <b>Prazo de ${p.tipo === 'returns' ? 'devolução' : 'reclamação'}</b>\nPedido ${escH(p.pedido)} · ação: ${escH(p.acao)}\nVence ${escH(new Date(p.prazo).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}. Resolva no Mercado Livre.`);
   // a cada 6 h: vendas dos últimos 3 dias, perguntas sem resposta e reclamações abertas (pega o que a notificação perdeu)
   for (const ml of lojas) {
     const [rec] = await sql`select 1 from ml_jobs where ml_user_id=${ml} and tipo='sync_pedidos' and criado_em > now() - interval '6 hours' limit 1`;
@@ -323,6 +345,9 @@ async function agendarSync() {
     await enfileirar('sync_pedidos', ml, `/orders/search?seller=${ml}&order.date_created.from=${encodeURIComponent(de)}&sort=date_desc&limit=50&offset=0`);
     await enfileirar('sync_perguntas', ml, `/questions/search?seller_id=${ml}&status=UNANSWERED&api_version=4&limit=50&offset=0`);
     await enfileirar('sync_reclamacoes', ml, `/post-purchase/v1/claims/search?player_role=respondent&player_user_id=${ml}&status=opened&limit=30&offset=0`);
+    // reclamações já fechadas que ainda têm ação do vendedor com prazo (ex.: revisar a devolução): atualiza uma a uma
+    const comAcao = await q(`select r.id::text id from ml_reclamacoes r where r.ml_user_id=$1::bigint and r.status <> 'opened' and exists (select 1 from jsonb_array_elements(coalesce(r.dados->'acoes','[]'::jsonb)) a where a->>'due_date' is not null and (a->>'due_date')::timestamptz > now())`, [String(ml)]);
+    for (const x of comAcao) await enfileirar('sync_reclamacao', ml, '/post-purchase/v1/claims/' + x.id);
     // a cada 6 h: atualiza o envio dos pedidos pagos ainda não entregues (últimos 45 dias)
     const pend = await sql`select id::text id, envio_id::text envio_id from ml_pedidos where ml_user_id=${ml} and status='paid' and not (tags ? 'delivered') and envio_id is not null and coalesce(envio_status,'') not in ('delivered','not_delivered','cancelled') and criado > now() - interval '45 days' limit 300`;
     for (const x of pend) await enfileirar('sync_envio_det', ml, '/shipments/' + x.envio_id, x.id);

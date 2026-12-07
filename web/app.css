@@ -325,3 +325,6 @@ details.mais{display:inline-block;margin-top:4px}
 details.mais summary{cursor:pointer;font-size:13px;color:#4B5563}
 details.mais .btn{margin:4px 4px 0 0}
 #sel-loja{max-width:280px}
+.recl-msg{border-left:3px solid #E5E7EB;padding:6px 10px;margin:6px 0;background:#F9FAFB;border-radius:4px}
+.recl-hist{margin:4px 0;padding-left:18px}
+tr.recl-det td{background:#FAFAFA}
