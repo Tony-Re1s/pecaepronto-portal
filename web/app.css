@@ -339,3 +339,4 @@ tr.fin-hist td{background:#FAFAFA}
 #flanc > .btn,#flanc > div{grid-column:1/-1;justify-self:start}
 @media (max-width:720px){#flanc label.largo{grid-column:auto}}
 .lista-curta{margin:4px 0 0;padding-left:16px;font-size:12px}.lista-curta li{margin:1px 0}
+.anos{display:flex;flex-wrap:wrap;gap:6px 12px;max-height:180px;overflow:auto;margin:4px 0 8px}.anos .chk{font-size:13px;white-space:nowrap}

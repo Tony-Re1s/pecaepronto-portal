@@ -1105,13 +1105,38 @@ const TELAS = {
     </tbody></table></div></div>`;
   },
   async compat() {
-    const l = (await api('/api/anuncios')).itens || [];
-    const sem = l.filter((i) => !i.compat);
-    return `<div><h1>Compatibilidade</h1><div class="sub-titulo">Autopeça precisa de compatibilidades no ML. Lista os anúncios sem compatibilidade marcada e mostra a tabela de qualquer anúncio.</div></div>
-    <div class="bloco"><h2>Ver compatibilidades de um anúncio</h2><form id="fcompat" class="form-cert"><label>MLB<input name="item" required placeholder="MLB1234567890"></label><button class="btn primario">Consultar</button></form><div id="rcompat"></div></div>
-    <div class="bloco"><h2>Sem compatibilidade (${n(sem.length)})</h2><div class="tabela"><table><thead><tr><th>Anúncio</th><th>SKU</th><th>Status</th></tr></thead><tbody>
-      ${sem.map((i) => `<tr><td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)}</small></td><td>${esc(i.sku)}</td><td>${pillStatus(i.status)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Todos os anúncios sincronizados têm compatibilidade.</td></tr>'}
-    </tbody></table></div><small>A inclusão em lote continua pelo fluxo de compatibilidades que já usamos (agentes); a gravação pela API entra depois que a trava de escrita for liberada.</small></div>`;
+    const l = await api('/api/compat');
+    window.__COMP = l;
+    const f = { tipo: 'sem', busca: '', ...(window.__COMPF || {}) };
+    const k = { sem: l.filter((i) => !i.compat).length, inc: l.filter((i) => i.incompleta).length, sug: l.filter((i) => i.sugestoes).length, pos: l.filter((i) => i.posicao).length };
+    const ok = (i) => (!f.busca || (i.titulo + ' ' + i.id + ' ' + (i.sku || '')).toLowerCase().includes(f.busca.toLowerCase()))
+      && (f.tipo === 'todos' || (f.tipo === 'sem' && !i.compat) || (f.tipo === 'inc' && i.incompleta) || (f.tipo === 'sug' && i.sugestoes) || (f.tipo === 'pos' && i.posicao) || (f.tipo === 'com' && i.compat));
+    const V = l.filter(ok);
+    const sit = (i) => [i.compat ? 'com compatibilidade' : 'sem compatibilidade', i.incompleta ? 'obrigatória faltando' : '', i.sugestoes ? 'sugestões do ML' : '', i.posicao ? 'posição faltando' : '', i.aplicado_em ? 'aplicado pelo portal ' + new Date(i.aplicado_em).toLocaleDateString('pt-BR') : ''].filter(Boolean).map((x) => `<span class="pill">${esc(x)}</span>`).join(' ');
+    return `<div><h1>Compatibilidade</h1><div class="sub-titulo">Monte a lista de veículos pelo catálogo do Mercado Livre (marca, modelo, ano e versão) ou copie de um anúncio, escolha os anúncios e aplique de uma vez. Só grava no ML com a trava de escrita liberada; as compatibilidades que o próprio ML cadastrou (catálogo) só se ajustam no Mercado Livre.</div></div>
+    <div class="grade">
+      <div class="kpi"><span>Sem compatibilidade</span><strong>${n(k.sem)}</strong><small>de ${n(l.length)} anúncios</small></div>
+      <div class="kpi"><span>Obrigatória faltando</span><strong>${n(k.inc)}</strong><small>risco de moderação</small></div>
+      <div class="kpi"><span>Sugestões do ML</span><strong>${n(k.sug)}</strong><small>aceitar no Mercado Livre</small></div>
+      <div class="kpi"><span>Posição faltando</span><strong>${n(k.pos)}</strong><small>dianteira, traseira…</small></div>
+    </div>
+    <div class="grade2"><div class="bloco"><h2>1. Veículos</h2>
+      <div class="form-cert"><label>Marca<select id="cv-marca"><option value="">— carregar —</option></select></label><button class="btn" type="button" data-acao="cv-marcas">Carregar marcas</button>
+      <label>Modelo<select id="cv-modelo" disabled><option value="">— escolha a marca —</option></select></label>
+      <div id="cv-anos"></div><button class="btn primario" type="button" data-acao="cv-buscar">Buscar versões</button></div>
+      <div id="cv-res"></div></div>
+      <div class="bloco"><h2>2. Lista para aplicar <small id="cv-qtd"></small></h2><div id="cv-lista"></div>
+        <form id="fcvcopiar" class="form-cert"><label>Copiar de um anúncio (MLB)<input name="item" placeholder="MLB1234567890"></label><button class="btn">Copiar veículos</button></form><div id="mcvcop"></div>
+        <label class="chave"><span>Nota para todos (opcional)</span><input id="cv-nota" maxlength="500" placeholder="ex.: só 4 portas"></label>
+        <button class="btn" type="button" data-acao="cv-limpar">Limpar lista</button></div></div>
+    <div class="bloco"><h2>3. Anúncios</h2>
+      <div class="filtros"><label>Mostrar<select id="cmp-tipo">${[['sem', 'sem compatibilidade'], ['inc', 'obrigatória faltando'], ['sug', 'com sugestões do ML'], ['pos', 'posição faltando'], ['com', 'com compatibilidade'], ['todos', 'todos']].map(([v, t]) => `<option value="${v}" ${f.tipo === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Buscar<input id="cmp-busca" value="${esc(f.busca)}" placeholder="título, MLB ou SKU (Enter)"></label>
+      <button class="btn" type="button" data-acao="cmp-todos">Marcar os visíveis</button><button class="btn primario" type="button" data-acao="cv-aplicar">Aplicar a lista nos marcados</button><div id="mcvapl"></div></div>
+      <div class="tabela"><table><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Situação</th><th>Status</th></tr></thead><tbody>
+      ${V.slice(0, 500).map((i) => `<tr><td><input type="checkbox" class="cmp-sel" value="${esc(i.id)}"></td><td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${n(i.vendidos || 0)} vendidos</small></td><td>${esc(i.sku)}</td><td>${sit(i)}</td><td>${pillStatus(i.status)}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhum anúncio neste filtro.</td></tr>'}
+      </tbody></table></div>${V.length > 500 ? `<small>Mostrando 500 de ${n(V.length)}; use a busca.</small>` : ''}</div>
+    <div class="bloco"><h2>Ver compatibilidades de um anúncio</h2><form id="fcompat" class="form-cert"><label>MLB<input name="item" required placeholder="MLB1234567890"></label><button class="btn primario">Consultar</button></form><div id="rcompat"></div></div>`;
   },
   async multicontas() {
     const sy = await api('/api/sync');
@@ -1645,8 +1670,14 @@ function finAjustarForm() {
   const t = f.tipo.value, novo = !f.id.value;
   f.querySelectorAll('[data-fin]').forEach((el) => { const tags = el.dataset.fin.split(' '); el.hidden = !(tags.includes(t) && (!tags.includes('novo') || novo)); });
 }
-document.addEventListener('change', (ev) => {
+document.addEventListener('change', async (ev) => {
   const el = ev.target;
+  if (el.id === 'cv-marca' && el.value) { const sel = document.getElementById('cv-modelo'); sel.disabled = true; sel.innerHTML = '<option>carregando…</option>'; document.getElementById('cv-anos').innerHTML = '';
+    const d = await consultar('veic_modelos', { marca: el.value }, 'cv-res'); sel.disabled = false;
+    sel.innerHTML = '<option value="">— escolha —</option>' + (Array.isArray(d) ? d : []).sort((x, y) => String(x.name).localeCompare(y.name)).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join(''); }
+  if (el.id === 'cv-modelo' && el.value) { const d = await consultar('veic_anos', { marca: document.getElementById('cv-marca').value, modelo: el.value }, 'cv-res');
+    document.getElementById('cv-anos').innerHTML = Array.isArray(d) && d.length ? `<div class="sub-titulo">Anos (nenhum marcado = todos)</div><div class="anos">${d.sort((x, y) => String(y.name).localeCompare(x.name)).map((y) => `<label class="chk"><input type="checkbox" class="cv-ano" value="${esc(y.id)}"> ${esc(y.name)}</label>`).join(' ')}</div>` : ''; }
+  if (el.id === 'cmp-tipo') { window.__COMPF = { ...(window.__COMPF || {}), tipo: el.value }; rotear(); }
   if (el.id === 'qual-tipo') { window.__QUALF = { ...(window.__QUALF || {}), tipo: el.value }; rotear(); }
   if (el.id === 'fin-emp') finFiltro({ emp: el.value });
   if (el.id === 'fin-st') finFiltro({ st: el.value });
@@ -1654,6 +1685,7 @@ document.addEventListener('change', (ev) => {
   if (el.id === 'fin-cat') finFiltro({ cat: el.value });
   if (el.id === 'fin-tipo') finAjustarForm();
 });
+document.addEventListener('keydown', (ev) => { if (ev.target.id === 'cmp-busca' && ev.key === 'Enter') { window.__COMPF = { ...(window.__COMPF || {}), busca: ev.target.value }; rotear(); } });
 document.addEventListener('keydown', (ev) => { if (ev.target.id === 'qual-busca' && ev.key === 'Enter') { window.__QUALF = { ...(window.__QUALF || {}), busca: ev.target.value }; rotear(); } });
 document.addEventListener('keydown', (ev) => { if (ev.target.id === 'fin-busca' && ev.key === 'Enter') finFiltro({ busca: ev.target.value }); });
 document.addEventListener('submit', async (ev) => {
@@ -2290,11 +2322,21 @@ function blocoRegras(R) {
     <li>Custo e peso vêm de Produtos (código do fornecedor ligado ao SKU). Sem custo ou sem peso, o lucro não é calculado.</li></ul></details>`;
 }
 // consulta pontual ao ML pela fila: pede e espera a resposta (até ~2 min)
+// ---------- compatibilidade: lista de veículos montada na tela ----------
+function cvLista() { try { return JSON.parse(sessionStorage.getItem('pp_cv') || '{}'); } catch { return {}; } }
+function cvSalvar(o) { try { sessionStorage.setItem('pp_cv', JSON.stringify(o)); } catch {} cvMostrar(); }
+function cvMostrar() {
+  const o = cvLista(), ids = Object.keys(o), el = document.getElementById('cv-lista'); if (!el) return;
+  document.getElementById('cv-qtd').textContent = ids.length ? `(${ids.length} veículo${ids.length > 1 ? 's' : ''})` : '';
+  el.innerHTML = ids.length ? `<div class="tabela"><table class="sem-ordem"><tbody>${ids.slice(0, 300).map((id) => `<tr><td>${esc(o[id])}<br><small>${esc(id)}</small></td><td><button class="btn" type="button" data-acao="cv-tirar" data-id="${esc(id)}">Tirar</button></td></tr>`).join('')}</tbody></table></div>${ids.length > 300 ? `<small>Mostrando 300 de ${ids.length}.</small>` : ''}` : '<p class="vazio">Nenhum veículo na lista.</p>';
+}
+const cvNome = (p) => { const a = {}; for (const x of p.attributes || []) a[x.id] = x.value_name; return [a.BRAND, a.MODEL, a.VEHICLE_YEAR, a.SHORT_VERSION || a.TRIM || a.VERSION, a.ENGINE, a.FUEL_TYPE].filter(Boolean).join(' · ') || p.name || p.id; };
 async function consultar(tipo, extra, alvo) {
   const el = document.getElementById(alvo);
   if (el) el.innerHTML = '<div class="carregando">Consultando o Mercado Livre pela fila (até 1 minuto)…</div>';
   const r = await api('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo, loja: (/^\d+$/.test(lojaSel()) ? lojaSel() : '') || (EU?.lojas || [])[0]?.id, ...extra }) });
   if (r.erro) { if (el) el.innerHTML = `<div class="aviso">${esc(r.erro)}</div>`; return null; }
+  if (r.pronto) { if (el) el.innerHTML = ''; return r.dados; }
   for (let k = 0; k < 60; k++) {
     await new Promise((ok) => setTimeout(ok, 3000));
     const s = await api('/api/consulta?id=' + r.job);
@@ -2413,6 +2455,11 @@ document.addEventListener('submit', async (ev) => {
     const r = await api('/api/rascunhos/importar', { method: 'POST', body: JSON.stringify({ linhas, categoria: f.categoria.value, arquivo: arq.name }) });
     if (r.erro) return msg('mcarga', r.erro);
     msg('mcarga', `${r.importados} rascunho(s) importados.${r.erros.length ? ' Com problema: ' + r.erros.join('; ') : ''}`, true); setTimeout(rotear, 1500); }
+  if (id === 'fcvcopiar') { ev.preventDefault(); const d = await consultar('compat', { item: f.item.value }, 'mcvcop'); if (!d) return;
+    const prods = (d.products || []).filter((p) => p.catalog_product_id || (p.id && /^MLB/.test(p.id)));
+    const o = cvLista(); let k = 0, cat = 0;
+    for (const p of d.products || []) { const id = p.catalog_product_id || null; if (!id) { cat++; continue; } o[id] = p.catalog_product_name || p.name || id; k++; }
+    cvSalvar(o); msg('mcvcop', `${k} veículo(s) copiados para a lista.${cat ? ` ${cat} do catálogo do ML não podem ser copiados.` : ''}`, true); }
   if (id === 'fcompat') { ev.preventDefault(); const d = await consultar('compat', { item: f.item.value }, 'rcompat'); if (!d) return;
     const prods = d.products || [];
     document.getElementById('rcompat').innerHTML = prods.length ? `<div class="sub-titulo">${n(prods.length)} veículo(s) compatível(is)</div><div class="tabela"><table><tbody>${prods.slice(0, 500).map((p) => `<tr><td>${esc(p.catalog_product_name || p.name || p.id)}</td><td><small>${esc(p.restrictions?.length ? 'com restrições' : '')}</small></td></tr>`).join('')}</tbody></table></div>`
@@ -2483,6 +2530,25 @@ document.addEventListener('click', async (ev) => {
     for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.scrollIntoView({ behavior: 'smooth' }); }
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'apagar-kit' && confirm('Apagar este kit?')) { await api('/api/kits', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
+  if (a === 'cv-marcas') { const d = await consultar('veic_marcas', {}, 'cv-res'); if (!d) return; const sel = document.getElementById('cv-marca');
+    sel.innerHTML = '<option value="">— escolha —</option>' + (Array.isArray(d) ? d : []).sort((x, y) => String(x.name).localeCompare(y.name)).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join(''); }
+  if (a === 'cv-buscar') { const ma = document.getElementById('cv-marca').value, mo = document.getElementById('cv-modelo').value;
+    if (!ma || !mo) return msg('cv-res', 'Escolha a marca e o modelo.');
+    const anos = [...document.querySelectorAll('.cv-ano:checked')].map((x) => x.value);
+    const d = await consultar('veic_busca', { marca: ma, modelo: mo, anos }, 'cv-res'); if (!d) return;
+    const R = d.results || []; window.__CVR = R;
+    document.getElementById('cv-res').innerHTML = R.length ? `<div class="sub-titulo">${n(d.total ?? R.length)} versão(ões)${(d.total || 0) > R.length ? `, mostrando ${R.length}` : ''}.</div><button class="btn" type="button" data-acao="cv-add-todas">Adicionar todas à lista</button>
+      <div class="tabela"><table class="sem-ordem"><tbody>${R.map((p, k) => `<tr><td><input type="checkbox" class="cv-r" value="${k}" checked></td><td>${esc(cvNome(p))}<br><small>${esc(p.id)}</small></td></tr>`).join('')}</tbody></table></div><button class="btn primario" type="button" data-acao="cv-add">Adicionar marcadas à lista</button>` : '<div class="aviso">Nenhuma versão encontrada.</div>'; }
+  if (a === 'cv-add' || a === 'cv-add-todas') { const R = window.__CVR || [], o = cvLista();
+    [...document.querySelectorAll('.cv-r')].filter((x) => a === 'cv-add-todas' || x.checked).forEach((x) => { const p = R[Number(x.value)]; if (p) o[p.id] = cvNome(p); }); cvSalvar(o); }
+  if (a === 'cv-tirar') { const o = cvLista(); delete o[b.dataset.id]; cvSalvar(o); }
+  if (a === 'cv-limpar' && confirm('Limpar a lista de veículos?')) cvSalvar({});
+  if (a === 'cmp-todos') document.querySelectorAll('.cmp-sel').forEach((x) => { x.checked = true; });
+  if (a === 'cv-aplicar') { const itens = [...document.querySelectorAll('.cmp-sel:checked')].map((x) => x.value), prods = Object.keys(cvLista());
+    if (!itens.length || !prods.length) return msg('mcvapl', 'Marque os anúncios e monte a lista de veículos.');
+    if (!confirm(`Aplicar ${prods.length} veículo(s) em ${itens.length} anúncio(s) no Mercado Livre?`)) return;
+    const r = await api('/api/compat/aplicar', { method: 'POST', body: JSON.stringify({ itens, produtos: prods, nota: document.getElementById('cv-nota').value }) });
+    if (r.erro) return msg('mcvapl', r.erro); msg('mcvapl', r.aviso, true); }
   if (a === 'qual-atualizar') { b.disabled = true; const x = await api('/api/qualidade/atualizar', { method: 'POST', body: JSON.stringify({ item: b.dataset.id }) }); b.textContent = x.erro ? 'Erro' : 'Na fila'; if (x.erro) alert(x.erro); }
   if (a === 'dre-aj-excluir' && confirm('Excluir este ajuste? Ele sai da DRE e fica no registro.')) { const x = await api('/api/dre/ajuste', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, excluir: true }) }); if (x.erro) alert(x.erro); rotear(); }
   if (a === 'apagar-custo' && confirm('Apagar este lançamento?')) { await api('/api/custos', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }

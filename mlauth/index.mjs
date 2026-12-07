@@ -417,7 +417,9 @@ async function worker() {
   const syncOk = await lojasSync();
   for (const j of jobs) {
     if (j.tipo === 'revogar') { await revogar(j); continue; }
-    const escrita = j.metodo !== 'GET';
+    // POST que só consulta o catálogo de veículos (não altera nada no ML) não conta como escrita
+    const leituraPost = j.metodo === 'POST' && /^\/(catalog_domains\/[A-Z0-9-]+\/attributes\/[A-Z_]+\/top_values|catalog_compatibilities\/products_search\/(chunks|count_family_products))(\?|$)/.test(j.caminho);
+    const escrita = j.metodo !== 'GET' && !leituraPost;
     if (escrita && (!escritaLiberada || !lojasLiberadas.has(String(j.ml_user_id)))) {
       await sql`update ml_jobs set status='bloqueado', resposta=${!escritaLiberada ? 'escrita geral desligada no Admin' : 'escrita desta loja desligada'}, concluido_em=now() where id=${j.id}`;
       continue;
