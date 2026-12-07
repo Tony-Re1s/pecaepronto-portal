@@ -2271,7 +2271,13 @@ Responda só com o texto da resposta.`;
   // ---------- consultas pontuais ao ML (GET pela fila, prioridade) ----------
   async 'POST /api/consulta'(u, url, req) {
     const b = await req.json().catch(() => ({}));
-    const loja = String(b.loja || (u.loja?.length === 1 ? u.loja[0] : '') || '');
+    let loja = String(b.loja || (u.loja?.length === 1 ? u.loja[0] : '') || '');
+    // o catálogo de veículos é o mesmo para todos: usa qualquer loja liberada da pessoa
+    if (/^veic_/.test(String(b.tipo)) && !(await lojasSyncPortal()).includes(loja)) {
+      const sy = await lojasSyncPortal();
+      const [x] = await q(`select ml_user_id::text id from acessos where usuario_id=$1 and ml_user_id::text = any($2::text[]) limit 1`, [u.uid, '{' + sy.join(',') + '}']);
+      if (x) loja = x.id;
+    }
     if ((await nivelLoja(u.uid, loja)) < 1) return { erro: 'Escolha uma loja sua no topo.' };
     if (!(await lojasSyncPortal()).includes(loja)) return { erro: 'Esta loja ainda não está liberada para consultas.' };
     const item = String(b.item || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -2287,6 +2293,25 @@ Responda só com o texto da resposta.`;
       reclamacao_msgs: () => /^\d{5,20}$/.test(String(b.claim)) && `/post-purchase/v1/claims/${b.claim}/messages`,
       reclamacao_hist: () => /^\d{5,20}$/.test(String(b.claim)) && `/post-purchase/v1/claims/${b.claim}/status_history`,
     };
+    // catálogo de veículos do ML (POST que só consulta): marcas, modelos, anos e versões; guardado 30 dias
+    const idv = (x) => (/^\d{1,12}$/.test(String(x || '')) ? String(x) : null);
+    const DOM = 'MLB-CARS_AND_VANS';
+    const veic = {
+      veic_marcas: () => ({ cam: `/catalog_domains/${DOM}/attributes/BRAND/top_values`, corpo: {} }),
+      veic_modelos: () => idv(b.marca) && { cam: `/catalog_domains/${DOM}/attributes/MODEL/top_values`, corpo: { known_attributes: [{ id: 'BRAND', value_id: idv(b.marca) }] } },
+      veic_anos: () => idv(b.marca) && idv(b.modelo) && { cam: `/catalog_domains/${DOM}/attributes/VEHICLE_YEAR/top_values`, corpo: { known_attributes: [{ id: 'BRAND', value_id: idv(b.marca) }, { id: 'MODEL', value_id: idv(b.modelo) }] } },
+      veic_busca: () => idv(b.marca) && idv(b.modelo) && { cam: '/catalog_compatibilities/products_search/chunks', corpo: { domain_id: DOM, site_id: 'MLB', limit: 50, offset: Math.max(0, Math.min(5000, Number(b.offset) || 0)),
+        known_attributes: [{ id: 'BRAND', value_ids: [idv(b.marca)] }, { id: 'MODEL', value_ids: [idv(b.modelo)] }, ...((b.anos || []).map(idv).filter(Boolean).length ? [{ id: 'VEHICLE_YEAR', value_ids: (b.anos || []).map(idv).filter(Boolean).slice(0, 40) }] : [])],
+        sort: { attribute_id: 'VEHICLE_YEAR', order: 'desc' } } },
+    };
+    if (veic[b.tipo]) {
+      const v = veic[b.tipo](); if (!v) return { erro: 'Escolha a marca e o modelo.' };
+      const chave = 'veic:' + v.cam + ':' + JSON.stringify(v.corpo);
+      const [c] = await q(`select dados from cache_ml where chave=$1 and em > now() - interval '30 days'`, [chave]);
+      if (c) return { pronto: true, dados: c.dados, cache: true };
+      const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('consulta',$1,'POST',$2,$3::jsonb,'pendente',$4,$5) returning id`, [chave.slice(0, 900), v.cam, JSON.stringify(v.corpo), loja, u.uid]);
+      return { job: j.id };
+    }
     const f = caminhos[b.tipo];
     const cam = f && f();
     if (!cam) return { erro: 'Consulta inválida.' };
@@ -2295,11 +2320,42 @@ Responda só com o texto da resposta.`;
   },
   async 'GET /api/consulta'(u, url) {
     const ids = await idsNivel(u, 1);
-    const [j] = await q(`select status, http_status, resposta from ml_jobs where id=$1::bigint and tipo='consulta' and ml_user_id = any($2::bigint[]) and usuario_id=$3`, [url.searchParams.get('id'), ids, u.uid]);
+    const [j] = await q(`select status, http_status, resposta, referencia from ml_jobs where id=$1::bigint and tipo='consulta' and ml_user_id = any($2::bigint[]) and usuario_id=$3`, [url.searchParams.get('id'), ids, u.uid]);
     if (!j) return { erro: 'Consulta não encontrada.' };
     if (j.status === 'pendente' || j.status === 'executando') return { pronto: false };
     let dados = null; try { dados = JSON.parse(j.resposta); } catch {}
+    if (dados && j.http_status === 200 && String(j.referencia || '').startsWith('veic:')) await q(`insert into cache_ml (chave, dados, em) values ($1,$2,now()) on conflict (chave) do update set dados=excluded.dados, em=now()`, [j.referencia, JSON.stringify(dados)]);
     return { pronto: true, http: j.http_status, dados };
+  },
+  // compatibilidade: lista dos anúncios com a situação e aplicação em massa (grava pela fila, respeitando a trava de escrita)
+  async 'GET /api/compat'(u) {
+    const ids = await idsNivel(u, 1);
+    return q(`select i.id, i.ml_user_id::text loja, i.titulo, i.sku, i.status, i.vendidos, i.permalink, i.categoria,
+        coalesce(i.dados->'attributes' @> '[{"id":"HAS_COMPATIBILITIES","v":"Sim"}]', false) compat,
+        coalesce(i.dados->'tags' ? 'incomplete_compatibilities', false) incompleta, coalesce(i.dados->'tags' ? 'pending_compatibilities', false) sugestoes,
+        coalesce(i.dados->'tags' ? 'incomplete_position_compatibilities', false) posicao,
+        (select max(j.concluido_em) from ml_jobs j where j.tipo='compat_aplicar' and j.caminho = '/items/' || i.id || '/compatibilities' and j.status='ok') aplicado_em
+        from ml_itens i where i.ml_user_id = any($1::bigint[]) order by incompleta desc, sugestoes desc, compat, i.vendidos desc nulls last, i.titulo limit 5000`, [ids]);
+  },
+  async 'POST /api/compat/aplicar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const itens = [...new Set((b.itens || []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)))].slice(0, 500);
+    const prods = [...new Set((b.produtos || []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{4,14}$/.test(x)))];
+    if (!itens.length) return { erro: 'Escolha os anúncios.' };
+    if (!prods.length) return { erro: 'Escolha os veículos.' };
+    const nota = String(b.nota || '').trim().slice(0, 500);
+    const ids = await idsNivel(u, 3);
+    const meus = await q(`select id, ml_user_id::text loja from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [itens, ids]);
+    if (meus.length !== itens.length) return { erro: 'Algum anúncio não é de uma loja que você gerencia.' };
+    const travadas = await q(`select coalesce(apelido, ml_user_id::text) n from lojas where ml_user_id = any($1::bigint[]) and not coalesce(escrita_ativa,false)`, ['{' + [...new Set(meus.map((x) => x.loja))].join(',') + '}']);
+    if ((await cfg('fila_escrita_ativa')) !== 'sim' || travadas.length) return { erro: 'A gravação no Mercado Livre está travada' + (travadas.length ? ' para ' + travadas.map((x) => x.n).join(', ') : '') + '. Nada foi enviado. Libere no Admin quando for a hora.' };
+    let n = 0;
+    for (const it of meus) for (let k = 0; k < prods.length; k += 200) {
+      const corpo = { products: prods.slice(k, k + 200).map((id) => (nota ? { id, note: nota } : { id })) };
+      await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('compat_aplicar',$1,'POST',$2,$3::jsonb,'pendente',$4,$5)`, [it.id, '/items/' + it.id + '/compatibilities', JSON.stringify(corpo), it.loja, u.uid]);
+      n++;
+    }
+    return { ok: true, enviados: n, aviso: `${n} envio(s) na fila: ${prods.length} veículo(s) em ${meus.length} anúncio(s).` };
   },
   async 'GET /api/raiox'(u, url) {
     const ids = await idsNivel(u, 1);

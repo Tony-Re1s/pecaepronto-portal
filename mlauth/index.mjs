@@ -313,7 +313,7 @@ async function posSync(j, d) {
         const w = (t) => ((x.wordings || []).find((y) => y.type === t) || {}).value || null;
         return { id: String(x.id), item_id: x.related_item_id || null, criado: x.date_created || null, tipo_elemento: x.element_type || null, grupo: x.filter_subgroup || null, motivo: x.reason || w('REASON'), correcao: x.remedy || w('REMEDY'), dados: x };
       }))]);
-    const off = Number(u.searchParams.get('offset') || 0), lim = Number(u.searchParams.get('limit') || 50);
+    const off = Number(u.searchParams.get('offset') || 0), lim = Number(u.searchParams.get('limit') || 20);
     if (l.length >= lim && off + lim < 500) { u.searchParams.set('offset', off + lim); await enfileirar('sync_infracoes', ml, u.pathname + u.search); }
     return 'infracoes ' + l.length;
   }
@@ -386,7 +386,7 @@ async function agendarSync() {
     // primeiro os que venderam nos últimos 90 dias e os que nunca foram lidos ou estão há mais de 7 dias sem atualizar
     const [inf] = await sql`select 1 from ml_jobs where ml_user_id=${ml} and tipo='sync_infracoes' and criado_em > now() - interval '24 hours' limit 1`;
     if (!inf) {
-      await enfileirar('sync_infracoes', ml, `/moderations/infractions/${ml}?date_created_since=${new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10)}&limit=50&offset=0`);
+      await enfileirar('sync_infracoes', ml, `/moderations/infractions/${ml}?date_created_since=${new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10)}&limit=20&offset=0`);
       const rev = await q(`select i.id from ml_itens i left join ml_itens_qualidade g on g.item_id=i.id where i.ml_user_id=$1 and i.status='under_review' and (g.mod_em is null or g.mod_em < now() - interval '3 days') order by g.mod_em nulls first limit 150`, [ml]);
       for (const x of rev) await enfileirar('sync_moderacao', ml, '/moderations/last_moderation/' + x.id + '-ITM', x.id);
       const perf = await q(`select i.id from ml_itens i left join ml_itens_qualidade g on g.item_id=i.id
@@ -417,7 +417,9 @@ async function worker() {
   const syncOk = await lojasSync();
   for (const j of jobs) {
     if (j.tipo === 'revogar') { await revogar(j); continue; }
-    const escrita = j.metodo !== 'GET';
+    // POST que só consulta o catálogo de veículos (não altera nada no ML) não conta como escrita
+    const leituraPost = j.metodo === 'POST' && /^\/(catalog_domains\/[A-Z0-9-]+\/attributes\/[A-Z_]+\/top_values|catalog_compatibilities\/products_search\/(chunks|count_family_products))(\?|$)/.test(j.caminho);
+    const escrita = j.metodo !== 'GET' && !leituraPost;
     if (escrita && (!escritaLiberada || !lojasLiberadas.has(String(j.ml_user_id)))) {
       await sql`update ml_jobs set status='bloqueado', resposta=${!escritaLiberada ? 'escrita geral desligada no Admin' : 'escrita desta loja desligada'}, concluido_em=now() where id=${j.id}`;
       continue;
