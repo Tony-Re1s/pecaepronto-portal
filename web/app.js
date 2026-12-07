@@ -1125,13 +1125,43 @@ const TELAS = {
     <div class="aviso">Mercado Ads: a leitura de campanhas usa outra permissão do app (Publicidade). Fica para a próxima etapa.</div>`;
   },
   async qualidade() {
-    const l = await api('/api/qualidade');
-    const motivo = (i) => [i.status === 'under_review' ? 'em revisão' : '', i.status === 'inactive' ? 'inativo' : '', i.sub_status ? esc(i.sub_status) : '', i.saude != null && i.saude < 0.75 ? 'saúde ' + Math.round(i.saude * 100) + '%' : '',
-      (i.fotos || 0) < 2 ? 'poucas fotos' : '', ...(i.tags || []).filter((t) => /quality|incomplete|penalty/.test(t)).map((t) => ({ poor_quality_thumbnail: 'foto de capa ruim', poor_quality_picture: 'foto ruim', incomplete_technical_specs: 'ficha técnica incompleta', moderation_penalty: 'penalidade', unknown_quality_picture: 'qualidade da foto não avaliada' }[t] || t))].filter(Boolean).join(' · ');
-    return `<div><h1>Infrações e qualidade</h1><div class="sub-titulo">Anúncios em revisão, com penalidade, saúde baixa, foto ruim ou ficha técnica incompleta.</div></div>
-    <div class="bloco"><div class="tabela"><table><thead><tr><th>Anúncio</th><th>Problema</th><th>Campos vazios</th><th>Título</th><th>Status</th></tr></thead><tbody>
-      ${l.map((i) => `<tr><td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)}</small></td><td>${motivo(i)}</td><td>${n(i.atributos_vazios)}</td><td>${n(i.tam_titulo)} car.</td><td>${pillStatus(i.status)}</td></tr>`).join('') || `<tr><td colspan="5" class="vazio">Nenhum problema encontrado. ${semDados()}</td></tr>`}
-    </tbody></table></div></div>`;
+    const r = await api('/api/qualidade');
+    const L = r.itens || [], R = r.resumo || {};
+    window.__QUAL = L;
+    const TAG = { poor_quality_thumbnail: 'foto de capa ruim', poor_quality_picture: 'foto ruim', incomplete_technical_specs: 'ficha técnica incompleta', moderation_penalty: 'penalidade', unknown_quality_picture: 'qualidade da foto não avaliada', incomplete_compatibilities: 'compatibilidade obrigatória faltando', pending_compatibilities: 'sugestões de compatibilidade pendentes' };
+    const wr = (m, t) => (((m && m.wordings) || []).find((w) => w.type === t) || {}).value || '';
+    const problemas = (i) => [i.status === 'under_review' ? 'em revisão' + (i.sub_status ? ' (' + i.sub_status + ')' : '') : '', i.status === 'inactive' ? 'inativo' : '',
+      i.saude != null && i.saude < 0.75 ? 'saúde ' + Math.round(i.saude * 100) + '%' : '', (i.fotos || 0) < 2 ? 'poucas fotos' : '',
+      ...(i.tags || []).filter((t) => TAG[t]).map((t) => TAG[t]), (i.infracoes || []).length ? n(i.infracoes.length) + ' infração(ões) em 90 dias' : ''].filter(Boolean);
+    const f = { tipo: '', busca: '', ...(window.__QUALF || {}) };
+    const filtra = (i) => (!f.busca || (i.titulo + ' ' + i.id).toLowerCase().includes(f.busca.toLowerCase()))
+      && (!f.tipo || (f.tipo === 'revisao' && i.status === 'under_review') || (f.tipo === 'infracao' && (i.infracoes || []).length) || (f.tipo === 'qualidade' && ((i.score != null && i.score < 70) || (i.pendencias || []).length))
+        || (f.tipo === 'foto' && (i.tags || []).some((t) => /picture|thumbnail/.test(t))) || (f.tipo === 'compat' && (i.tags || []).some((t) => /compatibilities/.test(t))) || (f.tipo === 'vende' && i.vendas90 > 0));
+    const V = L.filter(filtra);
+    const k = { rev: L.filter((i) => i.status === 'under_review').length, inf: L.filter((i) => (i.infracoes || []).length).length, qual: L.filter((i) => (i.score != null && i.score < 70) || (i.pendencias || []).length).length, vende: L.filter((i) => i.vendas90 > 0).length };
+    const linha = (i) => {
+      const mod = i.moderacao, motivo = wr(mod, 'REASON'), corr = wr(mod, 'REMEDY');
+      const inf = (i.infracoes || [])[0];
+      const pend = (i.pendencias || []).slice(0, 6);
+      return `<tr><td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${n(i.vendas90)} venda(s) em 90 dias · ${pillStatus(i.status)}</small></td>
+        <td>${problemas(i).map((x) => `<span class="pill">${esc(x)}</span>`).join(' ') || '—'}</td>
+        <td>${motivo || inf ? `<b>Motivo:</b> ${esc(motivo || inf.motivo || '')}${(corr || (inf && inf.correcao)) ? `<br><b>O que fazer:</b> ${esc(corr || inf.correcao)}` : ''}` : (i.status === 'under_review' ? `<small>${i.mod_em ? 'O ML não informou o motivo.' : 'Motivo ainda não consultado.'}</small>` : '—')}</td>
+        <td>${i.score != null ? `<b>${n(Math.round(i.score))}</b>${i.nivel ? ' · ' + esc(i.nivel) : ''}` : `<small>${i.perf_404 ? 'ML ainda sem nota' : 'não consultado'}</small>`}${pend.length ? `<ul class="lista-curta">${pend.map((p) => `<li>${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.titulo)}</a>` : esc(p.titulo)}</li>`).join('')}</ul>` : ''}</td>
+        <td><button class="btn" data-acao="qual-atualizar" data-id="${esc(i.id)}">Atualizar do ML</button></td></tr>`;
+    };
+    return `<div><h1>Infrações e qualidade</h1><div class="sub-titulo">O que o próprio Mercado Livre aponta em cada anúncio: moderação com o motivo e o que fazer, infrações dos últimos 90 dias e a nota de qualidade com o que falta. Ordenado pelos que estão em revisão e pelos que mais vendem. Atualiza sozinho uma vez por dia (só leitura; nada é alterado no ML).</div></div>
+    <div class="grade">
+      <div class="kpi"><span>Em revisão</span><strong>${n(k.rev)}</strong><small>pausados pelo ML</small></div>
+      <div class="kpi"><span>Com infração</span><strong>${n(k.inf)}</strong><small>últimos 90 dias</small></div>
+      <div class="kpi"><span>Qualidade a melhorar</span><strong>${n(k.qual)}</strong><small>${n(R.com_score || 0)} com nota de ${n(R.ativos || 0)} ativos</small></div>
+      <div class="kpi"><span>Com problema e vendendo</span><strong>${n(k.vende)}</strong><small>priorize estes</small></div>
+    </div>
+    <div class="bloco filtros"><label>Mostrar<select id="qual-tipo">${[['', 'todos os problemas'], ['revisao', 'em revisão'], ['infracao', 'com infração'], ['qualidade', 'qualidade a melhorar'], ['foto', 'foto'], ['compat', 'compatibilidade'], ['vende', 'que vendem']].map(([v, t]) => `<option value="${v}" ${f.tipo === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Buscar<input id="qual-busca" value="${esc(f.busca)}" placeholder="título ou MLB (Enter)"></label>
+      <small>${n(V.length)} de ${n(L.length)} · qualidade lida em ${R.perf_em ? new Date(R.perf_em).toLocaleString('pt-BR') : '—'} · infrações em ${R.infr_em ? new Date(R.infr_em).toLocaleString('pt-BR') : '—'}</small></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Anúncio</th><th>Problemas</th><th>Motivo e correção (ML)</th><th>Nota de qualidade e o que falta</th><th></th></tr></thead><tbody>
+      ${V.slice(0, 400).map(linha).join('') || `<tr><td colspan="5" class="vazio">Nenhum problema encontrado. ${semDados()}</td></tr>`}
+    </tbody></table></div>${V.length > 400 ? '<small>Mostrando os 400 primeiros; use o filtro ou a busca.</small>' : ''}</div>`;
   },
   async dre() {
     const mes = window.__MES || new Date().toISOString().slice(0, 7);
@@ -1617,12 +1647,14 @@ function finAjustarForm() {
 }
 document.addEventListener('change', (ev) => {
   const el = ev.target;
+  if (el.id === 'qual-tipo') { window.__QUALF = { ...(window.__QUALF || {}), tipo: el.value }; rotear(); }
   if (el.id === 'fin-emp') finFiltro({ emp: el.value });
   if (el.id === 'fin-st') finFiltro({ st: el.value });
   if (el.id === 'fin-per') finFiltro({ per: el.value });
   if (el.id === 'fin-cat') finFiltro({ cat: el.value });
   if (el.id === 'fin-tipo') finAjustarForm();
 });
+document.addEventListener('keydown', (ev) => { if (ev.target.id === 'qual-busca' && ev.key === 'Enter') { window.__QUALF = { ...(window.__QUALF || {}), busca: ev.target.value }; rotear(); } });
 document.addEventListener('keydown', (ev) => { if (ev.target.id === 'fin-busca' && ev.key === 'Enter') finFiltro({ busca: ev.target.value }); });
 document.addEventListener('submit', async (ev) => {
   const f = ev.target;
@@ -2451,6 +2483,7 @@ document.addEventListener('click', async (ev) => {
     for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.scrollIntoView({ behavior: 'smooth' }); }
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'apagar-kit' && confirm('Apagar este kit?')) { await api('/api/kits', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
+  if (a === 'qual-atualizar') { b.disabled = true; const x = await api('/api/qualidade/atualizar', { method: 'POST', body: JSON.stringify({ item: b.dataset.id }) }); b.textContent = x.erro ? 'Erro' : 'Na fila'; if (x.erro) alert(x.erro); }
   if (a === 'dre-aj-excluir' && confirm('Excluir este ajuste? Ele sai da DRE e fica no registro.')) { const x = await api('/api/dre/ajuste', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, excluir: true }) }); if (x.erro) alert(x.erro); rotear(); }
   if (a === 'apagar-custo' && confirm('Apagar este lançamento?')) { await api('/api/custos', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'rasc-enviar' || a === 'rasc-apagar') { const ids = [...document.querySelectorAll('.rasc-sel:checked')].map((c) => c.value); if (!ids.length) return msg('mrasc', 'Marque os rascunhos.');

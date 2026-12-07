@@ -305,6 +305,40 @@ async function posSync(j, d) {
   }
   if (j.tipo === 'sync_pergunta') { await avisosPerguntas(ml, [d]); return 'perguntas ' + await gravarPerguntas(ml, [d]); }
   if (j.tipo === 'sync_reclamacao') return 'reclamacoes ' + await gravarReclamacoes(ml, [d]);
+  if (j.tipo === 'sync_infracoes') {
+    const l = d.infractions || [];
+    if (l.length) await q(`insert into ml_infracoes (id, ml_user_id, item_id, criado, tipo_elemento, grupo, motivo, correcao, dados)
+        select r.id, $1::bigint, r.item_id, r.criado::timestamptz, r.tipo_elemento, r.grupo, r.motivo, r.correcao, r.dados from jsonb_to_recordset($2::jsonb) r(id text, item_id text, criado text, tipo_elemento text, grupo text, motivo text, correcao text, dados jsonb)
+        on conflict (id) do update set motivo=excluded.motivo, correcao=excluded.correcao, dados=excluded.dados, sincronizado_em=now()`, [ml, JSON.stringify(l.map((x) => {
+        const w = (t) => ((x.wordings || []).find((y) => y.type === t) || {}).value || null;
+        return { id: String(x.id), item_id: x.related_item_id || null, criado: x.date_created || null, tipo_elemento: x.element_type || null, grupo: x.filter_subgroup || null, motivo: x.reason || w('REASON'), correcao: x.remedy || w('REMEDY'), dados: x };
+      }))]);
+    const off = Number(u.searchParams.get('offset') || 0), lim = Number(u.searchParams.get('limit') || 50);
+    if (l.length >= lim && off + lim < 500) { u.searchParams.set('offset', off + lim); await enfileirar('sync_infracoes', ml, u.pathname + u.search); }
+    return 'infracoes ' + l.length;
+  }
+  if (j.tipo === 'sync_moderacao') {
+    const m = Array.isArray(d) ? d[0] : d;
+    await q(`insert into ml_itens_qualidade (item_id, ml_user_id, moderacao, mod_em) values ($1,$2,$3,now()) on conflict (item_id) do update set moderacao=excluded.moderacao, mod_em=now()`, [j.referencia, ml, JSON.stringify(m || null)]);
+    return 'moderacao ' + j.referencia;
+  }
+  if (j.tipo === 'sync_performance') {
+    // junta o que está pendente (status diferente de COMPLETED) em qualquer nível da resposta, com o texto do próprio ML
+    const pend = [];
+    const andar = (o, pai) => {
+      if (!o || typeof o !== 'object') return;
+      if (Array.isArray(o)) { o.forEach((x) => andar(x, pai)); return; }
+      const w = o.wordings || {};
+      const titulo = w.title || w.label || o.title || o.name || o.key || null;
+      if (o.status && String(o.status).toUpperCase() !== 'COMPLETED' && titulo) pend.push({ titulo, grupo: pai, status: o.status, acao: w.link_label || w.description || null, link: w.link || o.link || null });
+      for (const [k, v] of Object.entries(o)) if (v && typeof v === 'object' && k !== 'wordings') andar(v, titulo || pai);
+    };
+    andar(d.buckets || d.variables || d, null);
+    await q(`insert into ml_itens_qualidade (item_id, ml_user_id, score, nivel, pendencias, perf, perf_em, perf_404) values ($1,$2,$3,$4,$5,$6,now(),false)
+        on conflict (item_id) do update set score=excluded.score, nivel=excluded.nivel, pendencias=excluded.pendencias, perf=excluded.perf, perf_em=now(), perf_404=false`,
+      [j.referencia, ml, d.score ?? null, d.level_wording || d.level || null, JSON.stringify(pend.slice(0, 40)), JSON.stringify(d)]);
+    return 'performance ' + j.referencia + ' ' + (d.score ?? '');
+  }
   if (j.tipo === 'sync_motivo') {
     const nome = d.detail || d.name || d.description || null;
     await q(`insert into reclamacao_motivos (id, nome, dados) values ($1,$2,$3) on conflict (id) do update set nome=excluded.nome, dados=excluded.dados, atualizado_em=now()`, [j.referencia || d.id, nome, JSON.stringify(d)]);
@@ -348,6 +382,19 @@ async function agendarSync() {
     // reclamações já fechadas que ainda têm ação do vendedor com prazo (ex.: revisar a devolução): atualiza uma a uma
     const comAcao = await q(`select r.id::text id from ml_reclamacoes r where r.ml_user_id=$1::bigint and r.status <> 'opened' and exists (select 1 from jsonb_array_elements(coalesce(r.dados->'acoes','[]'::jsonb)) a where a->>'due_date' is not null and (a->>'due_date')::timestamptz > now())`, [String(ml)]);
     for (const x of comAcao) await enfileirar('sync_reclamacao', ml, '/post-purchase/v1/claims/' + x.id);
+    // uma vez por dia: infrações dos últimos 90 dias, motivo da moderação dos anúncios em revisão (até 150) e qualidade (performance) de até 200 anúncios,
+    // primeiro os que venderam nos últimos 90 dias e os que nunca foram lidos ou estão há mais de 7 dias sem atualizar
+    const [inf] = await sql`select 1 from ml_jobs where ml_user_id=${ml} and tipo='sync_infracoes' and criado_em > now() - interval '24 hours' limit 1`;
+    if (!inf) {
+      await enfileirar('sync_infracoes', ml, `/moderations/infractions/${ml}?date_created_since=${new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10)}&limit=50&offset=0`);
+      const rev = await q(`select i.id from ml_itens i left join ml_itens_qualidade g on g.item_id=i.id where i.ml_user_id=$1 and i.status='under_review' and (g.mod_em is null or g.mod_em < now() - interval '3 days') order by g.mod_em nulls first limit 150`, [ml]);
+      for (const x of rev) await enfileirar('sync_moderacao', ml, '/moderations/last_moderation/' + x.id + '-ITM', x.id);
+      const perf = await q(`select i.id from ml_itens i left join ml_itens_qualidade g on g.item_id=i.id
+          left join (select x->>'id' item, count(*) n from ml_pedidos p, jsonb_array_elements(p.itens) x where p.ml_user_id=$1 and p.criado > now() - interval '90 days' group by 1) v on v.item=i.id
+          where i.ml_user_id=$1 and i.status in ('active','paused','under_review') and (g.perf_em is null or g.perf_em < now() - interval '7 days')
+          order by coalesce(v.n,0) desc, g.perf_em nulls first limit 200`, [ml]);
+      for (const x of perf) await enfileirar('sync_performance', ml, '/item/' + x.id + '/performance', x.id);
+    }
     // a cada 6 h: atualiza o envio dos pedidos pagos ainda não entregues (últimos 45 dias)
     const pend = await sql`select id::text id, envio_id::text envio_id from ml_pedidos where ml_user_id=${ml} and status='paid' and not (tags ? 'delivered') and envio_id is not null and coalesce(envio_status,'') not in ('delivered','not_delivered','cancelled') and criado > now() - interval '45 days' limit 300`;
     for (const x of pend) await enfileirar('sync_envio_det', ml, '/shipments/' + x.envio_id, x.id);
@@ -412,7 +459,10 @@ async function worker() {
     if (r.ok && j.tipo === 'consulta' && syncOk.includes(String(j.ml_user_id))) { try { await gravarRaioX(j, JSON.parse(txt)); } catch (e) { console.error('raiox', e.message); } }
     if (r.ok && j.tipo === 'responder' && j.referencia) { await sql`update ml_perguntas set status='ANSWERED', respondida=now() where id=${j.referencia}::bigint`; await enfileirar('sync_pergunta', j.ml_user_id, '/questions/' + j.referencia + '?api_version=4'); }
     if (r.ok && j.tipo === 'importar_empresa') { try { await importarEmpresa(j.ml_user_id, JSON.parse(txt)); extra = '\n--empresa importada'; } catch (e) { console.error('importar', e); extra = '\n--falha ao importar empresa'; } }
-    await sql`update ml_jobs set status=${r.ok ? 'ok' : 'erro'}, http_status=${r.status}, resposta=${(j.tipo.startsWith('sync_') && r.ok ? extra.trim() : txt + extra).slice(0, 200000)}, concluido_em=now() where id=${j.id}`;
+    const semDado = !r.ok && r.status === 404 && (j.tipo === 'sync_performance' || j.tipo === 'sync_moderacao');
+    if (semDado && j.tipo === 'sync_performance') await q(`insert into ml_itens_qualidade (item_id, ml_user_id, perf_em, perf_404) values ($1,$2,now(),true) on conflict (item_id) do update set perf_em=now(), perf_404=true`, [j.referencia, j.ml_user_id]);
+    if (semDado && j.tipo === 'sync_moderacao') await q(`insert into ml_itens_qualidade (item_id, ml_user_id, mod_em) values ($1,$2,now()) on conflict (item_id) do update set mod_em=now()`, [j.referencia, j.ml_user_id]);
+    await sql`update ml_jobs set status=${r.ok || semDado ? 'ok' : 'erro'}, http_status=${r.status}, resposta=${(j.tipo.startsWith('sync_') && r.ok ? extra.trim() : txt + extra).slice(0, 200000)}, concluido_em=now() where id=${j.id}`;
     if (escrita) await sql`insert into auditoria(ml_user_id,usuario_id,origem,job_id,metodo,caminho,antes,depois,corpo,http_status)
         values(${j.ml_user_id},${j.usuario_id},${j.tipo},${j.id},${j.metodo},${j.caminho},${jsonOuNulo(antes)}::jsonb,${r.ok ? jsonOuNulo(txt) : null}::jsonb,${j.corpo ? JSON.stringify(j.corpo) : null}::jsonb,${r.status})`;
     r.ok ? ok++ : erro++;
