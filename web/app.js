@@ -493,7 +493,7 @@ const TELAS = {
         <label>Nome fantasia<input name="xFant" maxlength="60"></label>
         <label>CNPJ<input name="cnpj" inputmode="numeric"></label>
         <label>Inscrição estadual<input name="ie" inputmode="numeric"></label>
-        <label>Regime<select name="crt"><option value="4">MEI (Simples Nacional – MEI)</option><option value="1">Simples Nacional</option><option value="3">Regime normal</option></select></label>
+        <label>Regime tributário<select name="regime"><option value="mei">MEI (CRT 4)</option><option value="simples">Simples Nacional (CRT 1)</option><option value="simples_excesso">Simples — excesso de sublimite (CRT 2)</option><option value="presumido">Lucro Presumido (CRT 3)</option><option value="real">Lucro Real (CRT 3)</option></select></label>
         <label>CEP<input name="CEP" inputmode="numeric"></label>
         <label>Rua<input name="xLgr" maxlength="60"></label>
         <label>Número<input name="nro" maxlength="60"></label>
@@ -1087,12 +1087,88 @@ const TELAS = {
     </tbody></table></div></div>`;
   },
   async notas() {
-    const l = await api('/api/nfe');
-    return `<div><h1>Notas fiscais</h1><div class="sub-titulo">Notas emitidas pelo portal. Emissão de teste e certificado ficam em “Certificado digital (A1)”.</div></div>
-    <div class="bloco"><div class="tabela"><table><thead><tr><th>Criada</th><th>Ambiente</th><th>Série/Nº</th><th>Status</th><th>Retorno</th><th></th></tr></thead><tbody>
-      ${l.map((x) => `<tr><td>${dt(x.criado_em)}</td><td>${x.ambiente == 1 ? 'produção' : 'homologação'}</td><td>${x.serie}/${x.numero}</td><td>${pillStatus(x.status)}</td><td><small>${esc(x.cstat)} ${esc(x.xmotivo)}</small></td>
-        <td>${x.status === 'autorizada' ? `<a class="btn" href="#danfe-${x.id}">DANFE</a> <button class="btn" data-acao="xml" data-id="${x.id}">XML</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota ainda.</td></tr>'}
-    </tbody></table></div></div>`;
+    const [l, cfgN, inut] = await Promise.all([api('/api/nfe/painel'), api('/api/nfe/config'), api('/api/nfe/inutilizacoes')]);
+    window.__NFCFG = cfgN; window.__NFL = l;
+    const emps = cfgN.empresas || [];
+    const tipoN = { venda: 'venda', devolucao: 'devolução', avulsa: 'avulsa', teste: 'teste' };
+    const stPill = { autorizada: 'ok', rejeitada: 'erro', cancelada: 'alerta', erro: 'erro', enviando: 'alerta' };
+    const mes = new Date().toISOString().slice(0, 7);
+    const aut = l.filter((x) => x.status === 'autorizada');
+    const k = { aut: aut.length, rej: l.filter((x) => x.status === 'rejeitada' || x.status === 'erro').length, canc: l.filter((x) => x.status === 'cancelada').length,
+      valorMes: aut.filter((x) => String(x.criado_em).slice(0, 7) === mes && x.ambiente == 1).reduce((s, x) => s + Number(x.total || 0), 0), homolog: l.filter((x) => x.ambiente == 2).length };
+    const opt = (a, sel) => a.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(sel) ? 'selected' : ''}>${esc(t)}</option>`).join('');
+    const empOpts = opt(emps.map((e) => [e.id, `${e.nome}${e.cnpj ? ' · ' + e.cnpj : ''} · ${(cfgN.regimes.find((r) => r.id === e.regime) || {}).nome || ''}`]));
+    const podeEmitir = emps.some((e) => e.pode_emitir);
+    const ambOpts = `<option value="2">Homologação (teste, sem valor fiscal)</option>${cfgN.producao ? '<option value="1">Produção (vale de verdade)</option>' : ''}`;
+    return `<div><h1>Notas fiscais</h1><div class="sub-titulo">Emissão direto na SEFAZ-SP pelo portal, com o certificado de cada empresa: venda (a partir do pedido do Mercado Livre), devolução (a partir da nota de venda) e avulsa. Séries, cancelamento e inutilização ficam aqui também.</div></div>
+    ${cfgN.producao ? '<div class="aviso">Produção liberada no Admin: notas em "Produção" têm valor fiscal.</div>' : '<div class="aviso ok-aviso">Produção travada no Admin: toda nota sai em <b>homologação</b> (teste, sem valor fiscal).</div>'}
+    <div class="grade">
+      <div class="kpi"><span>Autorizadas</span><strong>${n(k.aut)}</strong><small>${n(k.homolog)} em homologação</small></div>
+      <div class="kpi"><span>Rejeitadas / erro</span><strong>${n(k.rej)}</strong><small>veja o motivo na lista</small></div>
+      <div class="kpi"><span>Canceladas</span><strong>${n(k.canc)}</strong><small>evento de cancelamento</small></div>
+      <div class="kpi"><span>Valor em produção (mês)</span><strong>${brl(k.valorMes)}</strong><small>notas autorizadas</small></div>
+    </div>
+    ${podeEmitir ? `<div class="bloco" id="bemitir"><h2>Emitir nota</h2>
+      <form id="fnota" class="form-nota" autocomplete="off">
+        <div class="filtros-linha">
+          <label>Tipo<select name="tipo" id="nf-tipo">${opt([['venda', 'Venda (pedido do Mercado Livre)'], ['devolucao', 'Devolução de venda'], ['avulsa', 'Avulsa (preencher tudo)']].filter(([v]) => cfgN.tipos[v]))}</select></label>
+          <label class="largo">Empresa emitente<select name="empresa">${empOpts}</select></label>
+          <label>Ambiente<select name="ambiente">${ambOpts}</select></label>
+          <label>Série<input name="serie" inputmode="numeric" size="4" placeholder="auto"></label>
+        </div>
+        <div class="filtros-linha" data-nf="venda"><label>Pedido do Mercado Livre<input name="pedido" inputmode="numeric" placeholder="nº do pedido"></label><button class="btn" type="button" data-acao="nf-pedido">Buscar pedido</button><input type="hidden" name="loja"><span id="nf-pedinfo"></span></div>
+        <div class="filtros-linha" data-nf="devolucao avulsa"><label class="largo">Chave da nota de referência<input name="ref_chave" inputmode="numeric" maxlength="44" placeholder="44 números (na devolução, a nota de venda)"></label></div>
+        <div class="filtros-linha" data-nf="avulsa"><label class="largo">Natureza da operação<input name="natOp" maxlength="60" placeholder="VENDA DE MERCADORIA"></label>
+          <label>Entrada/saída<select name="tpNF"><option value="1">Saída</option><option value="0">Entrada</option></select></label><label>Finalidade<select name="finNFe"><option value="1">Normal</option><option value="4">Devolução</option></select></label></div>
+        <h3>Destinatário</h3>
+        <div class="grade-form">
+          <label>CPF ou CNPJ<input name="d_doc" inputmode="numeric" required></label><label class="largo">Nome / razão social<input name="d_xNome" maxlength="60" required></label>
+          <label>Inscrição estadual<input name="d_ie" inputmode="numeric" placeholder="só se contribuinte"></label><label>E-mail<input name="d_email" type="email" maxlength="60"></label>
+          <label>CEP<input name="d_CEP" inputmode="numeric" required></label><label class="largo">Rua<input name="d_xLgr" maxlength="60" required></label><label>Número<input name="d_nro" maxlength="60" required></label>
+          <label>Complemento<input name="d_xCpl" maxlength="60"></label><label>Bairro<input name="d_xBairro" maxlength="60" required></label><label>Cidade<input name="d_xMun" maxlength="60" required></label>
+          <label>UF<input name="d_UF" maxlength="2" required></label><label>Cód. IBGE do município<input name="d_cMun" inputmode="numeric" maxlength="7" required></label>
+        </div>
+        <h3>Itens</h3>
+        <div class="tabela"><table class="sem-ordem" id="nf-itens"><thead><tr><th>SKU</th><th>Código</th><th>Descrição</th><th>NCM</th><th>CFOP</th><th>Origem</th><th>Qtd</th><th>Valor unit.</th><th>Total</th><th></th></tr></thead><tbody></tbody></table></div>
+        <button class="btn" type="button" data-acao="nf-item-mais">+ Item</button>
+        <div class="filtros-linha"><label>Frete (R$)<input name="frete" inputmode="decimal" value="0"></label><label>Desconto (R$)<input name="desconto" inputmode="decimal" value="0"></label>
+          <label class="largo">Informações complementares<input name="infCpl" maxlength="500"></label><label><input type="checkbox" name="mexer_estoque" checked> Mexer no estoque</label></div>
+        <p id="nf-total"></p>
+        <button class="btn primario" type="submit">Conferir e emitir</button><div id="mnota"></div>
+      </form></div>` : ''}
+    <div class="bloco"><h2>Notas</h2>
+      <div class="filtros-linha"><label class="largo">Buscar <input id="nf-busca" placeholder="número, chave, destinatário, pedido"></label>
+        <label>Situação <select id="nf-st">${opt([['', 'todas'], ['autorizada', 'autorizadas'], ['rejeitada', 'rejeitadas'], ['erro', 'erro/sem resposta'], ['cancelada', 'canceladas'], ['enviando', 'enviando']])}</select></label>
+        <label>Tipo <select id="nf-tp">${opt([['', 'todos'], ...Object.entries(tipoN)])}</select></label>
+        <label>Ambiente <select id="nf-amb">${opt([['', 'todos'], ['1', 'produção'], ['2', 'homologação']])}</select></label>
+        ${emps.length > 1 ? `<label>Empresa <select id="nf-emp">${opt([['', 'todas'], ...emps.map((e) => [e.id, e.nome])])}</select></label>` : ''}</div>
+      <div class="tabela"><table id="tab-nf"><thead><tr><th>Emitida</th><th>Tipo</th><th>Série/Nº</th><th>Destinatário</th><th>Valor</th><th>Situação</th><th>Pedido / referência</th><th>Ambiente</th><th></th></tr></thead><tbody>
+      ${l.map((x) => `<tr data-busca="${esc([x.numero, x.chave, x.dest_nome, x.dest_doc, x.pedido_id, x.empresa_nome].join(' ').toLowerCase())}" data-st="${esc(x.status)}" data-tp="${esc(x.tipo)}" data-amb="${x.ambiente}" data-emp="${esc(x.empresa)}">
+        <td data-v="${esc(x.criado_em)}">${dt(x.criado_em)}${emps.length > 1 ? `<br><small>${esc(x.empresa_nome)}</small>` : ''}</td><td>${esc(tipoN[x.tipo] || x.tipo)}</td><td data-v="${x.numero}">${x.serie}/${x.numero}</td>
+        <td>${esc(x.dest_nome || '')}${x.dest_doc ? `<br><small>${esc(x.dest_doc)}</small>` : ''}</td><td data-v="${x.total ?? ''}">${x.total != null ? brl(x.total) : '—'}</td>
+        <td><span class="pill ${stPill[x.status] || ''}">${esc(x.status)}</span>${x.status !== 'autorizada' ? `<br><small>${esc(x.cstat || '')} ${esc(x.xmotivo || x.motivo_canc || '')}</small>` : ''}${x.devolucoes ? `<br><small>${x.devolucoes} devolução(ões)</small>` : ''}</td>
+        <td>${x.pedido_id ? 'pedido ' + esc(x.pedido_id) : ''}${x.ref_chave ? `<br><small title="${esc(x.ref_chave)}">ref. …${esc(x.ref_chave.slice(-12))}</small>` : ''}</td><td>${x.ambiente == 1 ? 'produção' : 'homologação'}</td>
+        <td class="acoes">${['autorizada', 'cancelada'].includes(x.status) ? `<a class="btn" href="#danfe-${x.id}">DANFE</a> <button class="btn" data-acao="xml" data-id="${x.id}">XML</button>` : ''}
+          ${x.status === 'autorizada' && x.tipo === 'venda' && cfgN.tipos.devolucao ? ` <button class="btn" data-acao="nf-devolver" data-id="${x.id}">Devolver</button>` : ''}
+          ${x.status === 'autorizada' && x.tipo !== 'teste' ? ` <button class="btn" data-acao="nf-cancelar" data-id="${x.id}" data-n="${x.serie}/${x.numero}">Cancelar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhuma nota ainda.</td></tr>'}
+      </tbody></table></div></div>
+    <div class="grade2">
+      <div class="bloco"><h2>Séries</h2><div class="sub-titulo">Cada empresa informa as séries que usa e a última nota emitida em cada uma. Quem já emite em outro sistema pode <b>continuar a mesma série</b> (parando de emitir nela no sistema antigo) ou <b>abrir uma série nova só para o portal</b>, que evita número repetido. Empresa sem série cadastrada começa na série 1, nota 1. Séries de 890 a 999 são reservadas à SEFAZ.</div>
+        <div class="tabela"><table class="sem-ordem"><thead><tr><th>Empresa</th><th>Ambiente</th><th>Série</th><th>Última nota</th><th>Uso</th><th>Origem</th><th>Ativa</th></tr></thead><tbody>
+        ${(cfgN.series || []).map((s) => `<tr><td>${esc((emps.find((e) => e.id === s.empresa) || {}).nome || s.empresa)}</td><td>${s.ambiente == 1 ? 'produção' : 'homologação'}</td><td>${s.serie}</td><td>${n(s.atual)}</td><td>${esc(s.uso)}</td><td>${s.origem === 'outro_emissor' ? 'veio de outro emissor' : 'portal'}</td><td>${s.ativa ? 'sim' : 'não'}</td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Nenhuma série cadastrada (vale série 1, nota 1).</td></tr>'}
+        </tbody></table></div>
+        ${emps.length ? `<form id="fserie" class="form-cert"><label>Empresa<select name="empresa">${empOpts}</select></label><label>Ambiente<select name="ambiente"><option value="1">Produção</option><option value="2">Homologação</option></select></label>
+          <label>Série<input name="serie" inputmode="numeric" required></label><label>Última nota já emitida nesta série<input name="ultimo_numero" inputmode="numeric" value="0"></label>
+          <label>Uso<select name="uso">${opt([['todas', 'todas as notas'], ['venda', 'só venda'], ['devolucao', 'só devolução'], ['avulsa', 'só avulsa']])}</select></label>
+          <label>Origem<select name="origem"><option value="portal">nova, só do portal</option><option value="outro_emissor">continua a série de outro emissor</option></select></label>
+          <label><input type="checkbox" name="ativa" checked> Ativa</label><button class="btn primario" type="submit">Salvar série</button><div id="mserie"></div></form>` : ''}</div>
+      <div class="bloco"><h2>Inutilizar numeração</h2><div class="sub-titulo">Quando um número da sequência foi pulado sem nota (ex.: rejeição que não foi reenviada), a SEFAZ pede a inutilização. Número já usado em nota não pode ser inutilizado.</div>
+        ${emps.length ? `<form id="finut" class="form-cert"><label>Empresa<select name="empresa">${empOpts}</select></label><label>Ambiente<select name="ambiente">${ambOpts}</select></label>
+          <label>Série<input name="serie" inputmode="numeric" required value="1"></label><label>Do número<input name="de" inputmode="numeric" required></label><label>Até o número<input name="ate" inputmode="numeric"></label>
+          <label class="largo">Justificativa (mín. 15 letras)<input name="justificativa" minlength="15" maxlength="255" required></label><button class="btn" type="submit">Inutilizar</button><div id="minut"></div></form>` : ''}
+        <div class="tabela"><table class="sem-ordem"><thead><tr><th>Quando</th><th>Série</th><th>Faixa</th><th>Ambiente</th><th>Resultado</th></tr></thead><tbody>
+        ${inut.map((i) => `<tr><td>${dt(i.criado_em)}</td><td>${i.serie}</td><td>${i.de}${i.ate !== i.de ? ' a ' + i.ate : ''}</td><td>${i.ambiente == 1 ? 'produção' : 'homologação'}</td><td><span class="pill ${i.status === 'ok' ? 'ok' : 'erro'}">${esc(i.status)}</span> <small>${esc(i.xmotivo || '')}</small></td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma inutilização.</td></tr>'}
+        </tbody></table></div></div></div>`;
   },
   async fiscal() {
     const l = await api('/api/fiscal');
@@ -1221,6 +1297,7 @@ function prepararEmpresa() {
     [...fe.elements].forEach((el) => { if (!el.name || ['id', 'tipo', 'xNome'].includes(el.name) || el.tagName === 'BUTTON') return; el.closest('label').style.display = cpf ? 'none' : ''; }); };
   const abrir = (e) => { fe.reset(); fe.elements.namedItem('id').value = e?.id || ''; document.getElementById('tituloform').textContent = e ? 'Editar empresa' : 'Nova empresa';
     for (const [k, v] of Object.entries(e?.dados || { tipo: 'cnpj', crt: 4 })) if (fe[k] && v != null) fe[k].value = v;
+    if (fe.regime && !e?.dados?.regime) fe.regime.value = ({ 4: 'mei', 1: 'simples', 2: 'simples_excesso', 3: 'presumido' })[e?.dados?.crt || 4] || 'mei';
     ajustarTipo(); bloco.style.display = ''; bloco.scrollIntoView({ behavior: 'smooth' }); };
   document.getElementById('btnova').onclick = () => abrir(null);
   document.getElementById('btconml').onclick = async () => { const r = await api('/api/ml/conectar', { method: 'POST', body: '{}' }); if (r.url) location.href = r.url; };
@@ -1295,6 +1372,100 @@ async function montarDanfe(id) {
 
 // ---------- ações das telas da fase 1 (sem onclick inline, por causa do CSP) ----------
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
+// ---------- notas fiscais: formulário de emissão, filtros, séries, cancelamento e inutilização ----------
+function nfLinha(i = {}) {
+  return `<tr><td><input data-c="sku" value="${esc(i.sku || '')}" size="10"></td><td><input data-c="cProd" value="${esc(i.cProd || '')}" size="10" required></td><td><input data-c="xProd" value="${esc(i.xProd || '')}" size="28" required></td>
+    <td><input data-c="ncm" value="${esc(i.ncm || '')}" size="8" inputmode="numeric" ${i.falta_ncm ? 'class="falta" title="Produto sem NCM no cadastro"' : ''}></td><td><input data-c="cfop" value="${esc(i.cfop || '5102')}" size="4" inputmode="numeric"></td>
+    <td><select data-c="orig">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<option ${Number(i.orig || 0) === o ? 'selected' : ''}>${o}</option>`).join('')}</select></td>
+    <td><input data-c="qtd" value="${esc(i.qtd ?? 1)}" size="4" inputmode="decimal"></td><td><input data-c="vUn" value="${esc(i.vUn ?? '')}" size="8" inputmode="decimal"></td><td class="nf-tot"></td><td><button class="btn" type="button" data-acao="nf-item-menos" title="Tirar item">×</button></td></tr>`;
+}
+function nfItens() {
+  return [...document.querySelectorAll('#nf-itens tbody tr')].map((tr) => Object.fromEntries([...tr.querySelectorAll('[data-c]')].map((i) => [i.dataset.c, i.value.trim()]))).filter((i) => i.cProd || i.xProd);
+}
+function nfTotal() {
+  const f = document.getElementById('fnota'); if (!f) return;
+  let soma = 0;
+  document.querySelectorAll('#nf-itens tbody tr').forEach((tr) => { const q = Number((tr.querySelector('[data-c=qtd]')?.value || '0').replace(',', '.')), v = Number((tr.querySelector('[data-c=vUn]')?.value || '0').replace(',', '.')); const t = q * v; soma += t; const c = tr.querySelector('.nf-tot'); if (c) c.textContent = brl(t); });
+  const fr = Number(String(f.frete.value || 0).replace(',', '.')), ds = Number(String(f.desconto.value || 0).replace(',', '.'));
+  document.getElementById('nf-total').innerHTML = `Produtos ${brl(soma)} + frete ${brl(fr)} − desconto ${brl(ds)} = <b>Total da nota ${brl(soma + fr - ds)}</b>`;
+}
+function nfAjustarForm() {
+  const f = document.getElementById('fnota'); if (!f) return;
+  const t = f.tipo.value;
+  f.querySelectorAll('[data-nf]').forEach((el) => { el.hidden = !el.dataset.nf.split(' ').includes(t); });
+  if (!document.querySelector('#nf-itens tbody tr')) document.querySelector('#nf-itens tbody').insertAdjacentHTML('beforeend', nfLinha());
+  nfTotal();
+}
+function nfPreencherDest(d) {
+  const f = document.getElementById('fnota'); if (!f || !d) return;
+  const e = d.end || {};
+  Object.entries({ d_doc: d.doc, d_xNome: d.xNome, d_ie: d.ie, d_email: d.email, d_CEP: e.CEP, d_xLgr: e.xLgr, d_nro: e.nro, d_xCpl: e.xCpl, d_xBairro: e.xBairro, d_xMun: e.xMun, d_UF: e.UF, d_cMun: e.cMun })
+    .forEach(([k, v]) => { if (f[k] && v != null) f[k].value = v; });
+}
+function filtrarNotas() {
+  const b = (document.getElementById('nf-busca')?.value || '').toLowerCase().trim(), st = document.getElementById('nf-st')?.value || '', tp = document.getElementById('nf-tp')?.value || '';
+  const amb = document.getElementById('nf-amb')?.value || '', emp = document.getElementById('nf-emp')?.value || '';
+  document.querySelectorAll('#tab-nf tbody tr[data-busca]').forEach((tr) => { tr.hidden = (b && !tr.dataset.busca.includes(b)) || (st && tr.dataset.st !== st) || (tp && tr.dataset.tp !== tp) || (amb && tr.dataset.amb !== amb) || (emp && tr.dataset.emp !== emp); });
+}
+document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'nf-busca') filtrarNotas();
+  if (ev.target.closest('#nf-itens') || ['frete', 'desconto'].includes(ev.target.name)) nfTotal();
+});
+document.addEventListener('change', async (ev) => {
+  const el = ev.target;
+  if (['nf-st', 'nf-tp', 'nf-amb', 'nf-emp'].includes(el.id)) filtrarNotas();
+  if (el.id === 'nf-tipo') nfAjustarForm();
+  if (el.name === 'd_CEP' && el.closest('#fnota')) {
+    const cep = el.value.replace(/\D/g, ''); if (cep.length !== 8) return;
+    try { const c = await (await fetch(`https://viacep.com.br/ws/${cep}/json/`)).json(); if (c.erro) return;
+      const f = el.form; f.d_xLgr.value = f.d_xLgr.value || c.logradouro || ''; f.d_xBairro.value = f.d_xBairro.value || c.bairro || ''; f.d_xMun.value = c.localidade || ''; f.d_UF.value = c.uf || ''; f.d_cMun.value = c.ibge || ''; } catch {}
+  }
+});
+document.addEventListener('submit', async (ev) => {
+  const f = ev.target;
+  if (f.id === 'fnota') { ev.preventDefault();
+    const v = Object.fromEntries(new FormData(f));
+    const dest = { doc: v.d_doc, xNome: v.d_xNome, ie: v.d_ie, email: v.d_email, end: { CEP: v.d_CEP, xLgr: v.d_xLgr, nro: v.d_nro, xCpl: v.d_xCpl, xBairro: v.d_xBairro, xMun: v.d_xMun, UF: v.d_UF, cMun: v.d_cMun } };
+    const itens = nfItens();
+    const corpo = { tipo: v.tipo, empresa: v.empresa, ambiente: v.ambiente, serie: v.serie, pedido: v.tipo === 'venda' ? v.pedido : undefined, loja: v.tipo === 'venda' ? v.loja : undefined, ref_chave: v.ref_chave, natOp: v.natOp, tpNF: v.tpNF, finNFe: v.finNFe,
+      dest, itens, frete: String(v.frete || 0).replace(',', '.'), desconto: String(v.desconto || 0).replace(',', '.'), infCpl: v.infCpl, mexer_estoque: !!f.mexer_estoque.checked };
+    const amb = v.ambiente === '1' ? 'PRODUÇÃO (vale de verdade)' : 'homologação (teste)';
+    if (!confirm(`Emitir nota de ${v.tipo === 'devolucao' ? 'devolução' : v.tipo} em ${amb}?\n\nDestinatário: ${v.d_xNome}\n${itens.length} item(ns)\n${document.getElementById('nf-total').textContent}`)) return;
+    const bt = f.querySelector('button[type=submit]'); bt.disabled = true; msg('mnota', 'Montando, assinando e enviando para a SEFAZ-SP…', true);
+    let r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify(corpo) });
+    if (r.duplicada && confirm(r.erro + '\n\nEmitir mesmo assim?')) r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify({ ...corpo, forcar: true }) });
+    bt.disabled = false;
+    if (r.erro) return msg('mnota', r.erro);
+    if (r.status !== 'autorizada') return msg('mnota', `Rejeitada pela SEFAZ: ${r.cStat} — ${r.xMotivo}. Corrija e emita de novo (o número ${r.numero} fica livre para reenviar ou inutilizar).`);
+    alert(`Nota ${r.serie}/${r.numero} autorizada (${r.ambiente === 1 ? 'produção' : 'homologação'}).\nProtocolo ${r.protocolo}${r.estoque ? '\nEstoque: ' + r.estoque : ''}`); rotear(); }
+  if (f.id === 'fserie') { ev.preventDefault();
+    const v = Object.fromEntries(new FormData(f)); v.ativa = !!f.ativa.checked;
+    const r = await api('/api/nfe/series', { method: 'POST', body: JSON.stringify(v) }); if (r.erro) return msg('mserie', r.erro); rotear(); }
+  if (f.id === 'finut') { ev.preventDefault();
+    const v = Object.fromEntries(new FormData(f));
+    if (!confirm(`Inutilizar a série ${v.serie}, números ${v.de}${v.ate && v.ate !== v.de ? ' a ' + v.ate : ''}? Não dá para desfazer.`)) return;
+    const r = await api('/api/nfe/inutilizar', { method: 'POST', body: JSON.stringify(v) }); if (r.erro) return msg('minut', r.erro); rotear(); }
+});
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-acao]'); if (!b) return;
+  const a = b.dataset.acao;
+  if (a === 'nf-item-mais') { document.querySelector('#nf-itens tbody').insertAdjacentHTML('beforeend', nfLinha()); nfTotal(); }
+  if (a === 'nf-item-menos') { b.closest('tr').remove(); nfTotal(); }
+  if (a === 'nf-pedido') { const f = document.getElementById('fnota'); const id = f.pedido.value.replace(/\D/g, ''); if (!id) return msg('mnota', 'Informe o número do pedido.');
+    const r = await api('/api/nfe/pedido?id=' + id); if (r.erro) return msg('mnota', r.erro);
+    if (r.empresa && f.empresa.querySelector(`option[value="${r.empresa}"]`)) f.empresa.value = r.empresa;
+    f.loja.value = r.loja; document.querySelector('#nf-itens tbody').innerHTML = r.itens.map(nfLinha).join('');
+    document.getElementById('nf-pedinfo').innerHTML = `${esc(r.apelido)} · ${brl(r.total)}${r.nota_existente ? ` · <b>já tem a nota ${esc(r.nota_existente.numero)}</b>` : ''}${r.itens.some((i) => i.falta_ncm) ? ' · <b>produto sem NCM: preencha</b>' : ''}`;
+    msg('mnota', 'Itens do pedido carregados. O Mercado Livre não passa os dados do comprador pela API que o portal usa: preencha o destinatário.', true); nfTotal(); }
+  if (a === 'nf-devolver') { const r = await api('/api/nfe/origem?id=' + b.dataset.id); if (r.erro) return alert(r.erro);
+    const f = document.getElementById('fnota'); f.tipo.value = 'devolucao'; nfAjustarForm(); f.empresa.value = r.empresa; f.ref_chave.value = r.chave;
+    document.querySelector('#nf-itens tbody').innerHTML = (r.itens || []).map((i) => nfLinha({ ...i, cfop: '1202' })).join('') || nfLinha();
+    nfPreencherDest(r.dest); nfTotal(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' });
+    msg('mnota', 'Devolução montada a partir da nota de venda. Confira as quantidades devolvidas (pode ser parcial).', true); }
+  if (a === 'nf-cancelar') { const just = prompt(`Cancelar a nota ${b.dataset.n}? O cancelamento é registrado na SEFAZ e não dá para desfazer.\n\nJustificativa (mínimo 15 letras):`);
+    if (just === null) return; if (just.trim().length < 15) return alert('A justificativa precisa de pelo menos 15 letras.');
+    const r = await api('/api/nfe/cancelar', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, justificativa: just }) }); if (r.erro) return alert(r.erro); alert('Nota cancelada na SEFAZ.'); rotear(); }
+});
 // ---------- estoque: massa, planilha e baixa de venda ----------
 function lerCsv(txt) {
   const linhas = txt.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
@@ -1897,6 +2068,7 @@ async function rotear() {
     arrumarLayout();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();
+    if (rota === 'notas') nfAjustarForm();
   } catch (e) { if (e.message !== 'login') $app().insertAdjacentHTML('beforeend', '<main><div class="aviso">Não consegui carregar agora. Tente de novo.</div></main>'); }
 }
 window.addEventListener('hashchange', () => { abrirMenu(false); rotear(); });

@@ -304,3 +304,19 @@ main [hidden]{display:none!important}
 .bloco-interno{border:1px dashed #D1D5DB;border-radius:10px;padding:12px;margin:0 0 12px}
 .filtros-linha.massa{background:#FFF7E6;border-radius:10px;padding:10px}
 .massa-in{height:32px;border:1px solid #F59E0B;border-radius:6px;padding:0 8px;width:80px}
+/* notas fiscais */
+.grade-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px 14px;margin-bottom:12px}
+.grade-form label{display:grid;gap:4px;font-weight:600;font-size:13px}
+.grade-form label.largo{grid-column:span 2}
+.grade-form input{height:40px;border:1px solid #D1D5DB;border-radius:8px;padding:0 10px;font-size:14px}
+#nf-itens input,#nf-itens select{height:34px;border:1px solid #D1D5DB;border-radius:6px;padding:0 6px;font-size:13px}
+#nf-itens input.falta{border-color:#DC2626;background:#FEF2F2}
+.form-nota h3{margin:14px 0 8px;font-size:15px}
+.ok-aviso{background:#ECFDF5;border-color:#A7F3D0}
+td.acoes{white-space:nowrap}
+@media (max-width:720px){.grade-form label.largo{grid-column:auto}}
+.form-nota .filtros-linha select,.form-nota .filtros-linha input:not([type=checkbox]){min-width:120px}
+.form-nota .filtros-linha label:has(input[type=checkbox]){display:flex;align-items:center;gap:6px;font-weight:600}
+.form-cert label:has(> input[type=checkbox]){display:flex;align-items:center;gap:8px}
+.form-cert input[type=checkbox]{width:18px;height:18px}
+a.btn{text-decoration:none;display:inline-flex;align-items:center}
