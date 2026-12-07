@@ -330,3 +330,11 @@ details.mais .btn{margin:4px 4px 0 0}
 tr.recl-det td{background:#FAFAFA}
 .sit-sem,.sit-minimo{color:#B91C1C}.sit-baixo{color:#B45309}.sit-firme{color:#047857}
 label.chave{display:flex;align-items:center;gap:6px;font-weight:600}
+.fin-abas{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.fin-aba.ativa{background:var(--marinho,#1F2937);color:#fff}
+tr.fin-hist td{background:#FAFAFA}
+#flanc{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px 14px;align-items:end}
+#flanc label.largo{grid-column:span 2}
+#flanc label{max-width:none}
+#flanc > .btn,#flanc > div{grid-column:1/-1;justify-self:start}
+@media (max-width:720px){#flanc label.largo{grid-column:auto}}

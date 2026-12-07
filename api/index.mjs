@@ -338,6 +338,88 @@ function assinarNFe(chave, corpo, key, certPem) {
 const SEFAZ_AUT = { 2: 'https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx', 1: 'https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx' };
 
 
+// ---------- financeiro: sincronização automática (vendas do ML e notas de compra) ----------
+async function finHist(id, acao, antes, depois, motivo, uid) {
+  await q('insert into fin_historico (lancamento_id, acao, antes, depois, motivo, usuario_id) values ($1,$2,$3,$4,$5,$6)', [id, acao, antes ? JSON.stringify(antes) : null, depois ? JSON.stringify(depois) : null, motivo, uid]);
+}
+async function finCategoria(empresaId, linha) {
+  const [c] = await q(`select id from fin_categorias where (empresa_id=$1 or empresa_id is null) and linha_dre=$2 and ativo order by empresa_id nulls last, id limit 1`, [empresaId, linha]);
+  return c?.id || null;
+}
+// cada venda paga do ML vira um "a receber" (bruto − tarifa − frete = líquido), com a data prevista de liberação;
+// cancelada sai (status cancelado, com histórico); reclamação aberta retém; reembolso abate. Lançamento editado à mão não é sobrescrito.
+async function finSincronizar(empresaId) {
+  const lojas = (await q('select ml_user_id::text id from lojas where empresa_id=$1', [empresaId])).map((l) => l.id);
+  const catVenda = await finCategoria(empresaId, 'receita_bruta');
+  if (lojas.length) {
+    const peds = await q(`select p.id::text id, p.ml_user_id::text loja, p.status, p.criado, coalesce(p.total,0)::float total, coalesce(p.tarifa,0)::float tarifa, coalesce(p.frete_vendedor,0)::float frete,
+        p.dados->'envio'->>'entregue_em' entregue, (coalesce(p.tags,'[]'::jsonb) ? 'delivered' or p.envio_status='delivered') entregue_flag, (select coalesce(sum((g->>'reembolsado')::numeric),0)::float from jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) g) reembolsado,
+        exists (select 1 from ml_reclamacoes r where r.pedido_id=p.id and r.status='opened') reclamacao,
+        (select string_agg(x->>'titulo', ' + ') from jsonb_array_elements(coalesce(p.itens,'[]'::jsonb)) x) produto
+        from ml_pedidos p where p.ml_user_id = any($1::bigint[]) and p.criado > now() - interval '120 days' and p.status in ('paid','cancelled','partially_refunded')`, ['{' + lojas.join(',') + '}']);
+    const ex = {}; for (const l of await q(`select id, origem_ref, status, editado_manual, excluido, valor::float valor, detalhe from fin_lancamentos where empresa_id=$1 and origem='ml_venda'`, [empresaId])) ex[l.origem_ref] = l;
+    const novos = [];
+    for (const p of peds) {
+      const liquido = Math.round((p.total - p.tarifa - p.frete - p.reembolsado) * 100) / 100;
+      const venc = p.entregue ? p.entregue.slice(0, 10) : new Date(new Date(p.criado).getTime() + 10 * 864e5).toISOString().slice(0, 10);
+      const det = { bruto: p.total, tarifa: p.tarifa, frete: p.frete, reembolsado: p.reembolsado, liberacao_estimada: !p.entregue, pedido: p.id };
+      // entregue há mais de 15 dias e sem reclamação: o dinheiro já foi liberado no Mercado Pago (baixa automática, marcada no detalhe)
+      const liberado = p.status !== 'cancelled' && !p.reclamacao && p.entregue_flag && new Date(venc) < new Date(Date.now() - 5 * 864e5) && new Date(p.criado) < new Date(Date.now() - 15 * 864e5);
+      const st = p.status === 'cancelled' ? 'cancelado' : p.reclamacao ? 'retido' : liberado ? 'pago' : 'aberto';
+      if (liberado) det.baixa_automatica = true;
+      const l = ex[p.id];
+      if (!l) {
+        if (p.status !== 'cancelled') novos.push({ loja: p.loja, descricao: ('Venda ML ' + p.id + (p.produto ? ' · ' + p.produto : '')).slice(0, 200), valor: Math.max(liquido, 0.01), detalhe: det, vencimento: venc, competencia: new Date(p.criado).toISOString().slice(0, 10), status: st, ref: p.id, pago_em: st === 'pago' ? venc : null });
+        continue;
+      }
+      if (l.excluido || l.editado_manual || l.status === 'pago') continue;
+      if (l.status !== st || Math.abs(Number(l.valor) - liquido) >= 0.01) {
+        await q(`update fin_lancamentos set status=$2, valor=$3, detalhe=$4, vencimento=$5, pago_em=case when $2='pago' then $5::date else null end, valor_pago=case when $2='pago' then $3::numeric else null end,
+            conta_id=case when $2='pago' then coalesce(conta_id, (select id from fin_contas c where c.empresa_id=fin_lancamentos.empresa_id and c.tipo='mercadopago' and c.ativo order by id limit 1)) else conta_id end, atualizado_em=now() where id=$1`, [l.id, st, Math.max(liquido, 0.01), JSON.stringify(det), venc]);
+        await finHist(l.id, st === 'cancelado' ? 'cancelar' : 'atualizar', { status: l.status, valor: l.valor }, { status: st, valor: liquido }, st === 'cancelado' ? 'venda cancelada no Mercado Livre' : p.reclamacao ? 'reclamação aberta: valor retido' : 'valores do pedido mudaram', null);
+      }
+    }
+    // novas vendas entram de uma vez (uma consulta só), com o registro de criação no histórico
+    if (novos.length) {
+      const ids = await q(`insert into fin_lancamentos (empresa_id, loja, tipo, descricao, categoria_id, valor, detalhe, vencimento, competencia, status, origem, origem_ref)
+          select $1, r.loja::bigint, 'receber', r.descricao, $2, r.valor, r.detalhe, r.vencimento::date, r.competencia::date, r.status, 'ml_venda', r.ref
+          from jsonb_to_recordset($3::jsonb) r(loja text, descricao text, valor numeric, detalhe jsonb, vencimento text, competencia text, status text, ref text, pago_em text) on conflict do nothing returning id`, [empresaId, catVenda, JSON.stringify(novos)]);
+      if (ids.length) await q(`insert into fin_historico (lancamento_id, acao, depois) select unnest($1::bigint[]), 'criar', '{"automatico":"venda ML"}'::jsonb`, ['{' + ids.map((x) => x.id).join(',') + '}']);
+    }
+    await q(`update fin_lancamentos l set pago_em=coalesce(l.pago_em, l.vencimento), valor_pago=coalesce(l.valor_pago, l.valor), conta_id=coalesce(l.conta_id, (select id from fin_contas c where c.empresa_id=l.empresa_id and c.tipo='mercadopago' and c.ativo order by id limit 1))
+        where l.empresa_id=$1 and l.origem='ml_venda' and l.status='pago' and not l.editado_manual and (l.pago_em is null or l.conta_id is null)`, [empresaId]);
+  }
+  // notas de compra desta empresa: parcelas (duplicatas) viram "a pagar"
+  const [emp] = await q('select dados from empresas where id=$1', [empresaId]);
+  const cnpj = soDig(emp?.dados?.cnpj, 14);
+  if (cnpj.length === 14) {
+    const catCompra = await finCategoria(empresaId, 'cmv');
+    const compras = await q(`select c.chave, c.xml, c.resumo from nfe_compras c where c.xml like '%' || $1 || '%' and not exists (select 1 from fin_lancamentos l where l.empresa_id=$2 and l.origem='nfe_compra' and l.origem_ref like c.chave || '%')`, [cnpj, empresaId]);
+    for (const c of compras) {
+      const n = lerNfeXml(c.xml); if (!n || soDig(n.dest_doc, 14) !== cnpj) continue;
+      const dups = [...c.xml.matchAll(/<dup>([\s\S]*?)<\/dup>/g)].map(([, d]) => ({ n: tagXml(d, 'nDup'), venc: tagXml(d, 'dVenc'), valor: Number(tagXml(d, 'vDup') || 0) })).filter((d) => d.valor > 0);
+      const lista = dups.length ? dups : [{ n: '1', venc: n.emissao, valor: n.total }];
+      for (const [k, d] of lista.entries()) {
+        const [r] = await q(`insert into fin_lancamentos (empresa_id, tipo, descricao, categoria_id, valor, vencimento, competencia, status, origem, origem_ref, parcela, parcelas, pessoa, documento)
+            values ($1,'pagar',$2,$3,$4,$5,$6,'aberto','nfe_compra',$7,$8,$9,$10,$11) on conflict do nothing returning id`,
+          [empresaId, `Compra NF ${n.numero} · ${n.emit.xNome}`.slice(0, 200), catCompra, d.valor, d.venc || n.emissao, n.emissao, c.chave + ':' + (d.n || k + 1), k + 1, lista.length, n.emit.xNome, 'NF ' + n.numero]);
+        if (r) await finHist(r.id, 'criar', null, { automatico: 'nota de compra' }, null, null);
+      }
+    }
+  }
+}
+// conciliação automática: casa linha do extrato com lançamento de mesmo valor, mesma conta (ou sem conta) e data a até 3 dias, quando há só um candidato
+async function finConciliarAuto(contaId) {
+  const [c] = await q('select id, empresa_id from fin_contas where id=$1', [contaId]); let n = 0;
+  for (const x of await q(`select id, data, valor::float valor from fin_extrato where conta_id=$1 and status='pendente'`, [contaId])) {
+    const cand = await q(`select id, status from fin_lancamentos l where l.empresa_id=$1 and not l.excluido and (l.conta_id is null or l.conta_id=$2) and abs(case when l.tipo='receber' then coalesce(l.valor_pago,l.valor) else -coalesce(l.valor_pago,l.valor) end - $3) < 0.01
+        and abs(coalesce(l.pago_em, l.vencimento) - $4::date) <= 3 and l.status in ('aberto','retido','pago') and not exists (select 1 from fin_extrato y where y.lancamento_id=l.id) limit 2`, [c.empresa_id, contaId, x.valor, x.data]);
+    if (cand.length !== 1) continue;
+    if (cand[0].status !== 'pago') await q(`update fin_lancamentos set status='pago', pago_em=$2, valor_pago=$3, conta_id=$4, atualizado_em=now() where id=$1`, [cand[0].id, x.data, Math.abs(x.valor), contaId]);
+    await q(`update fin_extrato set status='conciliado', lancamento_id=$2 where id=$1`, [x.id, cand[0].id]); n++;
+  }
+  return n;
+}
 // ---------- Notas emitidas contra o CNPJ: Distribuição DF-e (NT 2014.002) e manifestação do destinatário ----------
 // Consulta em sequência (distNSU) guardando o último NSU; quando a fila esvazia (137 ou ultNSU = maxNSU), só pergunta de novo
 // depois do intervalo do Admin (mínimo 1 h + folga), para não cair no "consumo indevido" (656), que bloqueia o CNPJ por 1 hora.
@@ -1026,6 +1108,167 @@ const ROTAS = {
     }
     const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
     return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null };
+  },
+  // ---------- financeiro: contas a pagar e a receber, contas (bancos/caixas), transferências, conciliação e fluxo de caixa ----------
+  async 'GET /api/financeiro'(u, url) {
+    const emps = await q(`select e.id::text id, e.dados->>'xNome' nome, (e.dono_id=$1 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$1 and a.papel in ('dono','socio'))) pode
+        from empresas e where ${EMP_VISIVEL(1)} and coalesce(e.dados->>'tipo','cnpj') <> 'cpf' order by e.id`, [u.uid]);
+    const ids = emps.map((e) => e.id); if (!ids.length) return { empresas: [], lancamentos: [], contas: [], categorias: [] };
+    const arr = '{' + ids.join(',') + '}';
+    for (const e of emps) await finSincronizar(e.id).catch((err) => console.error('fin sync', err.message));
+    const contas = await q(`select c.id::text id, c.empresa_id::text empresa, c.nome, c.tipo, c.saldo_inicial::float saldo_inicial, c.saldo_inicial_em, c.ativo,
+        (c.saldo_inicial + coalesce((select sum(case when l.tipo='receber' then coalesce(l.valor_pago,l.valor) when l.tipo='pagar' then -coalesce(l.valor_pago,l.valor) else -l.valor end) from fin_lancamentos l where l.conta_id=c.id and l.status='pago' and not l.excluido and l.pago_em >= c.saldo_inicial_em),0)
+          + coalesce((select sum(l.valor) from fin_lancamentos l where l.conta_destino_id=c.id and l.tipo='transferencia' and l.status='pago' and not l.excluido and l.pago_em >= c.saldo_inicial_em),0))::float saldo,
+        (select max(x.data) from fin_extrato x where x.conta_id=c.id) extrato_ate, (select count(*)::int from fin_extrato x where x.conta_id=c.id and x.status='pendente') extrato_pendente
+        from fin_contas c where c.empresa_id = any($1::bigint[]) order by c.empresa_id, c.nome`, [arr]);
+    const lanc = await q(`select l.id::text id, l.empresa_id::text empresa, l.loja::text loja, l.tipo, l.descricao, l.categoria_id::text categoria, l.valor::float valor, l.detalhe, l.vencimento, l.competencia, l.status, l.pago_em, l.valor_pago::float valor_pago,
+        l.conta_id::text conta, l.conta_destino_id::text conta_destino, l.origem, l.origem_ref, l.grupo, l.parcela, l.parcelas, l.pessoa, l.documento, l.anexo_url, l.obs, l.editado_manual, l.criado_em
+        from fin_lancamentos l where not l.excluido and (l.empresa_id = any($1::bigint[]) or l.conta_destino_id in (select id from fin_contas where empresa_id = any($1::bigint[])))
+          and (l.status in ('aberto','retido') or l.vencimento > current_date - interval '400 days' or l.pago_em > current_date - interval '400 days') order by l.vencimento, l.id limit 5000`, [arr]);
+    const cats = await q(`select id::text id, empresa_id::text empresa, nome, tipo, linha_dre, ativo from fin_categorias where empresa_id is null or empresa_id = any($1::bigint[]) order by tipo, nome`, [arr]);
+    return { empresas: emps, contas, lancamentos: lanc, categorias: cats, lojas: await q(`select ml_user_id::text id, coalesce(apelido, ml_user_id::text) apelido, empresa_id::text empresa from lojas where empresa_id = any($1::bigint[])`, [arr]) };
+  },
+  async 'POST /api/financeiro/lancamento'(u, url, req) {
+    const b = await req.json();
+    if (!(await empresaDo(u.uid, b.empresa))) return { erro: 'Só o dono ou um sócio da empresa lança no financeiro.' };
+    const tipo = ['pagar', 'receber', 'transferencia'].includes(b.tipo) ? b.tipo : null; if (!tipo) return { erro: 'Tipo inválido.' };
+    const valor = Math.round(Number(String(b.valor || '').replace(',', '.')) * 100) / 100;
+    if (!(valor > 0)) return { erro: 'Informe o valor.' };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.vencimento || ''))) return { erro: 'Informe a data.' };
+    const desc = String(b.descricao || '').trim().slice(0, 200); if (desc.length < 2) return { erro: 'Informe a descrição.' };
+    const conta = b.conta ? (await q('select id, empresa_id from fin_contas where id=$1', [b.conta]))[0] : null;
+    if (b.conta && (!conta || String(conta.empresa_id) !== String(b.empresa))) return { erro: 'A conta não é desta empresa.' };
+    if (tipo === 'transferencia') {
+      const dest = (await q('select id, empresa_id from fin_contas where id=$1', [b.conta_destino]))[0];
+      if (!conta || !dest || conta.id === dest.id) return { erro: 'Escolha a conta de origem e a de destino.' };
+      if (!(await empresaDo(u.uid, dest.empresa_id))) return { erro: 'Você não mexe na empresa da conta de destino.' };
+    }
+    const n = tipo === 'transferencia' ? 1 : Math.max(1, Math.min(120, Number(b.repetir || 1)));
+    const grupo = n > 1 ? crypto.randomUUID() : null, ids = [];
+    for (let k = 0; k < n; k++) {
+      const d = new Date(b.vencimento + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + k * (b.frequencia === 'anual' ? 12 : b.frequencia === 'semanal' ? 0 : 1)); if (b.frequencia === 'semanal') d.setUTCDate(d.getUTCDate() + 7 * k);
+      const pago = tipo === 'transferencia' || (b.pago && k === 0);
+      const [r] = await q(`insert into fin_lancamentos (empresa_id, loja, tipo, descricao, categoria_id, valor, vencimento, competencia, status, pago_em, valor_pago, conta_id, conta_destino_id, origem, grupo, parcela, parcelas, pessoa, documento, anexo_url, obs, criado_por)
+          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'manual',$14,$15,$16,$17,$18,$19,$20,$21) returning id::text id`,
+        [b.empresa, b.loja || null, tipo, n > 1 ? `${desc} (${k + 1}/${n})` : desc, b.categoria || null, valor, d.toISOString().slice(0, 10), b.competencia || null, pago ? 'pago' : 'aberto', pago ? (b.pago_em || d.toISOString().slice(0, 10)) : null, pago ? valor : null,
+          b.conta || null, tipo === 'transferencia' ? b.conta_destino : null, grupo, n > 1 ? k + 1 : null, n > 1 ? n : null, String(b.pessoa || '').slice(0, 120) || null, String(b.documento || '').slice(0, 80) || null, String(b.anexo_url || '').slice(0, 500) || null, String(b.obs || '').slice(0, 500) || null, u.uid]);
+      await finHist(r.id, 'criar', null, null, null, u.uid); ids.push(r.id);
+    }
+    return { ok: true, ids };
+  },
+  // alterar, dar baixa, estornar, excluir (lançamentos manuais e automáticos); "aplicar" = esta ou esta e as próximas do grupo
+  async 'POST /api/financeiro/acao'(u, url, req) {
+    const b = await req.json();
+    const [l] = await q('select * from fin_lancamentos where id=$1 and not excluido', [b.id]);
+    if (!l || !(await empresaDo(u.uid, l.empresa_id))) return { erro: 'Lançamento não encontrado ou sem permissão.' };
+    const alvo = b.aplicar === 'proximas' && l.grupo ? await q('select * from fin_lancamentos where grupo=$1 and not excluido and vencimento >= $2 order by vencimento', [l.grupo, l.vencimento]) : [l];
+    const motivo = String(b.motivo || '').slice(0, 300) || null;
+    for (const x of alvo) {
+      const antes = { valor: x.valor, vencimento: x.vencimento, status: x.status, descricao: x.descricao, categoria_id: x.categoria_id, conta_id: x.conta_id, pago_em: x.pago_em, valor_pago: x.valor_pago };
+      if (b.acao === 'excluir') { await q('update fin_lancamentos set excluido=true, atualizado_em=now() where id=$1', [x.id]); await finHist(x.id, 'excluir', antes, null, motivo, u.uid); continue; }
+      if (b.acao === 'baixar') {
+        const vp = b.valor_pago ? Math.round(Number(String(b.valor_pago).replace(',', '.')) * 100) / 100 : Number(x.valor);
+        if (!b.conta && !x.conta_id) return { erro: 'Escolha a conta em que o dinheiro entrou ou saiu.' };
+        await q(`update fin_lancamentos set status='pago', pago_em=$2, valor_pago=$3, conta_id=coalesce($4, conta_id), editado_manual=true, atualizado_em=now() where id=$1`, [x.id, b.pago_em || new Date().toISOString().slice(0, 10), vp, b.conta || null]);
+        await finHist(x.id, 'baixar', antes, { pago_em: b.pago_em, valor_pago: vp, conta_id: b.conta }, motivo, u.uid); continue;
+      }
+      if (b.acao === 'estornar') { await q(`update fin_lancamentos set status='aberto', pago_em=null, valor_pago=null, editado_manual=true, atualizado_em=now() where id=$1`, [x.id]); await q('update fin_extrato set lancamento_id=null, status=\'pendente\' where lancamento_id=$1', [x.id]); await finHist(x.id, 'estornar', antes, null, motivo, u.uid); continue; }
+      if (b.acao === 'editar') {
+        const c = b.campos || {}, sets = [], vals = [x.id];
+        const add = (col, v) => { vals.push(v); sets.push(`${col}=$${vals.length}`); };
+        if (c.descricao !== undefined && alvo.length === 1) add('descricao', String(c.descricao).slice(0, 200));
+        if (c.valor !== undefined) { const v = Math.round(Number(String(c.valor).replace(',', '.')) * 100) / 100; if (!(v > 0)) return { erro: 'Valor inválido.' }; add('valor', v); }
+        if (c.vencimento && alvo.length === 1) add('vencimento', c.vencimento);
+        if (c.categoria !== undefined) add('categoria_id', c.categoria || null);
+        if (c.conta !== undefined) add('conta_id', c.conta || null);
+        for (const k of ['pessoa', 'documento', 'anexo_url', 'obs']) if (c[k] !== undefined) add(k, String(c[k]).slice(0, 500) || null);
+        if (!sets.length) return { erro: 'Nada para alterar.' };
+        await q(`update fin_lancamentos set ${sets.join(', ')}, editado_manual=true, atualizado_em=now() where id=$1`, vals);
+        await finHist(x.id, 'editar', antes, c, motivo, u.uid); continue;
+      }
+      return { erro: 'Ação inválida.' };
+    }
+    return { ok: true, afetados: alvo.length };
+  },
+  async 'GET /api/financeiro/historico'(u, url) {
+    const [l] = await q(`select l.id, l.empresa_id from fin_lancamentos l join empresas e on e.id=l.empresa_id where l.id=$1 and ${EMP_VISIVEL(2)}`, [url.searchParams.get('id'), u.uid]);
+    if (!l) return [];
+    return q(`select h.acao, h.antes, h.depois, h.motivo, h.em, us.email por from fin_historico h left join usuarios us on us.id=h.usuario_id where h.lancamento_id=$1 order by h.id desc`, [l.id]);
+  },
+  async 'POST /api/financeiro/conta'(u, url, req) {
+    const b = await req.json();
+    if (!(await empresaDo(u.uid, b.empresa))) return { erro: 'Só o dono ou um sócio da empresa cria contas.' };
+    const nome = String(b.nome || '').trim().slice(0, 80); if (nome.length < 2) return { erro: 'Dê um nome à conta.' };
+    const tipo = ['mercadopago', 'banco', 'caixa', 'cartao'].includes(b.tipo) ? b.tipo : 'banco';
+    const si = Math.round(Number(String(b.saldo_inicial || 0).replace(',', '.')) * 100) / 100;
+    if (b.id) { await q('update fin_contas set nome=$2, tipo=$3, saldo_inicial=$4, saldo_inicial_em=$5, ativo=$6 where id=$1 and empresa_id=$7', [b.id, nome, tipo, si, b.saldo_inicial_em || new Date().toISOString().slice(0, 10), b.ativo !== false, b.empresa]); return { ok: true }; }
+    const [r] = await q('insert into fin_contas (empresa_id, nome, tipo, saldo_inicial, saldo_inicial_em) values ($1,$2,$3,$4,$5) returning id::text id', [b.empresa, nome, tipo, si, b.saldo_inicial_em || new Date().toISOString().slice(0, 10)]);
+    return { ok: true, id: r.id };
+  },
+  async 'POST /api/financeiro/categoria'(u, url, req) {
+    const b = await req.json();
+    if (!(await empresaDo(u.uid, b.empresa))) return { erro: 'Só o dono ou um sócio cria categorias.' };
+    const nome = String(b.nome || '').trim().slice(0, 80); if (nome.length < 2) return { erro: 'Nome da categoria.' };
+    const [r] = await q('insert into fin_categorias (empresa_id, nome, tipo, linha_dre) values ($1,$2,$3,$4) returning id::text id', [b.empresa, nome, b.tipo === 'receita' ? 'receita' : 'despesa', String(b.linha_dre || 'outras_despesas').slice(0, 40)]);
+    return { ok: true, id: r.id };
+  },
+  // extrato do banco (OFX ou CSV data;descrição;valor) para conciliar
+  async 'POST /api/financeiro/extrato'(u, url, req) {
+    const b = await req.json();
+    const [c] = await q('select id, empresa_id from fin_contas where id=$1', [b.conta]);
+    if (!c || !(await empresaDo(u.uid, c.empresa_id))) return { erro: 'Conta não encontrada.' };
+    const txt = String(b.texto || '').slice(0, 5e6); const linhas = [];
+    if (/<STMTTRN>/i.test(txt)) {
+      for (const m of txt.matchAll(/<STMTTRN>([\s\S]*?)(?:<\/STMTTRN>|(?=<STMTTRN>)|<\/BANKTRANLIST>)/gi)) {
+        const g = (t) => ((m[1].match(new RegExp(`<${t}>([^<\\r\\n]*)`, 'i')) || [])[1] || '').trim();
+        const d = g('DTPOSTED'); if (!/^\d{8}/.test(d)) continue;
+        linhas.push({ data: `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`, valor: Number(g('TRNAMT').replace(',', '.')), descricao: (g('MEMO') || g('NAME')).slice(0, 200), fitid: g('FITID') || null });
+      }
+    } else {
+      for (const ln of txt.split(/\r?\n/).slice(0, 5000)) {
+        const p = ln.split(/;|\t/); if (p.length < 3) continue;
+        const dm = p[0].trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/) || p[0].trim().match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!dm) continue;
+        const data = dm[0].includes('/') ? `${dm[3]}-${dm[2]}-${dm[1]}` : dm[0];
+        const v = Number(p[2].trim().replace(/\./g, '').replace(',', '.')); if (!Number.isFinite(v)) continue;
+        linhas.push({ data, valor: v, descricao: p[1].trim().slice(0, 200), fitid: null });
+      }
+    }
+    if (!linhas.length) return { erro: 'Não encontrei lançamentos no arquivo (OFX, ou CSV com data;descrição;valor).' };
+    let novos = 0;
+    for (const x of linhas) {
+      const fit = x.fitid || `${x.data}|${x.valor}|${x.descricao}`;
+      novos += (await q(`insert into fin_extrato (conta_id, data, valor, descricao, fitid) values ($1,$2,$3,$4,$5) on conflict (conta_id, fitid) do nothing returning 1`, [c.id, x.data, x.valor, x.descricao, fit])).length;
+    }
+    const auto = await finConciliarAuto(c.id);
+    return { ok: true, lidos: linhas.length, novos, conciliados: auto };
+  },
+  async 'GET /api/financeiro/extrato'(u, url) {
+    const [c] = await q('select id, empresa_id from fin_contas where id=$1', [url.searchParams.get('conta')]);
+    if (!c || !(await q(`select 1 from empresas e where e.id=$1 and ${EMP_VISIVEL(2)}`, [c.empresa_id, u.uid])).length) return { erro: 'Conta não encontrada.' };
+    const ext = await q(`select x.id::text id, x.data, x.valor::float valor, x.descricao, x.status, x.lancamento_id::text lancamento, l.descricao lanc_desc from fin_extrato x left join fin_lancamentos l on l.id=x.lancamento_id where x.conta_id=$1 order by x.data desc, x.id desc limit 500`, [c.id]);
+    // sugestões: lançamento aberto (ou pago nesta conta sem extrato) com mesmo valor e data a até 5 dias
+    const sug = await q(`select x.id::text extrato, l.id::text lancamento, l.descricao, l.vencimento, l.valor::float valor, l.tipo from fin_extrato x join fin_lancamentos l on not l.excluido and l.empresa_id=$2
+        and abs(case when l.tipo='receber' then l.valor else -l.valor end - x.valor) < 0.01 and abs(l.vencimento - x.data) <= 5 and (l.status in ('aberto','retido') or (l.status='pago' and l.conta_id=x.conta_id))
+        and not exists (select 1 from fin_extrato y where y.lancamento_id=l.id) where x.conta_id=$1 and x.status='pendente' order by x.id`, [c.id, c.empresa_id]);
+    return { extrato: ext, sugestoes: sug };
+  },
+  async 'POST /api/financeiro/conciliar'(u, url, req) {
+    const b = await req.json();
+    const [x] = await q('select x.*, c.empresa_id from fin_extrato x join fin_contas c on c.id=x.conta_id where x.id=$1', [b.extrato]);
+    if (!x || !(await empresaDo(u.uid, x.empresa_id))) return { erro: 'Linha do extrato não encontrada.' };
+    if (b.acao === 'ignorar') { await q(`update fin_extrato set status='ignorado' where id=$1`, [x.id]); return { ok: true }; }
+    if (b.acao === 'desfazer') { await q(`update fin_extrato set status='pendente', lancamento_id=null where id=$1`, [x.id]); return { ok: true }; }
+    let lid = b.lancamento;
+    if (b.acao === 'criar') { // cria o lançamento a partir da linha do extrato, já pago
+      const [r] = await q(`insert into fin_lancamentos (empresa_id, tipo, descricao, categoria_id, valor, vencimento, status, pago_em, valor_pago, conta_id, origem, origem_ref, criado_por)
+          values ($1,$2,$3,$4,$5,$6,'pago',$6,$5,$7,'extrato',$8,$9) returning id`, [x.empresa_id, Number(x.valor) >= 0 ? 'receber' : 'pagar', String(b.descricao || x.descricao || 'Extrato').slice(0, 200), b.categoria || null, Math.abs(Number(x.valor)), x.data, x.conta_id, 'x' + x.id, u.uid]);
+      lid = r.id; await finHist(lid, 'criar', null, { de_extrato: String(x.id) }, null, u.uid);
+    }
+    const [l] = await q('select * from fin_lancamentos where id=$1 and empresa_id=$2 and not excluido', [lid, x.empresa_id]);
+    if (!l) return { erro: 'Lançamento não encontrado.' };
+    if (l.status !== 'pago') { await q(`update fin_lancamentos set status='pago', pago_em=$2, valor_pago=$3, conta_id=$4, atualizado_em=now() where id=$1`, [l.id, x.data, Math.abs(Number(x.valor)), x.conta_id]); await finHist(l.id, 'baixar', null, { pelo_extrato: String(x.id) }, null, u.uid); }
+    await q(`update fin_extrato set status='conciliado', lancamento_id=$2 where id=$1`, [x.id, l.id]);
+    return { ok: true };
   },
   // notas emitidas contra o CNPJ das empresas que a pessoa vê
   async 'GET /api/dfe'(u) {
