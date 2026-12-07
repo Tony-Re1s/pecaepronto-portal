@@ -296,19 +296,53 @@ const TELAS = {
     </tbody></table></div></div>`;
   },
   async analise() {
-    const dias = window.__DIAS || 90;
-    const r = await api('/api/analise?dias=' + dias);
-    const max = Math.max(1, ...r.porDia.map((d) => Number(d.faturamento)));
-    return `<div><h1>Análise de vendas e frete</h1><div class="sub-titulo">O que vende, quanto custa o frete e onde está o dinheiro.</div></div>
-    ${filtroDias(dias)}
-    <div class="bloco"><h2>Faturamento por dia</h2>${r.porDia.length ? `<div class="barras">${r.porDia.map((d) => `<div class="barra" title="${esc(d.dia)}: ${brl(d.faturamento)} (${d.pedidos} pedidos)"><span style="height:${Math.round((Number(d.faturamento) / max) * 100)}%"></span></div>`).join('')}</div>
-      <div class="legenda"><span>${esc(r.porDia[0].dia)}</span><span>${esc(r.porDia[r.porDia.length - 1].dia)}</span></div>` : `<div class="vazio">Sem vendas no período. ${semDados()}</div>`}</div>
-    <div class="grade2"><div class="bloco"><h2>Por anúncio</h2><div class="tabela"><table><thead><tr><th>Anúncio</th><th>Qtd</th><th>Faturamento</th><th>Tarifas</th><th>Frete médio</th></tr></thead><tbody>
-      ${r.porItem.map((i) => `<tr><td>${esc(i.titulo)}<br><small>${esc(i.item)} · ${esc(i.sku || '')}</small></td><td>${n(i.qtd)}</td><td>${brl(i.faturamento)}</td><td>${brl(i.tarifas)}</td><td>${brl(i.frete_medio)}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">—</td></tr>'}
+    const dias = window.__DIAS || 90, sim = !!window.__SIM, topN = window.__TOPN || 30, ordem = window.__ORDEM || 'faturamento', busca = (window.__BUSCA || '').toLowerCase();
+    const [ad, vd] = await Promise.all([api('/api/anuncios'), sim ? Promise.resolve(null) : api('/api/vendas?dias=' + dias)]);
+    const itensCad = ad.itens || [];
+    const r = montarAnalise(sim ? pedidosSimulados(itensCad, dias) : (vd.pedidos || []), itensCad, dias, sim);
+    const s = r.resumo, rk = r.ranking || [];
+    const filtra = (l) => (busca ? l.filter((x) => [x.titulo, x.item, x.sku, x.codigo, x.chave, x.exemplo].some((v) => String(v || '').toLowerCase().includes(busca))) : l);
+    const ORD = { faturamento: (a, b) => b.faturamento - a.faturamento, qtd: (a, b) => b.qtd - a.qtd, lucro: (a, b) => (b.lucro ?? -1e9) - (a.lucro ?? -1e9), ultima: (a, b) => String(b.ultima).localeCompare(String(a.ultima)), frequencia: (a, b) => (a.intervalo_medio ?? 1e9) - (b.intervalo_medio ?? 1e9), parado: (a, b) => b.dias_sem_vender - a.dias_sem_vender };
+    const lista = filtra([...rk].sort(ORD[ordem] || ORD.faturamento));
+    const mostra = topN ? lista.slice(0, topN) : lista;
+    const abc = (c) => `<span class="pill ${c === 'A' ? 'ok' : c === 'B' ? 'alerta' : ''}">${c}</span>`;
+    const dd = (x) => (x ? new Date(x).toLocaleDateString('pt-BR') : '—');
+    const barrasV = (l, rot) => { const max = Math.max(1, ...l.map((d) => Number(d.faturamento))); return l.length ? `<div class="barras">${l.map((d) => `<div class="barra" title="${esc(rot(d))}: ${brl(d.faturamento)} · ${n(d.pedidos)} pedidos"><span style="height:${Math.round((Number(d.faturamento) / max) * 100)}%"></span></div>`).join('')}</div><div class="legenda"><span>${esc(rot(l[0]))}</span><span>${esc(rot(l[l.length - 1]))}</span></div>` : '<div class="vazio">Sem vendas no período.</div>'; };
+    const mes = (d) => { const [a, m] = String(d.chave).split('-'); return m + '/' + a; };
+    return `<div><h1>Análise de vendas</h1><div class="sub-titulo">Ranking por anúncio e por produto, frequência, última venda e curva ABC. Lucro = venda − tarifa do ML − frete pago (rateado no pedido) − custo do fornecedor.</div></div>
+    ${sim ? '<div class="aviso"><strong>Simulação:</strong> cerca de 100 vendas de exemplo sobre os seus anúncios reais, só para ver a tela. Nada foi gravado no banco nem enviado ao Mercado Livre.</div>' : ''}
+    <div class="bloco filtros"><label>Período <select id="sel-dias">${[7, 30, 90, 180, 365].map((x) => `<option value="${x}" ${x === dias ? 'selected' : ''}>${x} dias</option>`).join('')}</select></label>
+      <label>Dados <select id="sel-sim"><option value="">reais</option><option value="1" ${sim ? 'selected' : ''}>simulação (exemplo)</option></select></label>
+      <label>Mostrar <select id="sel-top">${[[10, 'top 10'], [20, 'top 20'], [30, 'top 30'], [50, 'top 50'], [0, 'todos']].map(([v, t]) => `<option value="${v}" ${v === topN ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Ordenar por <select id="sel-ordem">${[['faturamento', 'faturamento'], ['qtd', 'unidades'], ['lucro', 'lucro'], ['ultima', 'venda mais recente'], ['frequencia', 'frequência'], ['parado', 'mais tempo sem vender']].map(([v, t]) => `<option value="${v}" ${v === ordem ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Buscar <input id="busca-an" value="${esc(window.__BUSCA || '')}" placeholder="título, MLB, SKU ou código" size="28"></label></div>
+    <div class="grade">
+      <div class="kpi"><span>Unidades vendidas</span><strong>${n(s.unidades)}</strong><small>${n(s.pedidos)} pedidos · ${n(s.cancelados)} cancelados</small></div>
+      <div class="kpi"><span>Faturamento</span><strong>${brl(s.faturamento)}</strong><small>ticket médio ${brl(s.ticket)}</small></div>
+      <div class="kpi"><span>Tarifas + frete</span><strong>${brl(s.tarifas + s.frete)}</strong><small>tarifas ${brl(s.tarifas)} · frete ${brl(s.frete)}</small></div>
+      <div class="kpi"><span>Lucro</span><strong>${brl(s.lucro ?? s.lucro_parcial)}</strong><small>${s.itens_sem_custo ? `<span class="pill alerta">${n(s.itens_sem_custo)} itens sem custo</span>` : (s.faturamento ? pct((s.lucro ?? 0) / s.faturamento) + ' do faturamento' : '—')}</small></div>
+      <div class="kpi"><span>Anúncios com venda</span><strong>${n(s.anuncios_com_venda)}</strong><small>de ${n(s.anuncios_total)} · ${n(s.anuncios_ativos)} ativos</small></div>
+      <div class="kpi"><span>Curva ABC</span><strong>${n(s.curva.A)} · ${n(s.curva.B)} · ${n(s.curva.C)}</strong><small>A = 80% do faturamento</small></div>
+    </div>
+    <div class="bloco"><h2>Ranking por anúncio</h2><div class="sub-titulo">${n(mostra.length)} de ${n(lista.length)} anúncios com venda no período.</div><div class="tabela"><table><thead><tr><th>#</th><th>Anúncio</th><th>ABC</th><th>Unid.</th><th>Pedidos</th><th>Faturamento</th><th>Lucro</th><th>Margem</th><th>Total desde a criação</th><th>Última venda</th><th>Dias sem vender</th><th>Intervalo médio</th><th>Por mês</th></tr></thead><tbody>
+      ${mostra.map((x, k) => `<tr><td>${k + 1}</td><td>${x.permalink && !sim ? `<a href="${esc(x.permalink)}" target="_blank" rel="noopener">${esc(x.titulo)}</a>` : esc(x.titulo)}<br><small>${esc(x.item)} · ${esc(x.sku || 'sem SKU')}${x.codigo ? ' · cód. ' + esc(x.codigo) : ''} · ${x.tipo === 'gold_pro' ? 'Premium' : x.tipo === 'gold_special' ? 'Clássico' : esc(x.tipo || '')}</small></td>
+        <td>${abc(x.abc)}<br><small>${String(x.participacao).replace('.', ',')}%</small></td><td>${n(x.qtd)}</td><td>${n(x.pedidos)}</td><td>${brl(x.faturamento)}</td><td>${x.lucro == null ? '<span class="pill alerta">sem custo</span>' : brl(x.lucro)}</td><td>${x.margem_pct == null ? '—' : String(x.margem_pct).replace('.', ',') + '%'}</td>
+        <td>${x.vendidos_total == null ? '—' : n(x.vendidos_total)}</td><td>${dd(x.ultima)}</td><td>${n(x.dias_sem_vender)}</td><td>${x.intervalo_medio == null ? '1 venda' : 'a cada ' + String(x.intervalo_medio).replace('.', ',') + ' dias'}</td><td>${String(x.por_mes).replace('.', ',')}</td></tr>`).join('') || `<tr><td colspan="13" class="vazio">Nenhuma venda no período. ${sim ? '' : 'Use “Dados: simulação” para ver um exemplo. ' + semDados()}</td></tr>`}
     </tbody></table></div></div>
-    <div class="bloco"><h2>Frete pago pelo vendedor</h2><div class="tabela"><table><thead><tr><th>Faixa</th><th>Pedidos</th><th>Ticket médio</th></tr></thead><tbody>
-      ${r.porFaixa.map((f) => `<tr><td>${esc(f.faixa)}</td><td>${n(f.pedidos)}</td><td>${brl(f.ticket)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">—</td></tr>'}
-    </tbody></table></div><div class="sub-titulo">Abaixo de R$ 79 o frete é por conta do comprador; acima, o ML cobra do vendedor conforme o peso.</div></div></div>`;
+    <div class="bloco"><h2>Ranking por produto</h2><div class="sub-titulo">Soma todos os anúncios da mesma peça (Clássico, Premium e variações), pelo código do fornecedor; sem código, pelo SKU; sem SKU, pelo MLB.</div><div class="tabela"><table><thead><tr><th>#</th><th>Produto</th><th>Anúncios</th><th>Unid.</th><th>Pedidos</th><th>Faturamento</th><th>Lucro</th><th>Última venda</th></tr></thead><tbody>
+      ${(topN ? filtra(r.porProduto).slice(0, topN) : filtra(r.porProduto)).map((p, k) => `<tr><td>${k + 1}</td><td>${esc(p.chave)} <small>(${esc(p.tipo_chave)})</small><br><small>${esc(p.exemplo)}</small></td><td>${n(p.anuncios)}</td><td>${n(p.qtd)}</td><td>${n(p.pedidos)}</td><td>${brl(p.faturamento)}</td><td>${p.lucro == null ? '<span class="pill alerta">sem custo</span>' : brl(p.lucro)}</td><td>${dd(p.ultima)}</td></tr>`).join('') || '<tr><td colspan="8" class="vazio">—</td></tr>'}
+    </tbody></table></div></div>
+    <div class="grade2">
+      <div class="bloco"><h2>Faturamento por dia</h2>${barrasV(r.porDia.map((d) => ({ ...d, chave: d.dia })), (d) => d.chave.split('-').reverse().join('/'))}</div>
+      <div class="bloco"><h2>Por mês</h2>${r.porMes.length ? barrasH(r.porMes.map((m) => ({ t: mes(m) + ' · ' + n(m.unidades) + ' unid.', v: m.faturamento })), brl) : '<div class="vazio">—</div>'}</div>
+      <div class="bloco"><h2>Por dia da semana</h2>${barrasH(r.porSemana.map((d) => ({ t: d.chave + ' · ' + n(d.pedidos) + ' pedidos', v: d.faturamento })), brl)}</div>
+      <div class="bloco"><h2>Frete pago pelo vendedor</h2><div class="tabela"><table><thead><tr><th>Faixa</th><th>Pedidos</th><th>Ticket médio</th></tr></thead><tbody>
+        ${r.porFaixa.map((f) => `<tr><td>${esc(f.faixa)}</td><td>${n(f.pedidos)}</td><td>${brl(f.ticket)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">—</td></tr>'}
+      </tbody></table></div><small>Abaixo de R$ 79 o frete é por conta do comprador; acima, o ML cobra do vendedor conforme o peso.</small></div>
+    </div>
+    <div class="bloco"><h2>Anúncios ativos sem venda no período</h2><div class="sub-titulo">${n(r.parados.length)} anúncio(s), os mais antigos primeiro.${r.parados.length ? '' : ' (Hoje os anúncios da loja estão pausados, então esta lista fica vazia.)'}</div><div class="tabela"><table><thead><tr><th>Anúncio</th><th>Preço</th><th>Estoque</th><th>Total vendido</th><th>No ar há</th></tr></thead><tbody>
+      ${(topN ? r.parados.slice(0, topN) : r.parados).map((x) => `<tr><td>${esc(x.titulo)}<br><small>${esc(x.item)} · ${esc(x.sku || 'sem SKU')}</small></td><td>${brl(x.preco)}</td><td>${n(x.estoque)}</td><td>${n(x.vendidos_total)}</td><td>${x.dias_no_ar == null ? '—' : n(x.dias_no_ar) + ' dias'}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">—</td></tr>'}
+    </tbody></table></div></div>`;
   },
   async expedicao() {
     const l = await api('/api/expedicao');
@@ -744,6 +778,80 @@ document.addEventListener('click', async (ev) => {
 
 
 // ===================== apoio das telas de operação =====================
+// ---------- análise de vendas (calculada no navegador a partir de /api/vendas e /api/anuncios) ----------
+function sorteio(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+// ~100 pedidos de exemplo sobre os anúncios reais: poucos anúncios vendem muito (curva parecida com a real), 5% cancelados.
+function pedidosSimulados(itens, dias) {
+  const base = itens.filter((i) => Number(i.preco) > 0).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  if (!base.length) return [];
+  const rnd = sorteio(Number(new Date().toISOString().slice(0, 10).replace(/-/g, '')));
+  const escolhidos = []; const vistos = new Set();
+  while (escolhidos.length < Math.min(45, base.length)) { const i = base[Math.floor(rnd() * base.length)]; if (!vistos.has(i.id)) { vistos.add(i.id); escolhidos.push(i); } }
+  const pesos = escolhidos.map((_, k) => 1 / Math.pow(k + 1, 1.1)); const tot = pesos.reduce((a, b) => a + b, 0);
+  const pega = () => { let r = rnd() * tot; for (let k = 0; k < pesos.length; k++) { r -= pesos[k]; if (r <= 0) return escolhidos[k]; } return escolhidos[0]; };
+  const n = 95 + Math.floor(rnd() * 11), agora = Date.now(), out = [];
+  for (let k = 0; k < n; k++) {
+    const it = pega(), qtd = rnd() < 0.85 ? 1 : 2, unit = Number(it.preco), total = Math.round(unit * qtd * 100) / 100;
+    const pctT = it.tipo_anuncio === 'gold_pro' ? 0.17 : 0.12;
+    const quando = new Date(agora - Math.pow(rnd(), 1.2) * dias * 86400e3);
+    out.push({ id: 'SIM-' + String(k + 1).padStart(3, '0'), criado: quando.toISOString(), status: rnd() < 0.05 ? 'cancelled' : 'paid', total, tarifa: Math.round(total * pctT * 100) / 100,
+      frete_vendedor: total >= 79 ? Math.round((17 + rnd() * 14) * 100) / 100 : 0,       itens: [{ id: it.id, titulo: it.titulo, sku: it.sku, qtd, unit, tarifa: Math.round(unit * pctT * 100) / 100 }] });
+  }
+  return out.sort((a, b) => a.criado.localeCompare(b.criado));
+}
+function montarAnalise(peds, itens, dias, simulado) {
+  const r2 = (x) => Math.round(x * 100) / 100, DIA = 86400e3, agora = Date.now();
+  const cad = {}; for (const i of itens) cad[i.id] = i;
+  const ok = peds.filter((p) => p.status !== 'cancelled');
+  const porAn = {};
+  let unidades = 0, fat = 0, tar = 0, fre = 0, cus = 0, semCusto = 0;
+  for (const p of ok) {
+    const fretePed = Number(p.frete_vendedor || 0), totPed = (p.itens || []).reduce((s, i) => s + Number(i.qtd || 1) * Number(i.unit || 0), 0) || 1;
+    fre += fretePed;
+    for (const i of p.itens || []) {
+      const qtd = Number(i.qtd || 1), venda = qtd * Number(i.unit || 0), tarifa = qtd * Number(i.tarifa || 0), frete = fretePed * (venda / totPed);
+      const ref = cad[i.id], ci = ref && ref.custo != null ? { custo: Number(ref.custo), codigo: ref.codigo } : null, custo = ci ? ci.custo * qtd : null;
+      if (custo == null) semCusto++;
+      unidades += qtd; fat += venda; tar += tarifa; cus += custo || 0;
+      const a = porAn[i.id] || (porAn[i.id] = { item: i.id, titulo: i.titulo || cad[i.id]?.titulo, sku: i.sku || cad[i.id]?.sku, codigo: ci ? ci.codigo : null, qtd: 0, pedidos: 0, faturamento: 0, tarifas: 0, frete: 0, custo: 0, sem_custo: false, datas: [] });
+      a.qtd += qtd; a.pedidos++; a.faturamento += venda; a.tarifas += tarifa; a.frete += frete; a.custo += custo || 0; if (custo == null) a.sem_custo = true; a.datas.push(p.criado);
+    }
+  }
+  const ranking = Object.values(porAn).map((a) => {
+    const ds = a.datas.map((d) => new Date(d).getTime()).sort((x, y) => x - y), ult = ds[ds.length - 1], pri = ds[0];
+    const c = cad[a.item] || {};
+    const lucro = a.faturamento - a.tarifas - a.frete - a.custo;
+    return { item: a.item, titulo: a.titulo, sku: a.sku, codigo: a.codigo, tipo: c.tipo_anuncio, status: c.status, preco: c.preco, permalink: c.permalink,
+      qtd: a.qtd, pedidos: a.pedidos, faturamento: r2(a.faturamento), tarifas: r2(a.tarifas), frete: r2(a.frete), custo: a.sem_custo ? null : r2(a.custo), lucro: a.sem_custo ? null : r2(lucro),
+      margem_pct: a.sem_custo || !a.faturamento ? null : Math.round((lucro / a.faturamento) * 1000) / 10,
+      vendidos_total: simulado ? a.qtd : (c.vendidos ?? null), primeira: new Date(pri).toISOString(), ultima: new Date(ult).toISOString(), dias_sem_vender: Math.floor((agora - ult) / DIA),
+      intervalo_medio: ds.length > 1 ? Math.round(((ult - pri) / DIA / (ds.length - 1)) * 10) / 10 : null, por_mes: Math.round((a.qtd / (dias / 30)) * 10) / 10 };
+  }).sort((x, y) => y.faturamento - x.faturamento);
+  let acum = 0; for (const x of ranking) { acum += x.faturamento; x.participacao = fat ? Math.round((x.faturamento / fat) * 1000) / 10 : 0; x.abc = !fat || acum / fat <= 0.8 ? 'A' : acum / fat <= 0.95 ? 'B' : 'C'; }
+  const prod = {};
+  for (const x of ranking) {
+    const k = x.codigo || x.sku || x.item, p = prod[k] || (prod[k] = { chave: k, tipo_chave: x.codigo ? 'código' : x.sku ? 'SKU' : 'MLB', anuncios: 0, qtd: 0, pedidos: 0, faturamento: 0, lucro: 0, sem_custo: false, ultima: x.ultima, exemplo: x.titulo });
+    p.anuncios++; p.qtd += x.qtd; p.pedidos += x.pedidos; p.faturamento = r2(p.faturamento + x.faturamento); if (x.lucro == null) p.sem_custo = true; else p.lucro = r2(p.lucro + x.lucro); if (x.ultima > p.ultima) p.ultima = x.ultima;
+  }
+  const porProduto = Object.values(prod).map((p) => ({ ...p, lucro: p.sem_custo ? null : p.lucro })).sort((a, b) => b.faturamento - a.faturamento);
+  const fmtMes = (d) => new Date(d).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 7), fmtDia = (d) => new Date(d).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+  const agrega = (f) => { const m = {}; for (const p of ok) { const k = f(p.criado); const o = m[k] || (m[k] = { chave: k, pedidos: 0, unidades: 0, faturamento: 0 }); o.pedidos++; o.unidades += (p.itens || []).reduce((s, i) => s + Number(i.qtd || 1), 0); o.faturamento = r2(o.faturamento + Number(p.total || 0)); } return Object.values(m).sort((a, b) => String(a.chave).localeCompare(String(b.chave))); };
+  const NOMES = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+  const semana = NOMES.map((nome, k) => ({ chave: nome, pedidos: 0, unidades: 0, faturamento: 0, k }));
+  for (const p of ok) { const d = new Date(new Date(p.criado).toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' })).getDay(); const o = semana[d]; o.pedidos++; o.unidades += (p.itens || []).reduce((s, i) => s + Number(i.qtd || 1), 0); o.faturamento = r2(o.faturamento + Number(p.total || 0)); }
+  const vendeu = new Set(Object.keys(porAn));
+  const parados = itens.filter((i) => i.status === 'active' && !vendeu.has(i.id)).map((i) => ({ item: i.id, titulo: i.titulo, sku: i.sku, preco: i.preco, estoque: i.estoque, vendidos_total: i.vendidos, dias_no_ar: i.criado ? Math.floor((agora - new Date(i.criado).getTime()) / DIA) : null })).sort((a, b) => (b.dias_no_ar ?? 0) - (a.dias_no_ar ?? 0)).slice(0, 500);
+  const porFaixa = {}; for (const p of ok) { const f = p.frete_vendedor == null ? 'sem dado' : Number(p.frete_vendedor) === 0 ? 'R$ 0' : p.frete_vendedor < 20 ? 'até R$ 20' : p.frete_vendedor < 35 ? 'R$ 20–35' : p.frete_vendedor < 60 ? 'R$ 35–60' : 'acima de R$ 60'; const o = porFaixa[f] || (porFaixa[f] = { faixa: f, pedidos: 0, soma: 0 }); o.pedidos++; o.soma += Number(p.total || 0); }
+  const lucro = fat - tar - fre - cus;
+  return {
+    resumo: { pedidos: ok.length, cancelados: peds.length - ok.length, unidades, faturamento: r2(fat), tarifas: r2(tar), frete: r2(fre), custo: r2(cus), lucro: semCusto ? null : r2(lucro), lucro_parcial: r2(lucro), itens_sem_custo: semCusto,
+      ticket: ok.length ? r2(fat / ok.length) : 0, anuncios_com_venda: ranking.length, anuncios_ativos: itens.filter((i) => i.status === 'active').length, anuncios_total: itens.length,
+      curva: { A: ranking.filter((x) => x.abc === 'A').length, B: ranking.filter((x) => x.abc === 'B').length, C: ranking.filter((x) => x.abc === 'C').length } },
+    ranking, porProduto, porMes: agrega(fmtMes), porDia: agrega(fmtDia).map((d) => ({ dia: d.chave, pedidos: d.pedidos, faturamento: d.faturamento })), porSemana: semana, parados,
+    porFaixa: Object.values(porFaixa).map((f) => ({ faixa: f.faixa, pedidos: f.pedidos, ticket: r2(f.soma / f.pedidos) })).sort((a, b) => b.pedidos - a.pedidos),
+  };
+}
+
 const brl = (x) => (x === null || x === undefined || x === '' ? '—' : Number(x).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
 const pct = (x) => (Number.isFinite(x) ? (x * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%' : '—');
 const https = (u) => String(u || '').replace(/^http:\/\//, 'https://');
@@ -854,6 +962,10 @@ document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (el.id === 'filtro-st') filtrarTabela();
   if (el.id === 'sel-dias') { window.__DIAS = Number(el.value); rotear(); }
+  if (el.id === 'sel-sim') { window.__SIM = el.value === '1'; rotear(); }
+  if (el.id === 'sel-top') { window.__TOPN = Number(el.value); rotear(); }
+  if (el.id === 'sel-ordem') { window.__ORDEM = el.value; rotear(); }
+  if (el.id === 'busca-an') { window.__BUSCA = el.value; rotear(); }
   if (el.id === 'sel-mes') { window.__MES = el.value; rotear(); }
   if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
   if (el.id === 'massa-todos') document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked));
