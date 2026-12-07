@@ -309,7 +309,13 @@ function juntarTituloEtiqueta(e) {
   const vs = Array.isArray(e.veiculos) ? e.veiculos : [];
   const apl = Array.isArray(e.aplicacoes) ? e.aplicacoes : [];
   vs.forEach((v) => { v.origem = 'título'; });
+  // a IA às vezes devolve o grupo inteiro num item ("Gol / Voyage / Saveiro / G-5 2/4P (4.000mm)"): separa carro por carro
+  const itens = [];
   for (const a of apl) {
+    const nomes = String(a.modelo || '').replace(/\([^)]*\)/g, ' ').replace(/\b\d(?:\/\d)*\s*P\b/gi, ' ').split('/').map((x) => x.trim()).filter(Boolean);
+    for (const n of nomes) itens.push({ ...a, modelo: n, texto: a.texto || a.modelo });
+  }
+  for (const a of itens) {
     if (!a.modelo || /^G-?\d+$/i.test(String(a.modelo).trim())) continue;
     const k = chaveModelo(a.modelo), det = detalheAplicacao(a.texto);
     let v = vs.find((x) => chaveModelo(x.modelo) === k);
