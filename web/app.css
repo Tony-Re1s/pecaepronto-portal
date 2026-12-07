@@ -157,3 +157,8 @@ tr[hidden]{display:none}
 .bh-b{background:#EEF1F5;border-radius:6px;height:14px;overflow:hidden}
 .bh-b i{display:block;height:100%;background:var(--marinho);border-radius:6px}
 .bh-v{font-weight:600;min-width:36px;text-align:right}
+
+/* filtros em linha (o .bloco é coluna) */
+.bloco.filtros{flex-direction:row;align-items:flex-end;gap:12px 16px}
+.filtros label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--suave)}
+.filtros input:not([type=month]){height:40px;border:1px solid #D1D5DB;border-radius:8px;padding:0 10px;font-size:14px;background:#fff}

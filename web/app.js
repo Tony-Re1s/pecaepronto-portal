@@ -14,7 +14,63 @@ const $app = () => document.getElementById('app');
 
 // loja escolhida no topo (vale para painel, etiquetas, fila e histórico); vazio = todas as lojas
 function lojaSel() { try { const v = localStorage.getItem('pp_loja') || ''; return (EU?.lojas || []).some((l) => l.id === v) ? v : ''; } catch { return ''; } }
+// ---------- modo simulação (liga/desliga no Admin; vale só neste navegador) ----------
+// Mistura vendas de exemplo às respostas das telas. Nada é gravado no banco nem enviado ao Mercado Livre.
+const simLigado = () => guardar.get('pp_simulacao') === 'sim';
+let SIM_ITENS = null;
+async function simBase(dias = SIM_DIAS) {
+  if (!SIM_ITENS) SIM_ITENS = ((await apiReal('/api/anuncios')).itens || []);
+  return { itens: SIM_ITENS, peds: pedidosSimulados(SIM_ITENS, dias) };
+}
+function simLucro(p, cad) {
+  let custo = 0, semCusto = false;
+  for (const i of p.itens) { const c = cad[i.id]?.custo; if (c == null) semCusto = true; else custo += Number(c) * i.qtd; }
+  const lucro = p.status === 'cancelled' ? 0 : p.total - p.tarifa - p.frete_vendedor - custo;
+  return { ...p, custo: Math.round(custo * 100) / 100, sem_custo: semCusto, lucro: Math.round(lucro * 100) / 100, frete_pendente: false };
+}
+async function simMisturar(caminho, real) {
+  const u = new URL(caminho, 'https://x'), rota = u.pathname, diasQ = Number(u.searchParams.get('dias')) || 0;
+  const SIM_ROTAS = ['/api/vendas', '/api/analise', '/api/expedicao', '/api/devolucoes', '/api/reclamacoes', '/api/dre', '/api/anuncios'];
+  if (!SIM_ROTAS.includes(rota) || !real || real.erro) return real;
+  const { itens, peds } = await simBase();
+  const cad = {}; for (const i of itens) cad[i.id] = i;
+  const doPeriodo = (d) => peds.filter((p) => Date.now() - new Date(p.criado).getTime() <= d * 86400e3);
+  const r2 = (x) => Math.round(x * 100) / 100;
+  if (rota === '/api/vendas') {
+    const lista = [...doPeriodo(diasQ || 30).map((p) => simLucro(p, cad)), ...(real.pedidos || [])].sort((a, b) => String(b.criado).localeCompare(String(a.criado)));
+    const ok = lista.filter((p) => p.status !== 'cancelled'), soma = (k) => r2(ok.reduce((s, p) => s + Number(p[k] || 0), 0));
+    return { ...real, pedidos: lista, resumo: { qtd: ok.length, cancelados: lista.length - ok.length, faturamento: soma('total'), tarifas: soma('tarifa'), frete: soma('frete_vendedor'), custo: soma('custo'), lucro: soma('lucro') } };
+  }
+  if (rota === '/api/analise') {
+    const dia = {}; for (const p of doPeriodo(diasQ || 90)) { if (p.status === 'cancelled') continue; const k = new Date(p.criado).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }); const o = dia[k] || (dia[k] = { dia: k, pedidos: 0, faturamento: 0 }); o.pedidos++; o.faturamento = r2(o.faturamento + p.total); }
+    for (const d of real.porDia || []) { const o = dia[d.dia] || (dia[d.dia] = { dia: d.dia, pedidos: 0, faturamento: 0 }); o.pedidos += Number(d.pedidos); o.faturamento = r2(o.faturamento + Number(d.faturamento)); }
+    return { ...real, porDia: Object.values(dia).sort((a, b) => a.dia.localeCompare(b.dia)) };
+  }
+  if (rota === '/api/expedicao') return [...doPeriodo(30).filter((p) => p.status === 'paid' && p.envio_status !== 'delivered'), ...real];
+  const recl = peds.filter((p) => p.status === 'paid').slice(-40).filter((_, k) => k % 13 === 0).map((p, k) => ({ id: 'SIMREC' + (k + 1), tipo: k % 2 ? 'returns' : 'mediations', status: k === 0 ? 'opened' : 'closed', etapa: k === 0 ? 'claim' : 'dispute',
+    motivo: ['Peça não serviu no carro', 'Produto diferente do anúncio', 'Chegou danificado'][k % 3] + ' (simulação)', pedido_id: p.id, criada: p.criado, atualizada: p.criado, dados: {} }));
+  if (rota === '/api/reclamacoes') return [...recl, ...real];
+  if (rota === '/api/devolucoes') return { ...real, reclamacoes: [...recl, ...(real.reclamacoes || [])], cancelados: [...peds.filter((p) => p.status === 'cancelled').reverse(), ...(real.cancelados || [])] };
+  if (rota === '/api/anuncios') {
+    const vend = {}; for (const p of peds) if (p.status !== 'cancelled') for (const i of p.itens) vend[i.id] = (vend[i.id] || 0) + i.qtd;
+    return { ...real, itens: (real.itens || []).map((i) => (vend[i.id] ? { ...i, vendidos: Number(i.vendidos || 0) + vend[i.id] } : i)) };
+  }
+  if (rota === '/api/dre') {
+    const mes = real.mes, doMes = peds.filter((p) => new Date(p.criado).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 7) === mes);
+    let bruta = 0, tar = 0, fre = 0, cmv = 0, uni = 0, canc = 0;
+    for (const p of doMes) { if (p.status === 'cancelled') { canc += p.total; continue; } bruta += p.total; tar += p.tarifa; fre += p.frete_vendedor; for (const i of p.itens) { uni += i.qtd; cmv += Number(cad[i.id]?.custo || 0) * i.qtd; } }
+    const par = real.parametros || {}, cmvF = par.forma_pagamento === 'cartao' ? cmv * (1 + Number(par.acrescimo_cartao || 0) / 100) : cmv;
+    const delta = { 'Receita bruta de vendas': bruta, '(−) Tarifas de venda do ML': -tar, '(−) Frete pago pelo vendedor (ML)': -fre, '(=) Receita líquida': bruta - tar - fre, '(=) Lucro bruto': bruta - tar - fre - cmvF, '(=) Resultado do mês': bruta - tar - fre - cmvF };
+    const linhas = real.linhas.map(([t, v]) => [t, r2(Number(v) + (t.startsWith('(−) Custo dos produtos') ? -cmvF : (delta[t] || 0)))]);
+    return { ...real, linhas, info: { ...real.info, pedidos: real.info.pedidos + doMes.length, unidades: real.info.unidades + uni, cancelados_valor: r2(real.info.cancelados_valor + canc), cmv_avista: r2(real.info.cmv_avista + cmv) } };
+  }
+  return real;
+}
 async function api(caminho, opts = {}) {
+  const real = await apiReal(caminho, opts);
+  return simLigado() && (!opts.method || opts.method === 'GET') ? simMisturar(caminho, real) : real;
+}
+async function apiReal(caminho, opts = {}) {
   const r = await fetch(API + caminho, { ...opts, headers: { 'content-type': 'application/json', ...(TOKEN ? { authorization: 'Bearer ' + TOKEN } : {}), ...(lojaSel() ? { 'x-loja': lojaSel() } : {}), ...(opts.headers || {}) } });
   if (r.status === 401) { sair(); throw new Error('login'); }
   return r.json();
@@ -266,6 +322,8 @@ const TELAS = {
     const r = await api('/api/admin/parametros');
     if (r.erro) return '<h1>Admin</h1><div class="aviso">Só o administrador do sistema vê esta tela.</div>';
     return `<div><h1>Admin (parâmetros)</h1><div class="sub-titulo">Só parâmetros de funcionamento. Senhas e chaves nunca aparecem aqui.</div></div>
+    <div class="bloco"><h2>Modo simulação</h2><div class="sub-titulo">Mostra cerca de 100 vendas de exemplo (pagas, enviadas, entregues, canceladas e reclamações) em todas as telas: Painel, Vendas, Análise, Expedição, Devoluções, Reclamações e DRE. Vale só neste navegador; os sócios continuam vendo só os dados reais. Nada é gravado no banco nem enviado ao Mercado Livre.</div>
+      <div><button class="btn ${simLigado() ? '' : 'primario'}" data-acao="simulacao">${simLigado() ? 'Desligar simulação' : 'Ligar simulação'}</button> ${simLigado() ? '<span class="pill alerta">ligado</span>' : '<span class="pill">desligado</span>'}</div></div>
     <div class="bloco"><div class="tabela"><table><thead><tr><th>Parâmetro</th><th>Valor</th><th></th></tr></thead><tbody>
       ${r.parametros.map((x) => `<tr><td>${esc(x.nome)}<br><small>${esc(x.ajuda)}</small></td><td>${x.tipo === 'simnao' ? `<select id="par-${x.chave}"><option value="nao" ${x.valor !== 'sim' ? 'selected' : ''}>não</option><option value="sim" ${x.valor === 'sim' ? 'selected' : ''}>sim</option></select>` : `<input id="par-${x.chave}" inputmode="numeric" value="${esc(x.valor)}" size="5">`}</td>
         <td><button class="btn" data-acao="salvar-par" data-chave="${x.chave}">Salvar</button></td></tr>`).join('')}
@@ -302,7 +360,7 @@ const TELAS = {
     const reais = (vd && vd.pedidos) || [];
     // automático: enquanto a loja não tem venda real no período, mostra a simulação (com aviso)
     const sim = modo === 'sim' || (modo === 'auto' && !reais.length);
-    const r = montarAnalise(sim ? pedidosSimulados(itensCad, dias) : reais, itensCad, dias, sim);
+    const r = montarAnalise(sim && !simLigado() ? pedidosSimulados(itensCad, dias) : (modo === 'sim' ? reais.filter((p) => p.simulado) : modo === 'real' ? reais.filter((p) => !p.simulado) : reais), itensCad, dias, sim);
     const s = r.resumo, rk = r.ranking || [];
     const filtra = (l) => (busca ? l.filter((x) => [x.titulo, x.item, x.sku, x.codigo, x.chave, x.exemplo].some((v) => String(v || '').toLowerCase().includes(busca))) : l);
     const ORD = { faturamento: (a, b) => b.faturamento - a.faturamento, qtd: (a, b) => b.qtd - a.qtd, lucro: (a, b) => (b.lucro ?? -1e9) - (a.lucro ?? -1e9), ultima: (a, b) => String(b.ultima).localeCompare(String(a.ultima)), frequencia: (a, b) => (a.intervalo_medio ?? 1e9) - (b.intervalo_medio ?? 1e9), parado: (a, b) => b.dias_sem_vender - a.dias_sem_vender };
@@ -313,7 +371,7 @@ const TELAS = {
     const barrasV = (l, rot) => { const max = Math.max(1, ...l.map((d) => Number(d.faturamento))); return l.length ? `<div class="barras">${l.map((d) => `<div class="barra" title="${esc(rot(d))}: ${brl(d.faturamento)} · ${n(d.pedidos)} pedidos"><span style="height:${Math.round((Number(d.faturamento) / max) * 100)}%"></span></div>`).join('')}</div><div class="legenda"><span>${esc(rot(l[0]))}</span><span>${esc(rot(l[l.length - 1]))}</span></div>` : '<div class="vazio">Sem vendas no período.</div>'; };
     const mes = (d) => { const [a, m] = String(d.chave).split('-'); return m + '/' + a; };
     return `<div><h1>Análise de vendas</h1><div class="sub-titulo">Ranking por anúncio e por produto, frequência, última venda e curva ABC. Lucro = venda − tarifa do ML − frete pago (rateado no pedido) − custo do fornecedor.</div></div>
-    ${sim ? `<div class="aviso"><strong>Simulação${modo === 'auto' ? ' (a loja ainda não tem vendas no período)' : ''}:</strong> cerca de 100 vendas de exemplo sobre os seus anúncios reais, só para ver a tela. Nada foi gravado no banco nem enviado ao Mercado Livre.</div>` : ''}
+    ${sim && !simLigado() ? `<div class="aviso"><strong>Simulação${modo === 'auto' ? ' (a loja ainda não tem vendas no período)' : ''}:</strong> cerca de 100 vendas de exemplo sobre os seus anúncios reais, só para ver a tela. Nada foi gravado no banco nem enviado ao Mercado Livre.</div>` : ''}
     <div class="bloco filtros"><label>Período <select id="sel-dias">${[7, 30, 90, 180, 365].map((x) => `<option value="${x}" ${x === dias ? 'selected' : ''}>${x} dias</option>`).join('')}</select></label>
       <label>Dados <select id="sel-sim">${[['auto', 'automático'], ['real', 'reais'], ['sim', 'simulação (exemplo)']].map(([v, t]) => `<option value="${v}" ${v === modo ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>Mostrar <select id="sel-top">${[[10, 'top 10'], [20, 'top 20'], [30, 'top 30'], [50, 'top 50'], [0, 'todos']].map(([v, t]) => `<option value="${v}" ${v === topN ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
@@ -783,7 +841,8 @@ document.addEventListener('click', async (ev) => {
 // ===================== apoio das telas de operação =====================
 // ---------- análise de vendas (calculada no navegador a partir de /api/vendas e /api/anuncios) ----------
 function sorteio(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-// ~100 pedidos de exemplo sobre os anúncios reais: poucos anúncios vendem muito (curva parecida com a real), 5% cancelados.
+const SIM_DIAS = 120;
+// ~100 pedidos de exemplo (120 dias) sobre os anúncios reais: poucos anúncios vendem muito (curva parecida com a real), 5% cancelados.
 function pedidosSimulados(itens, dias) {
   const base = itens.filter((i) => Number(i.preco) > 0).sort((a, b) => String(a.id).localeCompare(String(b.id)));
   if (!base.length) return [];
@@ -796,11 +855,16 @@ function pedidosSimulados(itens, dias) {
   for (let k = 0; k < n; k++) {
     const it = pega(), qtd = rnd() < 0.85 ? 1 : 2, unit = Number(it.preco), total = Math.round(unit * qtd * 100) / 100;
     const pctT = it.tipo_anuncio === 'gold_pro' ? 0.17 : 0.12;
-    const quando = new Date(agora - Math.pow(rnd(), 1.2) * dias * 86400e3);
-    out.push({ id: 'SIM-' + String(k + 1).padStart(3, '0'), criado: quando.toISOString(), status: rnd() < 0.05 ? 'cancelled' : 'paid', total, tarifa: Math.round(total * pctT * 100) / 100,
-      frete_vendedor: total >= 79 ? Math.round((17 + rnd() * 14) * 100) / 100 : 0,       itens: [{ id: it.id, titulo: it.titulo, sku: it.sku, qtd, unit, tarifa: Math.round(unit * pctT * 100) / 100 }] });
+    const quando = new Date(agora - Math.pow(rnd(), 1.2) * SIM_DIAS * 86400e3), idade = (agora - quando) / 86400e3;
+    const cancel = rnd() < 0.06, envio = 'SIMENV' + String(k + 1).padStart(3, '0');
+    const est = cancel ? 'cancelled' : idade < 2 ? 'ready_to_ship' : idade < 5 ? 'shipped' : 'delivered';
+    out.push({ id: 'SIM-' + String(k + 1).padStart(3, '0'), simulado: true, criado: quando.toISOString(), status: cancel ? 'cancelled' : 'paid', total, pago: cancel ? 0 : total, tarifa: Math.round(total * pctT * 100) / 100,
+      frete_vendedor: total >= 79 ? Math.round((17 + rnd() * 14) * 100) / 100 : 0, envio_id: envio, envio_status: est, pack_id: null, tags: est === 'delivered' ? ['delivered'] : ['paid'],
+      dados: cancel ? { cancelamento: { motivo: ['Comprador desistiu', 'Pagamento recusado', 'Endereço incompleto'][k % 3] + ' (simulação)' } } : {},
+      itens: [{ id: it.id, titulo: it.titulo, sku: it.sku, qtd, unit, tarifa: Math.round(unit * pctT * 100) / 100 }] });
   }
-  return out.sort((a, b) => a.criado.localeCompare(b.criado));
+  const limite = agora - dias * 86400e3;
+  return out.filter((p) => new Date(p.criado).getTime() >= limite).sort((a, b) => a.criado.localeCompare(b.criado));
 }
 function montarAnalise(peds, itens, dias, simulado) {
   const r2 = (x) => Math.round(x * 100) / 100, DIA = 86400e3, agora = Date.now();
@@ -1099,7 +1163,7 @@ async function rotear() {
     const nomeTela = (GRUPOS.flatMap(([, it]) => it).find((i) => i[1] === rota) || [])[0];
     const tela = nomeTela && (MIN_TELA[nomeTela] || 1) > meuNivel() ? TELAS.painel : (TELAS[rota] || TELAS.painel);
     $app().innerHTML = topo(rota) + '<main><div class="carregando">Carregando…</div></main>';
-    $app().querySelector('main').innerHTML = await tela();
+    $app().querySelector('main').innerHTML = (simLigado() ? '<div class="aviso sim-aviso"><strong>Modo simulação ligado:</strong> as telas mostram vendas de exemplo junto com os dados reais. Nada é gravado nem enviado ao Mercado Livre. Desligue em Conta › Admin.</div>' : '') + await tela();
     rotularTabelas();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
   } catch (e) { if (e.message !== 'login') $app().insertAdjacentHTML('beforeend', '<main><div class="aviso">Não consegui carregar agora. Tente de novo.</div></main>'); }
@@ -1107,6 +1171,7 @@ async function rotear() {
 window.addEventListener('hashchange', () => { abrirMenu(false); rotear(); });
 // celular: gaveta do menu e tabelas em cartões
 function abrirMenu(abrir) { document.body.classList.toggle('menu-aberto', abrir); document.querySelectorAll('[data-acao="menu"]').forEach((b) => b.setAttribute('aria-expanded', String(abrir))); }
+document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-acao="simulacao"]'); if (!b) return; guardar.set('pp_simulacao', simLigado() ? 'nao' : 'sim'); SIM_ITENS = null; rotear(); });
 document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-acao="menu"]'); if (!b) return; ev.preventDefault(); abrirMenu(!document.body.classList.contains('menu-aberto')); });
 function rotularTabelas() {
   document.querySelectorAll('main table').forEach((t) => {
