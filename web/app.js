@@ -535,11 +535,12 @@ const TELAS = {
     const d = await api('/api/estoque?e=' + encodeURIComponent(sel));
     window.__ESTD = d;
     const pode = d.nivel >= 2;
-    const itens = d.itens.map((i) => ({ ...i, valor: i.qtd > 0 && i.custo_medio != null ? i.qtd * i.custo_medio : 0,
+    const resv = {}; (d.reservas || []).forEach((r) => { resv[r.sku] = (resv[r.sku] || 0) + Number(r.qtd || 0); });
+    const itens = d.itens.map((i) => ({ ...i, reservado: resv[i.sku] || 0, valor: i.qtd > 0 && i.custo_medio != null ? i.qtd * i.custo_medio : 0,
       sit: i.qtd < 0 ? 'negativo' : i.qtd === 0 ? 'zerado' : i.estoque_min != null && i.qtd <= i.estoque_min ? 'baixo' : 'ok' }));
     const tot = { itens: itens.length, unid: itens.reduce((s, i) => s + Math.max(i.qtd, 0), 0), valor: itens.reduce((s, i) => s + i.valor, 0),
       neg: itens.filter((i) => i.sit === 'negativo').length, baixo: itens.filter((i) => i.sit === 'baixo').length, semGiro: itens.filter((i) => i.qtd > 0 && !i.saidas90).length,
-      semCusto: itens.filter((i) => i.qtd > 0 && i.custo_medio == null).length };
+      semCusto: itens.filter((i) => i.qtd > 0 && i.custo_medio == null).length, resv: (d.reservas || []).reduce((t, r) => t + Number(r.qtd || 0), 0) };
     const sitPill = { negativo: 'erro', zerado: 'alerta', baixo: 'alerta', ok: 'ok' }, sitTxt = { negativo: 'negativo', zerado: 'zerado', baixo: 'abaixo do mínimo', ok: 'ok' };
     const opt = (l) => l.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
     const listaSku = `<datalist id="dl-sku">${itens.map((i) => `<option value="${esc(i.sku)}">${esc(i.descricao || '')}</option>`).join('')}</datalist>`;
@@ -548,6 +549,7 @@ const TELAS = {
     <div class="grade">
       <div class="kpi"><span>Itens</span><strong>${n(tot.itens)}</strong><small>${n(tot.unid)} unidades</small></div>
       <div class="kpi"><span>Valor em estoque</span><strong>${brl(tot.valor)}</strong><small>pelo custo médio${tot.semCusto ? ` · ${tot.semCusto} sem custo` : ''}</small></div>
+      <div class="kpi"><span>Reservado</span><strong>${n(tot.resv)}</strong><small>vendas pagas ainda não enviadas</small></div>
       <div class="kpi"><span>Negativos</span><strong>${n(tot.neg)}</strong><small>saída sem saldo</small></div>
       <div class="kpi"><span>Abaixo do mínimo</span><strong>${n(tot.baixo)}</strong><small>repor</small></div>
       <div class="kpi"><span>Sem giro (90 dias)</span><strong>${n(tot.semGiro)}</strong><small>com saldo e sem saída</small></div>
@@ -571,16 +573,31 @@ const TELAS = {
         <label>Nota / documento<input name="documento" maxlength="80"></label><label>Fornecedor / cliente<input name="fornecedor" maxlength="120"></label><label>Referência<input name="referencia" maxlength="200"></label>
         <label class="largo">Motivo da correção (obrigatório)<input name="motivo" required maxlength="300"></label>
         <button class="btn primario" type="submit">Salvar correção</button><button class="btn" type="button" data-acao="mov-cancelar">Cancelar lançamento</button><button class="btn" type="button" data-acao="mov-fechar">Fechar</button><div id="medit"></div></form></div>` : '<div class="aviso">Seu nível neste estoque é só leitura.</div>'}
+    ${(d.reservas || []).length ? `<div class="bloco"><h2>Reservado para vendas</h2><div class="sub-titulo">Vendas pagas no Mercado Livre que ainda não foram despachadas. A peça continua no saldo, mas já tem dono: o disponível é o saldo menos o reservado. Ao despachar, dê baixa.</div>
+      <div class="tabela"><table><thead><tr><th>Pedido</th><th>Data</th><th>Loja</th><th>SKU</th><th>Anúncio</th><th>Qtd</th><th>Envio</th><th></th></tr></thead><tbody>
+      ${d.reservas.map((r) => `<tr><td>${esc(r.pedido)}</td><td data-v="${esc(r.criado)}">${dt(r.criado)}</td><td>${esc(r.loja || '')}</td><td>${esc(r.sku || '')}</td><td>${esc(r.titulo || '')}</td><td>${n(r.qtd)}</td><td>${esc(r.envio_status || '')}</td>
+        <td>${pode ? `<button class="btn" data-acao="dar-baixa" data-j="${esc(JSON.stringify({ pedido: r.pedido, sku: r.sku, qtd: r.qtd, titulo: r.titulo }))}">Dar baixa</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div><div id="mbaixa"></div></div>` : ''}
     <div class="bloco"><h2>Itens</h2>
       <div class="filtros-linha"><label class="largo">Buscar <input id="fi-busca" placeholder="SKU, descrição ou local"></label>
         <label>Situação <select id="fi-sit">${opt([['', 'todas'], ['negativo', 'negativos'], ['zerado', 'zerados'], ['baixo', 'abaixo do mínimo'], ['ok', 'ok'], ['semgiro', 'sem giro 90 dias'], ['semcusto', 'sem custo']])}</select></label>
-        <button class="btn btn-ic" data-acao="csv-estoque" title="Baixar planilha">${IC_EXCEL}</button></div>
-      <div class="tabela"><table id="tab-itens"><thead><tr><th>SKU</th><th>Descrição</th><th>Local</th><th>Qtd</th><th>Mínimo</th><th>Custo médio</th><th>Valor</th><th>Saídas 90d</th><th>Última entrada</th><th>Última saída</th><th></th></tr></thead><tbody>
+        <button class="btn btn-ic" data-acao="csv-estoque" title="Baixar planilha">${IC_EXCEL}</button>
+        ${pode ? '<button class="btn" data-acao="massa-abrir">Editar em massa</button><button class="btn" data-acao="planilha-abrir">Importar planilha</button>' : ''}</div>
+      ${pode ? `<div id="massa-barra" class="filtros-linha massa" hidden><label>Lançar como <select id="massa-tipo"><option value="inventario">Contagem (digite o saldo contado)</option><option value="entrada">Entrada (soma ao saldo)</option><option value="saida">Saída (tira do saldo)</option></select></label>
+        <label class="largo">Referência <input id="massa-ref" maxlength="200" placeholder="ex.: balanço de dezembro"></label>
+        <button class="btn primario" data-acao="massa-lancar">Lançar alterações</button><button class="btn" data-acao="massa-fechar">Fechar</button><div id="mmassa"></div></div>
+      <div id="planilha-barra" class="bloco-interno" hidden><div class="sub-titulo">Planilha CSV (Excel: Salvar como › CSV) com as colunas <b>sku</b>, <b>qtd</b> e, se quiser, <b>custo</b> e <b>descricao</b>. Separador ponto e vírgula ou vírgula. Antes de gravar, o portal mostra cada linha e aponta erros.</div>
+        <div class="filtros-linha"><label>Lançar como <select id="pl-tipo"><option value="inventario">Contagem (saldo contado)</option><option value="entrada">Entrada (soma)</option><option value="saida">Saída (tira)</option></select></label>
+        <label>Arquivo <input type="file" id="pl-arq" accept=".csv,text/csv,text/plain"></label><label class="largo">Referência <input id="pl-ref" maxlength="200"></label>
+        <button class="btn" data-acao="planilha-modelo">Baixar modelo</button><button class="btn" data-acao="planilha-fechar">Fechar</button></div><div id="rplan"></div></div>` : ''}
+      <div class="tabela"><table id="tab-itens"><thead><tr><th>SKU</th><th>Descrição</th><th>Local</th><th>Qtd</th><th>Reservado</th><th>Disponível</th><th class="col-massa" hidden>Novo valor</th><th>Mínimo</th><th>Custo médio</th><th>Valor</th><th>Saídas 90d</th><th>Última entrada</th><th>Última saída</th><th></th></tr></thead><tbody>
       ${itens.map((i) => `<tr data-busca="${esc((i.sku + ' ' + (i.descricao || '') + ' ' + (i.localizacao || '')).toLowerCase())}" data-sit="${i.sit}" data-semgiro="${i.qtd > 0 && !i.saidas90 ? 1 : 0}" data-semcusto="${i.qtd > 0 && i.custo_medio == null ? 1 : 0}">
         <td>${esc(i.sku)}</td><td>${esc(i.descricao)}</td><td>${esc(i.localizacao || '')}</td><td data-v="${i.qtd}"><span class="pill ${sitPill[i.sit]}" title="${sitTxt[i.sit]}">${n(i.qtd)}</span></td>
+        <td data-v="${i.reservado}">${i.reservado ? n(i.reservado) : '—'}</td><td data-v="${i.qtd - i.reservado}">${n(i.qtd - i.reservado)}</td>
+        <td class="col-massa" hidden><input class="massa-in" data-sku="${esc(i.sku)}" inputmode="decimal" size="6" aria-label="Novo valor de ${esc(i.sku)}"></td>
         <td data-v="${i.estoque_min ?? ''}">${i.estoque_min != null ? n(i.estoque_min) : '—'}</td><td data-v="${i.custo_medio ?? ''}">${brl(i.custo_medio)}</td><td data-v="${i.valor}">${brl(i.valor)}</td>
         <td data-v="${i.saidas90}">${n(i.saidas90)}</td><td data-v="${i.ultima_entrada || ''}">${dt(i.ultima_entrada)}</td><td data-v="${i.ultima_saida || ''}">${dt(i.ultima_saida)}</td>
-        <td><button class="btn" data-acao="kardex" data-sku="${esc(i.sku)}">Histórico</button>${pode ? ` <button class="btn" data-acao="item-cfg" data-sku="${esc(i.sku)}" data-min="${i.estoque_min ?? ''}" data-local="${esc(i.localizacao || '')}">Mínimo/local</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="11" class="vazio">Nenhum item ainda.</td></tr>'}
+        <td><button class="btn" data-acao="kardex" data-sku="${esc(i.sku)}">Histórico</button>${pode ? ` <button class="btn" data-acao="item-cfg" data-sku="${esc(i.sku)}" data-min="${i.estoque_min ?? ''}" data-local="${esc(i.localizacao || '')}">Mínimo/local</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="14" class="vazio">Nenhum item ainda.</td></tr>'}
       </tbody></table></div></div>
     <div id="rkardex"></div>
     <div class="bloco"><h2>Movimentos</h2>
@@ -1278,6 +1295,66 @@ async function montarDanfe(id) {
 
 // ---------- ações das telas da fase 1 (sem onclick inline, por causa do CSP) ----------
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
+// ---------- estoque: massa, planilha e baixa de venda ----------
+function lerCsv(txt) {
+  const linhas = txt.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
+  if (!linhas.length) return [];
+  const sep = (linhas[0].match(/;/g) || []).length >= (linhas[0].match(/,/g) || []).length ? ';' : ',';
+  const parte = (l) => { const out = []; let cur = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === sep && !q) { out.push(cur); cur = ''; } else cur += ch; } out.push(cur); return out.map((x) => x.trim()); };
+  const cab = parte(linhas[0]).map((h) => h.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''));
+  const ix = (nomes) => cab.findIndex((h) => nomes.includes(h));
+  const iS = ix(['sku', 'codigo', 'código', 'cod']), iQ = ix(['qtd', 'quantidade', 'saldo', 'contagem']), iC = ix(['custo', 'custo unitario', 'custo_unit']), iD = ix(['descricao', 'descrição', 'nome']);
+  if (iS < 0 || iQ < 0) return { erro: 'A primeira linha precisa ter as colunas sku e qtd.' };
+  return linhas.slice(1).map((l, k) => { const c = parte(l); const num = (v) => { if (v === undefined || v === '') return ''; const t = String(v).trim(); return t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t; };
+    const qtd = num(c[iQ]), custo = iC >= 0 ? num(c[iC]) : '';
+    const erro = !c[iS] ? 'sem SKU' : qtd === '' || isNaN(Number(qtd)) ? 'quantidade inválida' : custo !== '' && isNaN(Number(custo)) ? 'custo inválido' : '';
+    return { linha: k + 2, sku: (c[iS] || '').toUpperCase(), qtd, custo, descricao: iD >= 0 ? c[iD] || '' : '', erro }; });
+}
+document.addEventListener('change', async (ev) => {
+  if (ev.target.id !== 'pl-arq') return;
+  const arq = ev.target.files[0]; if (!arq) return;
+  const r = lerCsv(await arq.text()); const alvo = document.getElementById('rplan');
+  if (r.erro) { alvo.innerHTML = `<div class="aviso">${esc(r.erro)}</div>`; return; }
+  const conhecidos = new Set((window.__ESTD?.itens || []).map((i) => i.sku));
+  window.__PLAN = r; const ok = r.filter((x) => !x.erro).length;
+  alvo.innerHTML = `<p>${n(r.length)} linha(s) · <b>${n(ok)} prontas</b>${r.length - ok ? ` · <b>${n(r.length - ok)} com erro</b> (ficam de fora)` : ''}</p>
+    <div class="tabela"><table class="sem-ordem"><thead><tr><th>Linha</th><th>SKU</th><th>Descrição</th><th>Qtd</th><th>Custo</th><th>Situação</th></tr></thead><tbody>
+    ${r.slice(0, 500).map((x) => `<tr><td>${x.linha}</td><td>${esc(x.sku)}</td><td>${esc(x.descricao)}</td><td>${esc(x.qtd)}</td><td>${esc(x.custo)}</td><td>${x.erro ? `<span class="pill erro">${esc(x.erro)}</span>` : conhecidos.has(x.sku) ? '<span class="pill ok">ok</span>' : '<span class="pill alerta">item novo</span>'}</td></tr>`).join('')}
+    </tbody></table></div>${ok ? `<button class="btn primario" data-acao="planilha-lancar">Lançar ${n(ok)} linha(s)</button>` : ''}<div id="mplan"></div>`;
+});
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-acao]'); if (!b) return;
+  const a = b.dataset.acao;
+  const vis = (sel, on) => document.querySelectorAll(sel).forEach((e) => { e.hidden = !on; });
+  if (a === 'massa-abrir') { vis('#massa-barra, .col-massa', true); vis('#planilha-barra', false); document.querySelector('.massa-in')?.focus(); }
+  if (a === 'massa-fechar') vis('#massa-barra, .col-massa', false);
+  if (a === 'planilha-abrir') { vis('#planilha-barra', true); vis('#massa-barra, .col-massa', false); }
+  if (a === 'planilha-fechar') vis('#planilha-barra', false);
+  if (a === 'planilha-modelo') baixarCsv('modelo_estoque.csv', [['sku', 'qtd', 'custo', 'descricao'], ...(window.__ESTD?.itens || []).slice(0, 3).map((i) => [i.sku, i.qtd, i.custo_medio ?? '', i.descricao || '']), ...(window.__ESTD?.itens?.length ? [] : [['8450201', '10', '34,50', 'BORRACHA EXEMPLO']])]);
+  const enviarLote = async (tipo, itens, ref, msgId) => {
+    if (!itens.length) return msg(msgId, 'Nada para lançar.');
+    const nome = { inventario: 'contagem', entrada: 'entrada', saida: 'saída' }[tipo];
+    if (!confirm(`Lançar ${itens.length} item(ns) como ${nome}? Cada um vira um lançamento no histórico.`)) return;
+    let feitos = 0, iguais = 0;
+    for (let i = 0; i < itens.length; i += 100) {
+      const r = await api('/api/estoque/lote', { method: 'POST', body: JSON.stringify({ estoque: window.__EST, tipo, referencia: ref || (tipo === 'inventario' ? 'contagem em massa' : 'lançamento em massa'), itens: itens.slice(i, i + 100) }) });
+      if (r.erro) return msg(msgId, `${r.erro} — ${feitos} já lançado(s) antes do erro.`);
+      feitos += r.feitos || 0; iguais += r.iguais || 0;
+    }
+    alert(`${feitos} lançamento(s) feito(s)${iguais ? `; ${iguais} contagem(ns) iguais ao sistema, sem lançamento` : ''}.`); rotear();
+  };
+  if (a === 'massa-lancar') {
+    const tipo = document.getElementById('massa-tipo').value;
+    const itens = [...document.querySelectorAll('.massa-in')].filter((i) => i.value.trim() !== '').map((i) => ({ sku: i.dataset.sku, qtd: i.value.replace(',', '.') }));
+    await enviarLote(tipo, itens, document.getElementById('massa-ref').value, 'mmassa'); }
+  if (a === 'planilha-lancar') {
+    const itens = (window.__PLAN || []).filter((x) => !x.erro).map((x) => ({ sku: x.sku, qtd: x.qtd, custo: x.custo, descricao: x.descricao }));
+    await enviarLote(document.getElementById('pl-tipo').value, itens, document.getElementById('pl-ref').value, 'mplan'); }
+  if (a === 'dar-baixa') { const d = JSON.parse(b.dataset.j);
+    if (!confirm(`Dar baixa de ${d.qtd} un. de ${d.sku} pelo pedido ${d.pedido}?`)) return;
+    const r = await api('/api/estoque/mov', { method: 'POST', body: JSON.stringify({ estoque: window.__EST, tipo: 'saida', origem: 'venda_ml', sku: d.sku, qtd: d.qtd, documento: d.pedido, descricao: d.titulo, referencia: 'pedido ' + d.pedido }) });
+    if (r.erro) return msg('mbaixa', r.erro); rotear(); }
+});
 // ---------- estoque: rótulos, filtros e ações ----------
 const TIPO_MOV = { entrada: 'entrada', saida: 'saída', ajuste: 'ajuste', inventario: 'contagem', transferencia: 'transferência', venda: 'venda', emprestimo_saida: 'emprestou', emprestimo_entrada: 'pegou emprestado', devolucao_saida: 'devolveu empréstimo', devolucao_entrada: 'recebeu devolução' };
 const ORIGEM_MOV = { manual: 'manual', nfe_entrada: 'nota de entrada', nfe_saida: 'nota de saída', venda_ml: 'venda ML', devolucao_cliente: 'devolução de cliente', devolucao_fornecedor: 'devolução ao fornecedor', perda: 'perda / avaria', uso_interno: 'uso interno', inventario: 'contagem', transferencia: 'transferência', emprestimo: 'empréstimo' };

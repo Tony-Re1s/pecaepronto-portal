@@ -180,6 +180,17 @@ async function lancarEstoque(u, b) {
   const r = await recalcularItem(eid, sku);
   return { ok: true, saldo: r.saldo, negativo: r.saldo < 0 };
 }
+// Reserva: vendas pagas no ML, ainda não despachadas e sem baixa no estoque, das lojas que usam este estoque.
+// O SKU do anúncio casa com o SKU do estoque direto ou pelo de-para (pp_codigo) do dono do estoque.
+async function reservasEstoque(eid) {
+  return q(`with e as (select id, usuario_id from estoques where id=$1)
+    select coalesce(pc.codigo, x->>'sku') sku, p.id::text pedido, (x->>'qtd')::int qtd, p.criado, l.apelido loja, x->>'titulo' titulo, p.envio_status
+    from e join lojas l on l.estoque_id=e.id join ml_pedidos p on p.ml_user_id=l.ml_user_id cross join lateral jsonb_array_elements(p.itens) x
+    left join pp_codigo pc on pc.dono_id=e.usuario_id and pc.pp=split_part(x->>'sku','_',1)
+    where p.status='paid' and coalesce(p.envio_status,'') in ('pending','handling','ready_to_ship') and p.criado > now()-interval '60 days'
+      and not exists (select 1 from estoque_mov m where m.estoque_id=e.id and m.origem='venda_ml' and m.documento=p.id::text and not m.cancelado)
+    order by p.criado`, [eid]);
+}
 // refaz saldo, saldo após cada lançamento e custo médio ponderado a partir do histórico (o histórico é a verdade)
 async function recalcularItem(eid, sku) {
   const movs = await q('select id::text id, qtd::float qtd, custo_unit::float custo_unit, cancelado from estoque_mov where estoque_id=$1 and sku=$2 order by id', [eid, sku]);
@@ -194,7 +205,16 @@ async function recalcularItem(eid, sku) {
     saldos.push({ id: m.id, s: saldo });
   }
   if (saldos.length) await q(`update estoque_mov m set saldo_apos=r.s from jsonb_to_recordset($1::jsonb) r(id bigint, s numeric) where m.id=r.id`, [JSON.stringify(saldos)]);
+  const [antes] = await q('select qtd::float qtd, estoque_min::float min, descricao from estoque_itens where estoque_id=$1 and sku=$2', [eid, sku]);
   await q('update estoque_itens set qtd=$3, custo_medio=$4, atualizado_em=now() where estoque_id=$1 and sku=$2', [eid, sku, saldo, custo == null ? null : Math.round(custo * 10000) / 10000]);
+  if (antes && antes.min != null && antes.qtd > antes.min && saldo <= antes.min) {
+    // aviso no Telegram (fila de avisos) para as lojas que usam este estoque; um por item por dia
+    try {
+      await q(`insert into avisos (ml_user_id, tipo, chave, texto) select l.ml_user_id, 'estoque_min', 'estoque_min:' || $1::text || ':' || $2::text || ':' || l.ml_user_id || ':' || to_char(now() at time zone 'America/Sao_Paulo','YYYY-MM-DD'), $3
+          from lojas l where l.estoque_id=$1::bigint on conflict (chave) do nothing`,
+        [eid, sku, `📦 <b>Estoque abaixo do mínimo</b>\n${sku}${antes.descricao ? ' · ' + antes.descricao.replace(/[<>&]/g, '') : ''}\nSaldo: ${saldo} (mínimo ${antes.min})`]);
+    } catch (e) { console.error('aviso estoque', e.message); }
+  }
   return { saldo, custo };
 }
 
@@ -745,7 +765,8 @@ const ROTAS = {
         m.referencia, m.obs, m.cancelado, m.editado_em, m.emprestimo_id is not null emprestimo, us.email por
         from estoque_mov m left join usuarios us on us.id=m.usuario_id where m.estoque_id=$1 order by m.id desc limit 500`, [eid]);
     const outros = (await estoquesDo(u.uid)).filter((e) => e.meu && e.id !== String(eid)).map((e) => ({ id: e.id, nome: e.nome }));
-    return { nivel, itens, movs, transferir_para: nivel >= 5 ? outros : [] };
+    const reservas = await reservasEstoque(eid);
+    return { nivel, itens, movs, reservas, transferir_para: nivel >= 5 ? outros : [] };
   },
   async 'GET /api/estoque/kardex'(u, url) {
     const eid = url.searchParams.get('e'), sku = limpaSku(url.searchParams.get('sku'));
@@ -767,17 +788,19 @@ const ROTAS = {
     const itens = Array.isArray(b.itens) ? b.itens.slice(0, 300) : [];
     if (!itens.length) return { erro: 'Nenhum item para lançar.' };
     if ((await nivelEstoque(u.uid, String(b.estoque || ''))) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
-    if (b.documento) {
+    const tipoLote = ['entrada', 'saida', 'ajuste', 'inventario'].includes(b.tipo) ? b.tipo : 'entrada';
+    const origemLote = b.origem || (tipoLote === 'inventario' ? 'inventario' : tipoLote === 'entrada' ? 'nfe_entrada' : 'manual');
+    if (b.documento && origemLote === 'nfe_entrada') {
       const [ja] = await q(`select count(*)::int n from estoque_mov where estoque_id=$1 and documento=$2 and origem='nfe_entrada' and not cancelado`, [b.estoque, String(b.documento)]);
       if (ja.n && !b.forcar) return { erro: 'Esta nota já foi lançada neste estoque.', duplicada: true };
     }
-    let feitos = 0;
+    let feitos = 0, iguais = 0;
     for (const it of itens) {
-      const r = await lancarEstoque(u, { ...it, estoque: b.estoque, tipo: 'entrada', origem: b.origem || 'nfe_entrada', documento: b.documento, fornecedor: b.fornecedor, referencia: b.referencia });
-      if (r.erro) return { erro: `Item ${feitos + 1} (${it.sku || 'sem SKU'}): ${r.erro}`, feitos };
-      feitos++;
+      const r = await lancarEstoque(u, { ...it, estoque: b.estoque, tipo: tipoLote, origem: origemLote, documento: b.documento, fornecedor: b.fornecedor, referencia: it.referencia || b.referencia });
+      if (r.erro) return { erro: `Item ${feitos + iguais + 1} (${it.sku || 'sem SKU'}): ${r.erro}`, feitos };
+      if (r.sem_diferenca) iguais++; else feitos++;
     }
-    return { ok: true, feitos };
+    return { ok: true, feitos, iguais };
   },
   async 'POST /api/estoque/mov/editar'(u, url, req) {
     const b = await req.json();
