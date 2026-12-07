@@ -543,8 +543,12 @@ const TELAS = {
     const r = await api('/api/estoques');
     const ests = r.estoques;
     if (!ests.length) return `<div><h1>Estoque e compras</h1></div><div class="bloco"><h2>Criar meu estoque</h2><div class="sub-titulo">O estoque físico é a peça que existe de verdade com você. Um estoque pode servir a várias lojas suas.</div>
-      <form id="fnovoest" class="form-cert"><label>Nome<input name="nome" required value="Meu estoque"></label><button class="btn primario">Criar</button><div id="mnovoest"></div></form></div>`;
+      <form id="fnovoest" class="form-cert">${(() => { const lt = /^\d+$/.test(lojaSel()) ? (r.lojas || []).find((l) => l.id === lojaSel() && ['dono', 'socio'].includes(l.papel) && !l.estoque) : null; return lt ? `<input type="hidden" name="loja" value="${esc(lt.id)}"><label>Nome<input name="nome" required value="Estoque ${esc(lt.apelido)}"></label>` : '<label>Nome<input name="nome" required value="Meu estoque"></label>'; })()}<button class="btn primario">Criar</button><div id="mnovoest"></div></form></div>`;
+    // abre no estoque da loja escolhida no topo (se ela tiver); senão no último escolhido
+    const lojaTopo = /^\d+$/.test(lojaSel()) ? (r.lojas || []).find((l) => l.id === lojaSel()) : null;
+    if (lojaTopo?.estoque && window.__EST_LOJA !== lojaTopo.id && ests.some((e) => e.id === lojaTopo.estoque)) { window.__EST = lojaTopo.estoque; window.__EST_LOJA = lojaTopo.id; }
     const sel = window.__EST && ests.some((e) => e.id === window.__EST) ? window.__EST : ests[0].id;
+    const semEst = lojaTopo && !lojaTopo.estoque && ['dono', 'socio'].includes(lojaTopo.papel) ? lojaTopo : null;
     window.__EST = sel;
     const d = await api('/api/estoque?e=' + encodeURIComponent(sel));
     window.__ESTD = d;
@@ -559,6 +563,7 @@ const TELAS = {
     const opt = (l) => l.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
     const listaSku = `<datalist id="dl-sku">${itens.map((i) => `<option value="${esc(i.sku)}">${esc(i.descricao || '')}</option>`).join('')}</datalist>`;
     return `<div><h1>Estoque e compras</h1><div class="sub-titulo">Estoque físico (peça que existe de verdade), separado do estoque anunciado no ML. Todo lançamento fica no histórico com quem fez, quando, origem e documento; correções guardam o antes e o depois.</div></div>
+    ${semEst ? `<div class="aviso">A loja <b>${esc(semEst.apelido)}</b> ainda não tem estoque próprio. <form id="fnovoest" class="form-cert" style="margin-top:8px"><input type="hidden" name="loja" value="${esc(semEst.id)}"><label>Nome<input name="nome" required value="Estoque ${esc(semEst.apelido)}"></label><button class="btn primario">Criar estoque desta loja</button><div id="mnovoest"></div></form><small>Fica no nome do dono da loja e já é ligado a ela, sem misturar com outro estoque.</small></div>` : ''}
     <div class="bloco filtros"><label class="largo">Estoque <select id="selest">${ests.map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.nome)}${e.meu ? '' : ' — de ' + esc(e.dono_nome || e.dono_email)}${e.lojas ? ' · ' + esc(e.lojas) : ''}</option>`).join('')}</select></label></div>
     <div class="grade">
       <div class="kpi"><span>Itens</span><strong>${n(tot.itens)}</strong><small>${n(tot.unid)} unidades</small></div>
@@ -627,8 +632,8 @@ const TELAS = {
         <td>${esc([m.documento, m.fornecedor].filter(Boolean).join(' · '))}</td><td>${esc(m.referencia || '')}${m.obs ? `<br><small>${esc(m.obs)}</small>` : ''}</td><td>${esc(m.por || '')}</td>
         <td>${pode && !m.cancelado && !m.emprestimo ? `<button class="btn" data-acao="mov-editar" data-j="${esc(JSON.stringify({ id: m.id, qtd: Math.abs(m.qtd), custo: m.custo_unit ?? '', documento: m.documento || '', fornecedor: m.fornecedor || '', referencia: m.referencia || '' }))}">Corrigir</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="11" class="vazio">Sem movimentos.</td></tr>'}
       </tbody></table></div></div>
-    ${r.lojas_para_vincular.length ? `<div class="bloco"><h2>Qual estoque cada loja usa</h2><div class="sub-titulo">Só entre lojas da mesma pessoa. Para usar a peça de outra pessoa, faça um empréstimo.</div><div class="tabela"><table><thead><tr><th>Loja</th><th>Estoque</th></tr></thead><tbody>
-      ${r.lojas_para_vincular.map((l) => `<tr><td>${esc(l.apelido)}</td><td><select class="vincest" data-loja="${esc(l.id)}"><option value="">— nenhum —</option>${ests.filter((e) => e.meu).map((e) => `<option value="${e.id}" ${e.id === l.estoque ? 'selected' : ''}>${esc(e.nome)}</option>`).join('')}</select></td></tr>`).join('')}
+    ${r.lojas_para_vincular.length ? `<div class="bloco"><h2>Qual estoque cada loja usa</h2><div class="sub-titulo">Cada loja usa um estoque seu ou do dono dela. Para usar a peça de outra pessoa, faça um empréstimo.</div><div class="tabela"><table><thead><tr><th>Loja</th><th>Estoque</th></tr></thead><tbody>
+      ${r.lojas_para_vincular.map((l) => `<tr><td>${esc(l.apelido)}</td><td><select class="vincest" data-loja="${esc(l.id)}"><option value="">— nenhum —</option>${ests.filter((e) => e.meu || e.dono_id === l.dono_id).map((e) => `<option value="${e.id}" ${e.id === l.estoque ? 'selected' : ''}>${esc(e.nome)}</option>`).join('')}</select></td></tr>`).join('')}
     </tbody></table></div><form id="fnovoest" class="form-cert"><label>Novo estoque<input name="nome" required placeholder="Ex.: Estoque loja 2"></label><button class="btn">Criar estoque</button><div id="mnovoest"></div></form></div>` : ''}`;
   },
   async emprestimos() {
@@ -1723,7 +1728,7 @@ document.addEventListener('click', async (ev) => {
     if (r0.ja_lancada && !confirm('Esta nota já foi lançada. Lançar de novo?')) return;
     b.disabled = true;
     const r = await api('/api/estoque/lote', { method: 'POST', body: JSON.stringify({ estoque: window.__EST, documento: r0.chave, fornecedor: r0.fornecedor, referencia: `NF ${r0.numero}/${r0.serie}`, forcar: r0.ja_lancada,
-      itens: r0.itens.map((i) => ({ sku: i.sku, descricao: i.descricao, qtd: i.qtd, custo: i.custo_unit })) }) });
+      itens: r0.itens.map((i) => ({ sku: i.sku, descricao: i.descricao, qtd: i.qtd, custo: i.custo_unit, ncm: i.ncm })) }) });
     b.disabled = false; if (r.erro) return msg('mxmll', r.erro); window.__XML = null; rotear(); }
   if (a === 'mov-editar') { const d = JSON.parse(b.dataset.j), f = document.getElementById('fedit'); document.getElementById('bedit').hidden = false;
     for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.motivo.value = ''; f.scrollIntoView({ behavior: 'smooth' }); }
@@ -1754,7 +1759,7 @@ document.addEventListener('submit', async (ev) => {
     const r = await api('/api/acessos', { method: 'POST', body: JSON.stringify({ loja: f.dataset.loja, email: f.email.value, papel: f.papel.value }) });
     if (r.erro) return msg(f.querySelector('.mconv'), r.erro); rotear(); }
   if (f.id === 'fnovoest') { ev.preventDefault();
-    const r = await api('/api/estoques', { method: 'POST', body: JSON.stringify({ nome: f.nome.value }) });
+    const r = await api('/api/estoques', { method: 'POST', body: JSON.stringify({ nome: f.nome.value, loja: f.loja?.value || undefined }) });
     if (r.erro) return msg('mnovoest', r.erro); window.__EST = r.id; rotear(); }
   if (f.id === 'femp') { ev.preventDefault(); }
 });

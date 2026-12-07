@@ -139,7 +139,7 @@ async function ligados(a, b) {
 }
 // estoques que o usuário enxerga (nível >= 1)
 async function estoquesDo(uid) {
-  return q(`select e.id::text id, e.nome, u.nome dono_nome, u.email dono_email, e.usuario_id=$1 meu,
+  return q(`select e.id::text id, e.nome, u.nome dono_nome, u.email dono_email, e.usuario_id=$1 meu, e.usuario_id::text dono_id,
       greatest(case when e.usuario_id=$1 then 5 else 0 end, coalesce((select max(${NIVEL_SQL}) from acessos a join lojas l on l.ml_user_id=a.ml_user_id where l.estoque_id=e.id and a.usuario_id=$1),0)) nivel,
       (select string_agg(coalesce(l.apelido, l.ml_user_id::text), ', ') from lojas l where l.estoque_id=e.id) lojas
       from estoques e join usuarios u on u.id=e.usuario_id
@@ -1378,13 +1378,25 @@ const ROTAS = {
   async 'GET /api/estoques'(u) {
     const ests = await estoquesDo(u.uid);
     const minhas = (await lojasDo(u.uid)).filter((l) => DONOS.includes(l.papel));
-    const vinc = minhas.length ? await q('select ml_user_id::text id, apelido, estoque_id::text estoque from lojas where ml_user_id = any($1::bigint[])', ['{' + minhas.map((l) => l.id).join(',') + '}']) : [];
-    return { estoques: ests, lojas_para_vincular: vinc };
+    const vinc = minhas.length ? await q(`select l.ml_user_id::text id, coalesce(l.apelido, 'Loja ' || l.ml_user_id) apelido, l.estoque_id::text estoque,
+        (select a.usuario_id::text from acessos a where a.ml_user_id=l.ml_user_id and a.papel='dono' limit 1) dono_id from lojas l where l.ml_user_id = any($1::bigint[])`, ['{' + minhas.map((l) => l.id).join(',') + '}']) : [];
+    // estoque de cada loja que a pessoa enxerga (para a tela abrir no estoque da loja escolhida no topo)
+    const todas = await q(`select l.ml_user_id::text id, coalesce(l.apelido, 'Loja ' || l.ml_user_id) apelido, l.estoque_id::text estoque, a.papel from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1`, [u.uid]);
+    return { estoques: ests, lojas_para_vincular: vinc, lojas: todas };
   },
   async 'POST /api/estoques'(u, url, req) {
     const b = await req.json();
     const nome = String(b.nome || '').trim().slice(0, 80);
     if (nome.length < 2) return { erro: 'Dê um nome ao estoque.' };
+    // estoque de uma loja: dono ou sócio cria no nome do DONO da loja e já liga (não mistura com o estoque de quem clicou)
+    if (b.loja) {
+      if ((await nivelLoja(u.uid, String(b.loja))) < 5) return { erro: 'Só o dono ou um sócio da loja cria o estoque dela.' };
+      const [d] = await q(`select a.usuario_id from acessos a where a.ml_user_id=$1 and a.papel='dono' limit 1`, [b.loja]);
+      if (!d) return { erro: 'A loja não tem dono cadastrado no portal.' };
+      const [e] = await q('insert into estoques (usuario_id, nome) values ($1,$2) returning id::text id', [d.usuario_id, nome]);
+      await q('update lojas set estoque_id=$1 where ml_user_id=$2 and estoque_id is null', [e.id, b.loja]);
+      return { ok: true, id: e.id };
+    }
     const [e] = await q('insert into estoques (usuario_id, nome) values ($1,$2) returning id::text id', [u.uid, nome]);
     return { ok: true, id: e.id };
   },
@@ -1393,8 +1405,8 @@ const ROTAS = {
     const b = await req.json();
     if ((await nivelLoja(u.uid, String(b.loja || ''))) < 5) return { erro: 'Só o dono ou um sócio da loja escolhe o estoque dela.' };
     if (b.estoque) {
-      const [e] = await q('select 1 from estoques where id=$1 and usuario_id=$2', [b.estoque, u.uid]);
-      if (!e) return { erro: 'Escolha um estoque seu.' };
+      const [e] = await q(`select 1 from estoques e where e.id=$1 and (e.usuario_id=$2 or e.usuario_id = (select a.usuario_id from acessos a where a.ml_user_id=$3 and a.papel='dono' limit 1))`, [b.estoque, u.uid, b.loja]);
+      if (!e) return { erro: 'Escolha um estoque seu ou do dono da loja.' };
     }
     await q('update lojas set estoque_id=$1 where ml_user_id=$2', [b.estoque || null, b.loja]);
     return { ok: true };
@@ -1447,7 +1459,14 @@ const ROTAS = {
       if (r.erro) return { erro: `Item ${feitos + iguais + 1} (${it.sku || 'sem SKU'}): ${r.erro}`, feitos };
       if (r.sem_diferenca) iguais++; else feitos++;
     }
-    return { ok: true, feitos, iguais };
+    // nota de compra: o NCM que veio no XML completa o cadastro do produto que ainda está sem NCM
+    let ncms = 0;
+    if (origemLote === 'nfe_entrada') {
+      const donos = await donosDo(u.uid, 2);
+      for (const it of itens) { const ncm = String(it.ncm || '').replace(/\D/g, '');
+        if (ncm.length === 8 && it.sku && donos.length) ncms += (await q(`update produtos set ncm=$3, atualizado_em=now() where dono_id = any($1::bigint[]) and codigo=$2 and (ncm is null or ncm='') returning 1`, [donos, String(it.sku), ncm])).length; }
+    }
+    return { ok: true, feitos, iguais, ncms };
   },
   async 'POST /api/estoque/mov/editar'(u, url, req) {
     const b = await req.json();
@@ -1675,7 +1694,12 @@ const ROTAS = {
     const ids = await idsNivel(u, 3);
     const [g] = await q(`select g.*, i.titulo, i.preco, i.estoque, i.dados, i.sku, l.dono_id from ml_perguntas g join lojas l on l.ml_user_id=g.ml_user_id left join ml_itens i on i.id=g.item_id where g.id=$1::bigint and g.ml_user_id = any($2::bigint[])`, [b.id, ids]);
     if (!g) return { erro: 'Pergunta não encontrada.' };
-    const modelos = await q(`select titulo, texto from respostas_modelo where dono_id=$1 and ativo order by id limit 30`, [g.dono_id]);
+    // respostas-modelo: só as que têm alguma "palavra que ativa" na pergunta; se nenhuma combinar, todas (até 30)
+    const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const todosMod = await q(`select titulo, texto, palavras from respostas_modelo where dono_id=$1 and ativo order by id limit 200`, [g.dono_id]);
+    const perg = norm(g.texto);
+    const casou = todosMod.filter((m) => norm(m.palavras).split(/[,;\n]+/).map((w) => w.trim()).filter((w) => w.length >= 2).some((w) => perg.includes(w)));
+    const modelos = (casou.length ? casou : todosMod).slice(0, 30);
     const attrs = ((g.dados && g.dados.attributes) || []).filter((a) => a.v).slice(0, 40).map((a) => a.id + ': ' + a.v).join('; ');
     const prompt = `Você responde perguntas de compradores no Mercado Livre para a loja Peça & Pronto (autopeças, borrachas de porta).
 Regras: português do Brasil, cordial e curto (até 350 caracteres), sem e-mail, telefone, link ou pedido para comprar fora do ML. Não invente: se a informação não estiver no anúncio, diga que vai confirmar ou peça o ano/modelo/versão do carro. Termine com "Equipe Peça & Pronto".
