@@ -1227,8 +1227,11 @@ const TELAS = {
   async financeiro() {
     const r = await api('/api/financeiro');
     window.__FIN = r;
-    const f = { emp: '', aba: 'receber', st: 'aberto', per: '90', busca: '', cat: '', ...(window.__FINF || {}) };
     const emps = r.empresas || [], contas = r.contas || [], cats = r.categorias || [];
+    // a empresa segue a loja (ou empresa) escolhida no topo; mudar o topo refaz o filtro
+    const topo = lojaSel(), empTopo = topo.startsWith('e:') ? topo.slice(2) : ((EU?.lojas || []).find((l) => l.id === topo)?.empresa || '');
+    if ((window.__FINF || {}).topo !== topo) window.__FINF = { ...(window.__FINF || {}), topo, emp: emps.some((e) => e.id === empTopo) ? empTopo : '' };
+    const f = { emp: '', aba: 'receber', st: 'aberto', per: '90', busca: '', cat: '', ...(window.__FINF || {}) };
     const nomeEmp = (id) => (emps.find((e) => e.id === id) || {}).nome || '';
     const nomeConta = (id) => { const c = contas.find((x) => x.id === id); return c ? c.nome + (emps.length > 1 ? ' · ' + nomeEmp(c.empresa) : '') : '—'; };
     const nomeCat = (id) => (cats.find((c) => c.id === id) || {}).nome || '';
