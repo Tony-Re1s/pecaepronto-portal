@@ -1687,7 +1687,12 @@ Responda só com o texto da resposta.`;
   },
   async 'GET /api/reclamacoes'(u) {
     const ids = await idsNivel(u, 3);
-    return q(`select id::text id, tipo, status, etapa, motivo, pedido_id::text pedido_id, criada, atualizada, dados from ml_reclamacoes where ml_user_id = any($1::bigint[]) order by (status='opened') desc, atualizada desc limit 300`, [ids]);
+    // motivo por extenso, produto e valores do pedido; ações com prazo vêm em dados.acoes
+    return q(`select r.id::text id, r.ml_user_id::text loja, coalesce(l.apelido, r.ml_user_id::text) loja_nome, r.tipo, r.status, r.etapa, r.motivo, m.nome motivo_nome, r.pedido_id::text pedido_id, r.criada, r.atualizada, r.dados,
+        p.total::float pedido_total, (select string_agg(x->>'titulo', ' + ') from jsonb_array_elements(coalesce(p.itens,'[]'::jsonb)) x) produto,
+        (select coalesce(sum((g->>'reembolsado')::numeric),0)::float from jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) g) reembolsado
+        from ml_reclamacoes r left join reclamacao_motivos m on m.id=r.motivo left join ml_pedidos p on p.id=r.pedido_id left join lojas l on l.ml_user_id=r.ml_user_id
+        where r.ml_user_id = any($1::bigint[]) order by (r.status='opened') desc, r.atualizada desc limit 1000`, [ids]);
   },
 
   // ---------- produtos ----------
@@ -1900,6 +1905,9 @@ Responda só com o texto da resposta.`;
       promocoes: () => `/seller-promotions/users/${loja}?app_version=v2`,
       mercado: () => { const t = String(b.termo || '').trim().slice(0, 80); return t.length >= 3 && `/sites/MLB/search?q=${encodeURIComponent(t)}&limit=50`; },
       reputacao: () => `/users/${loja}`,
+      reclamacao: () => /^\d{5,20}$/.test(String(b.claim)) && `/post-purchase/v1/claims/${b.claim}`,
+      reclamacao_msgs: () => /^\d{5,20}$/.test(String(b.claim)) && `/post-purchase/v1/claims/${b.claim}/messages`,
+      reclamacao_hist: () => /^\d{5,20}$/.test(String(b.claim)) && `/post-purchase/v1/claims/${b.claim}/status_history`,
     };
     const f = caminhos[b.tipo];
     const cam = f && f();

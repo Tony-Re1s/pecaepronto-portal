@@ -900,7 +900,8 @@ const TELAS = {
   },
   async devolucoes() {
     const f = { st: '', tipo: '', periodo: '365', busca: '', ...(window.__DVF || {}) };
-    const [r, vd] = await Promise.all([api('/api/devolucoes'), api('/api/vendas?dias=365').catch(() => ({ pedidos: [] }))]);
+    const [r, vd, rc] = await Promise.all([api('/api/devolucoes'), api('/api/vendas?dias=365').catch(() => ({ pedidos: [] })), api('/api/reclamacoes').catch(() => [])]);
+    const pendDev = (Array.isArray(rc) ? rc : []).filter((c) => acoesComPrazo(c).length);
     const ped = {}; for (const p of vd.pedidos || []) ped[p.id] = p;
     const base = (r.reclamacoes || []).map((c) => { const p = ped[c.pedido_id]; return { ...c, ped: p, produto: p ? (p.itens || []).map((i) => i.titulo).join(' + ') : '', item: p ? (p.itens || [])[0]?.id : '', valor: p ? Number(p.total || 0) : null, grupo: MOTIVO_GRUPO(c.motivo), dias: Math.max(0, Math.floor((new Date(c.atualizada || Date.now()) - new Date(c.criada)) / 864e5)) }; });
     const desde = f.periodo === 'tudo' ? 0 : Date.now() - Number(f.periodo) * 864e5, b = f.busca.toLowerCase().trim();
@@ -915,6 +916,7 @@ const TELAS = {
     const sel = (k, ops) => `<select data-dvf="${k}">${ops.map(([v, t]) => `<option value="${v}" ${String(f[k]) === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
     window.__DV_LINHAS = l;
     return `<div><h1>Devoluções e reclamações</h1><div class="sub-titulo">Cada devolução, reclamação ou cancelamento aberto pelo comprador, com a venda e o produto a que se refere.</div></div>
+    ${pendDev.length ? `<div class="bloco"><h2>Ações que dependem de você</h2>${tabelaReclamacoes(pendDev, { id: 'tab-recl-dev' })}</div>` : ''}
     <div class="bloco filtros"><label>Abertas em ${sel('periodo', [['30', '30 dias'], ['90', '90 dias'], ['180', '6 meses'], ['365', '12 meses'], ['tudo', 'todo o histórico']])}</label>
       <label>Situação ${sel('st', [['', 'todas'], ['opened', 'abertas'], ['closed', 'fechadas']])}</label>
       <label>Tipo ${sel('tipo', [['', 'todos'], ['returns', 'devolução'], ['mediations', 'reclamação'], ['cancel_purchase', 'cancelamento']])}</label>
@@ -966,8 +968,25 @@ const TELAS = {
   },
   async reclamacoes() {
     const l = await api('/api/reclamacoes');
-    return `<div><h1>Mensagens e reclamações</h1><div class="sub-titulo">Reclamações abertas primeiro. Responder e mediar é feito no ML; aqui você acompanha prazos e etapas.</div></div>
-    <div class="bloco">${tabelaReclamacoes(l)}</div>
+    const pend = l.filter((c) => acoesComPrazo(c).length).sort((x, y) => new Date(acoesComPrazo(x)[0].due_date) - new Date(acoesComPrazo(y)[0].due_date));
+    const desde = Date.now() - 90 * 864e5, rec90 = l.filter((c) => new Date(c.criada) > desde);
+    const agrupa = (arr, f) => Object.entries(arr.reduce((m, c) => { const k = f(c) || '—'; (m[k] ||= { n: 0, v: 0 }); m[k].n++; m[k].v += Number(c.reembolsado || 0); return m; }, {})).sort((a, b) => b[1].n - a[1].n).slice(0, 10);
+    const porMotivo = agrupa(rec90, (c) => c.motivo_nome || c.motivo), porProduto = agrupa(rec90, (c) => c.produto);
+    const lojas = new Set(l.map((c) => c.loja)).size > 1;
+    return `<div><h1>Mensagens e reclamações</h1><div class="sub-titulo">Reclamações, devoluções e mediações do Mercado Livre, com motivo, resultado e as ações que dependem de você com prazo. Só leitura: responder e mediar é feito no Mercado Livre.</div></div>
+    <div class="grade">
+      <div class="kpi"><span>Ações com prazo</span><strong>${n(pend.length)}</strong><small>${pend.filter((c) => (new Date(acoesComPrazo(c)[0].due_date) - Date.now()) < 48 * 36e5).length} vencem em 48 h</small></div>
+      <div class="kpi"><span>Abertas</span><strong>${n(l.filter((c) => c.status === 'opened').length)}</strong><small>${n(l.filter((c) => c.etapa === 'dispute' && c.status === 'opened').length)} em mediação</small></div>
+      <div class="kpi"><span>Últimos 90 dias</span><strong>${n(rec90.length)}</strong><small>${n(rec90.filter((c) => c.tipo === 'returns').length)} devoluções</small></div>
+      <div class="kpi"><span>Reembolsado (90 dias)</span><strong>${brl(rec90.reduce((s, c) => s + Number(c.reembolsado || 0), 0))}</strong><small>valor devolvido aos compradores</small></div>
+    </div>
+    ${pend.length ? `<div class="bloco"><h2>Ações que dependem de você</h2>${tabelaReclamacoes(pend, { loja: lojas, id: 'tab-recl-pz' })}</div>` : ''}
+    <div class="grade2"><div class="bloco"><h2>Motivos (90 dias)</h2><div class="tabela"><table class="sem-ordem"><thead><tr><th>Motivo</th><th>Qtd</th><th>Reembolsado</th></tr></thead><tbody>${porMotivo.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${n(v.n)}</td><td>${brl(v.v)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">—</td></tr>'}</tbody></table></div></div>
+      <div class="bloco"><h2>Produtos com mais reclamação (90 dias)</h2><div class="tabela"><table class="sem-ordem"><thead><tr><th>Produto</th><th>Qtd</th><th>Reembolsado</th></tr></thead><tbody>${porProduto.map(([k, v]) => `<tr><td><small>${esc(k)}</small></td><td>${n(v.n)}</td><td>${brl(v.v)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">—</td></tr>'}</tbody></table></div></div></div>
+    <div class="bloco"><h2>Todas</h2><div class="filtros-linha"><label class="largo">Buscar <input id="recl-busca" placeholder="motivo, produto, pedido"></label>
+      <label>Tipo <select id="recl-tipo"><option value="">todos</option>${Object.entries(RECL_TIPO).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
+      <label>Situação <select id="recl-st"><option value="">todas</option><option value="opened">abertas</option><option value="closed">fechadas</option></select></label></div>
+      ${tabelaReclamacoes(l, { loja: lojas })}</div>
     <div class="aviso">Mensagens pós-venda: o portal não manda mensagem automática (regra do ML). Use o chat do pedido no ML.</div>`;
   },
   async produtos() {
@@ -1915,11 +1934,27 @@ const ST = { active: ['ativo', 'ok'], paused: ['pausado', 'alerta'], closed: ['f
 const pillStatus = (s) => { const [t, c] = ST[s] || [s, '']; return `<span class="pill ${c}">${esc(t)}</span>`; };
 const semDados = () => '<small>Os dados chegam pela fila de sincronização; veja “Anúncios” para o andamento.</small>';
 const filtroDias = (d) => `<div class="bloco filtros"><label>Período <select id="sel-dias">${[7, 30, 90, 180, 365].map((x) => `<option value="${x}" ${x === d ? 'selected' : ''}>${x} dias</option>`).join('')}</select></label></div>`;
-function tabelaReclamacoes(l) {
-  const TIPO = { mediations: 'reclamação', returns: 'devolução', cancel_purchase: 'cancelamento', fulfillment: 'full' };
-  return `<div class="tabela"><table><thead><tr><th>Aberta</th><th>Tipo</th><th>Etapa</th><th>Status</th><th>Motivo</th><th>Pedido</th><th>Atualizada</th></tr></thead><tbody>
-    ${l.map((c) => `<tr><td>${dt(c.criada)}</td><td>${esc(TIPO[c.tipo] || c.tipo)}</td><td>${esc(c.etapa)}</td><td>${pillStatus(c.status === 'closed' ? 'closed_claim' : c.status)}</td><td><small>${esc(c.motivo)}</small></td>
-      <td>${c.pedido_id ? `<a href="https://www.mercadolivre.com.br/vendas/${esc(c.pedido_id)}/detalhe" target="_blank" rel="noopener">${esc(c.pedido_id)}</a>` : ''}</td><td>${dt(c.atualizada)}</td></tr>`).join('') || `<tr><td colspan="7" class="vazio">Nenhuma. ${semDados()}</td></tr>`}
+// reclamações e devoluções do ML: tabela reaproveitável (Reclamações, Devoluções, detalhe do pedido)
+const RECL_TIPO = { mediations: 'reclamação', returns: 'devolução', cancel_purchase: 'cancelamento', fulfillment: 'full', change: 'troca' };
+const RECL_ACAO = { return_review_ok: 'revisar devolução: produto ok', return_review_fail: 'revisar devolução: produto com problema', return_review_unified_ok: 'revisar devolução: ok', return_review_unified_fail: 'revisar devolução: com problema',
+  send_message_to_complainant: 'responder o comprador', send_message_to_mediator: 'responder o mediador', open_dispute: 'pedir mediação', refund: 'reembolsar', allow_partial_refund: 'oferecer reembolso parcial',
+  add_shipping_evidence: 'enviar comprovante de envio', send_potential_shipping: 'informar envio', recontact: 'recontato', allow_return: 'aceitar devolução' };
+const RECL_RES = { payment_refunded: 'reembolso ao comprador', item_returned: 'produto devolvido', prefered_to_keep_product: 'comprador ficou com o produto', product_delivered: 'produto entregue',
+  reimbursed: 'reembolso pelo ML', rep_resolution: 'decisão do representante do ML', partial_refunded: 'reembolso parcial', coverage_decision: 'cobertura do ML', not_received: 'não recebido', expired: 'expirou', canceled: 'cancelada', respondent_timeout: 'vendedor não respondeu no prazo', complainant_timeout: 'comprador não respondeu' };
+function acoesComPrazo(c) { return ((c.dados && c.dados.acoes) || []).filter((a) => a.due_date && new Date(a.due_date) > new Date(Date.now() - 864e5)); }
+function tabelaReclamacoes(l, opts = {}) {
+  return `<div class="tabela"><table id="${opts.id || 'tab-recl'}"><thead><tr><th>Aberta</th>${opts.loja ? '<th>Loja</th>' : ''}<th>Tipo</th><th>Motivo</th><th>Produto / pedido</th><th>Situação</th><th>Resultado</th><th>Ação do vendedor</th><th></th></tr></thead><tbody>
+    ${l.map((c) => { const pz = acoesComPrazo(c), res = c.dados?.resolucao;
+      return `<tr data-busca="${esc([c.motivo_nome, c.motivo, c.produto, c.pedido_id, c.id].join(' ').toLowerCase())}" data-tipo="${esc(c.tipo)}" data-st="${esc(c.status)}" data-prazo="${pz.length ? 1 : 0}">
+      <td data-v="${esc(c.criada)}">${dt(c.criada)}<br><small>atualizada ${dt(c.atualizada)}</small></td>${opts.loja ? `<td>${esc(c.loja_nome)}</td>` : ''}
+      <td>${esc(RECL_TIPO[c.tipo] || c.tipo)}<br><small>${esc(c.etapa === 'dispute' ? 'em mediação' : c.etapa === 'claim' ? 'reclamação' : c.etapa || '')}</small></td>
+      <td>${esc(c.motivo_nome || '')}<br><small>${esc(c.motivo || '')}</small></td>
+      <td><small>${esc(c.produto || '')}</small>${c.pedido_id ? `<br><a href="https://www.mercadolivre.com.br/vendas/${esc(c.pedido_id)}/detalhe" target="_blank" rel="noopener">pedido ${esc(c.pedido_id)}</a>` : ''}${c.pedido_total ? ` · ${brl(c.pedido_total)}` : ''}</td>
+      <td>${pillStatus(c.status === 'closed' ? 'closed_claim' : c.status)}</td>
+      <td>${res ? `${esc(RECL_RES[res.motivo] || res.motivo || '')}${res.decisao ? `<br><small>a favor de: ${esc([].concat(res.decisao).join(', ').replace('complainant', 'comprador').replace('respondent', 'vendedor'))}</small>` : ''}` : '—'}${c.reembolsado ? `<br><small>reembolsado ${brl(c.reembolsado)}</small>` : ''}</td>
+      <td>${pz.map((a) => { const h = (new Date(a.due_date) - Date.now()) / 36e5; return `<span class="pill ${h < 48 ? 'erro' : 'alerta'}">${esc(RECL_ACAO[a.action] || a.action)}</span><br><small>até ${dt(a.due_date)}${a.mandatory ? ' · obrigatória' : ''}</small>`; }).join('<br>') || '—'}</td>
+      <td><button class="btn" data-acao="recl-detalhe" data-id="${esc(c.id)}" data-loja="${esc(c.loja || '')}">Detalhe</button></td></tr>
+      <tr class="recl-det" id="recl-det-${esc(c.id)}" hidden><td colspan="${opts.loja ? 9 : 8}"></td></tr>`; }).join('') || `<tr><td colspan="9" class="vazio">Nenhuma. ${semDados()}</td></tr>`}
   </tbody></table></div>`;
 }
 function blocoSync(sy) {
