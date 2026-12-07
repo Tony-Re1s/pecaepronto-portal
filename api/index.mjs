@@ -449,6 +449,32 @@ const ML_INTERMED_CNPJ = '03007331000141'; // Mercado Livre como intermediador (
 const REGIMES = { mei: { crt: 4, nome: 'MEI' }, simples: { crt: 1, nome: 'Simples Nacional' }, simples_excesso: { crt: 2, nome: 'Simples Nacional — excesso de sublimite' }, presumido: { crt: 3, nome: 'Lucro Presumido' }, real: { crt: 3, nome: 'Lucro Real' } };
 const regimeDe = (d) => d?.regime && REGIMES[d.regime] ? d.regime : ({ 4: 'mei', 1: 'simples', 2: 'simples_excesso', 3: 'presumido' })[d?.crt || 4];
 // MEI (CRT 4): CSOSN 102 só com 5102/6102; CSOSN 900 com 1202/2202/5202/6202 (rejeições 782 e 337)
+// Regras fiscais por operação: CFOP dentro e fora do estado. A empresa pode mudar no Fiscal; sem regra própria, vale o padrão.
+const REGRAS_PADRAO = {
+  venda: { nome: 'Venda de mercadoria', dentro: '5102', fora: '6102', natop: 'VENDA DE MERCADORIA' },
+  venda_st: { nome: 'Venda de mercadoria com ICMS-ST já retido', dentro: '5405', fora: '6404', natop: 'VENDA DE MERCADORIA COM ST' },
+  devolucao_venda: { nome: 'Devolução de venda (entrada)', dentro: '1202', fora: '2202', natop: 'DEVOLUCAO DE VENDA' },
+  compra: { nome: 'Compra para revenda (entrada)', dentro: '1102', fora: '2102', natop: 'COMPRA PARA COMERCIALIZACAO' },
+  devolucao_compra: { nome: 'Devolução de compra (saída)', dentro: '5202', fora: '6202', natop: 'DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO' },
+};
+const CFOP_ST = ['5405', '6404', '5403', '6403'];
+async function regrasDa(empresaId) {
+  const r = JSON.parse(JSON.stringify(REGRAS_PADRAO));
+  for (const x of await q('select operacao, cfop_dentro, cfop_fora, natop from regras_fiscais where empresa_id=$1', [empresaId]))
+    if (r[x.operacao]) Object.assign(r[x.operacao], { dentro: x.cfop_dentro, fora: x.cfop_fora, natop: x.natop || r[x.operacao].natop, propria: true });
+  return r;
+}
+// CFOP certo para o destino: usa o par dentro/fora das regras; sem par conhecido, troca o 1º dígito (5↔6, 1↔2)
+function cfopParaDestino(cfop, interestadual, regras) {
+  cfop = soDig(cfop, 4);
+  for (const g of Object.values(regras || REGRAS_PADRAO)) {
+    if (interestadual && g.dentro === cfop) return g.fora;
+    if (!interestadual && g.fora === cfop) return g.dentro;
+  }
+  if (interestadual && /^[15]/.test(cfop)) return String(+cfop[0] + 1) + cfop.slice(1);
+  if (!interestadual && /^[26]/.test(cfop)) return String(+cfop[0] - 1) + cfop.slice(1);
+  return cfop;
+}
 const CFOP_MEI = ['5102', '6102', '1202', '2202', '5202', '6202'];
 const SEFAZ_URL = (amb, srv) => `https://${amb === 1 ? 'nfe' : 'homologacao.nfe'}.fazenda.sp.gov.br/ws/${srv}.asmx`;
 const HOMOLOG_DEST = 'NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL';
@@ -517,7 +543,7 @@ function montarNota(e, nota, numero, serie, amb) {
   const fr = nota.compra ? porItem('vFrete') : ratear(nota.frete), ds = nota.compra ? porItem('vDesc') : ratear(nota.desconto);
   const sg = porItem('vSeg'), ou = porItem('vOutro');
   const tt = { vBC: 0, vICMS: 0, vBCST: 0, vST: 0, vIPIDevol: 0 };
-  const cfopAjust = (c) => { c = soDig(c, 4); if (idDest === 2 && /^[15]/.test(c)) return String(+c[0] + 1) + c.slice(1); return c; };
+  const cfopAjust = (c) => cfopParaDestino(c, idDest === 2, nota.regras);
   const dets = nota.itens.map((i, k) => {
     const ean = /^\d{8}$|^\d{12,14}$/.test(soDig(i.ean, 14)) && soDig(i.ean, 14) === String(i.ean || '').trim() ? soDig(i.ean, 14) : 'SEM GTIN';
     const prod = `<prod>${t('cProd', semAcento(i.cProd, 60))}${t('cEAN', ean)}${t('xProd', semAcento(amb === 2 && k === 0 ? HOMOLOG_DEST : i.xProd, 120))}${t('NCM', soDig(i.ncm, 8))}${t('CFOP', cfopAjust(i.cfop))}${t('uCom', 'UN')}${t('qCom', f4(i.qtd))}${t('vUnCom', f10(i.vUn))}${t('vProd', f2(vProds[k]))}${t('cEANTrib', ean)}${t('uTrib', 'UN')}${t('qTrib', f4(i.qtd))}${t('vUnTrib', f10(i.vUn))}${fr[k] ? t('vFrete', f2(fr[k])) : ''}${sg[k] ? t('vSeg', f2(sg[k])) : ''}${ds[k] ? t('vDesc', f2(ds[k])) : ''}${ou[k] ? t('vOutro', f2(ou[k])) : ''}${t('indTot', 1)}</prod>`;
@@ -531,7 +557,8 @@ function montarNota(e, nota, numero, serie, amb) {
       if (gIc) { tt.vBC += r2(ic.vBC); tt.vICMS += r2(ic.vICMS); }
       if (gSt) { tt.vBCST += r2(st.vBCST); tt.vST += r2(st.vICMSST); }
       icms = `<ICMSSN900>${t('orig', orig)}${t('CSOSN', 900)}${gIc}${gSt}</ICMSSN900>`;
-    } else icms = `<ICMSSN102>${t('orig', orig)}${t('CSOSN', 102)}</ICMSSN102>`;
+    } else if (CFOP_ST.includes(cfopAjust(i.cfop)) && crt !== 4) icms = `<ICMSSN500>${t('orig', orig)}${t('CSOSN', 500)}</ICMSSN500>`; // ICMS já retido por ST
+    else icms = `<ICMSSN102>${t('orig', orig)}${t('CSOSN', 102)}</ICMSSN102>`;
     const devol = i.vIPIDevol > 0 ? `<impostoDevol>${t('pDevol', f2(i.pDevol || 100))}<IPI>${t('vIPIDevol', f2(i.vIPIDevol))}</IPI></impostoDevol>` : '';
     if (devol) tt.vIPIDevol += r2(i.vIPIDevol);
     const imp = `<imposto><ICMS>${icms}</ICMS><PIS><PISOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pPIS', '0.0000')}${t('vPIS', '0.00')}</PISOutr></PIS><COFINS><COFINSOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pCOFINS', '0.0000')}${t('vCOFINS', '0.00')}</COFINSOutr></COFINS></imposto>`;
@@ -989,13 +1016,13 @@ const ROTAS = {
     const [p] = await q(`select p.id::text id, p.ml_user_id::text loja, p.itens, p.total::float total, p.criado, p.status, l.empresa_id::text empresa, l.dono_id::text dono, coalesce(l.apelido,'') apelido
         from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id where p.id::text=$1 and p.ml_user_id = any($2::bigint[])`, [String(url.searchParams.get('id') || '').replace(/\D/g, ''), ids]);
     if (!p) return { erro: 'Pedido não encontrado nas suas lojas.' };
-    const itens = [];
+    const itens = [], regrasV = p.empresa ? await regrasDa(p.empresa) : REGRAS_PADRAO;
     for (const i of p.itens || []) {
       const sku = limpaSku(i.sku), base = sku.split('_')[0];
       const [pc] = await q('select codigo from pp_codigo where dono_id=$1 and upper(pp)=$2', [p.dono, base]);
       const cod = pc?.codigo || sku.replace(/\D/g, '');
-      const [pr] = cod ? await q('select codigo, nome, ncm, ean, origem from produtos where dono_id=$1 and codigo=$2', [p.dono, cod]) : [];
-      itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: '5102', qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm });
+      const [pr] = cod ? await q('select codigo, nome, ncm, ean, origem, cfop from produtos where dono_id=$1 and codigo=$2', [p.dono, cod]) : [];
+      itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: pr?.cfop || regrasV.venda.dentro, qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm, falta_cfop: !pr?.cfop });
     }
     const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
     return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null };
@@ -1164,8 +1191,11 @@ const ROTAS = {
       if (i.cfop.length !== 4) return { erro: `Item ${k + 1} (${i.cProd}): CFOP.` };
     }
     let finNFe = 1, tpNF = 1, natOp = String(b.natOp || '').trim(), refNFe = null, intermed = null, modFrete = Number.isInteger(+b.modFrete) ? +b.modFrete : 9;
+    const regras = await regrasDa(emp.id);
     if (tipo === 'venda') {
-      natOp = natOp || 'VENDA DE MERCADORIA'; itens.forEach((i) => { if (!/^[56]1/.test(i.cfop)) i.cfop = '5102'; });
+      // CFOP de venda: o do item (vem do cadastro do produto) ou o automático da regra "venda"; tem de ser de saída (5/6)
+      itens.forEach((i) => { if (!/^[56]\d{3}$/.test(i.cfop)) i.cfop = regras.venda.dentro; i.cfop = cfopParaDestino(i.cfop, false, regras); if (regime === 'mei' && CFOP_ST.includes(i.cfop)) i.cfop = regras.venda.dentro; });
+      natOp = natOp || (itens.every((i) => CFOP_ST.includes(i.cfop)) ? regras.venda_st.natop : regras.venda.natop);
       if (b.loja) { const [l] = await q('select coalesce(apelido, ml_user_id::text) apelido from lojas where ml_user_id=$1 and empresa_id=$2', [b.loja, emp.id]); if (l) { intermed = { id: l.apelido }; modFrete = 0; } }
     } else if (tipo === 'devolucao') {
       const [orig] = await q('select chave, empresa_id::text empresa, status from nfe where chave=$1', [soDig(b.ref_chave, 44)]);
@@ -1182,16 +1212,16 @@ const ROTAS = {
         const livre = Math.round((vendido[c] - (devolvido[c] || 0)) * 10000) / 10000;
         if (qd > livre + 1e-9) return { erro: `Item ${c}: só ${livre} pode ser devolvido (vendido ${vendido[c]}, já devolvido ${devolvido[c] || 0}).` };
       }
-      itens.forEach((i) => { i.cfop = '1202'; });
+      itens.forEach((i) => { i.cfop = regras.devolucao_venda.dentro; });
     } else if (tipo === 'devolucao_fornecedor') {
       refNFe = compra.chave; finNFe = 4; tpNF = 1; natOp = natOp || 'DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO'; modFrete = Number.isInteger(+b.modFrete) ? +b.modFrete : 9;
-      itens.forEach((i) => { i.cfop = '5202'; });
+      itens.forEach((i) => { i.cfop = regras.devolucao_compra.dentro; });
     } else {
       natOp = natOp || 'VENDA DE MERCADORIA';
       if (soDig(b.ref_chave, 44).length === 44) { refNFe = soDig(b.ref_chave, 44); finNFe = Number(b.finNFe) === 4 ? 4 : 1; }
       tpNF = Number(b.tpNF) === 0 ? 0 : 1;
     }
-    if (regime === 'mei') { const ruim = itens.find((i) => !CFOP_MEI.includes(i.cfop) && !CFOP_MEI.includes(String(+i.cfop[0] + 1) + i.cfop.slice(1))); if (ruim) return { erro: `CFOP ${ruim.cfop} não é aceito para MEI.` }; }
+    if (regime === 'mei') { const ruim = itens.find((i) => !CFOP_MEI.includes(i.cfop) && !CFOP_MEI.includes(String(+i.cfop[0] + 1) + i.cfop.slice(1))); if (ruim) return { erro: `CFOP ${ruim.cfop} (item ${ruim.cProd}) não é aceito para MEI. MEI só emite com ${CFOP_MEI.join(', ')} (NT 2024.001)${CFOP_ST.includes(ruim.cfop) ? '; produto com ST sai como 5102 no MEI' : ''}. Ajuste o CFOP do produto no Fiscal.` }; }
     if (tipo === 'venda' && b.pedido) {
       const [ja] = await q(`select numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') and empresa_id=$2`, [String(b.pedido), emp.id]);
       if (ja && !b.forcar) return { erro: `O pedido ${b.pedido} já tem a nota ${ja.numero}.`, duplicada: true };
@@ -1203,7 +1233,7 @@ const ROTAS = {
     const numero = await proximoNumero(emp.id, amb, serie);
     const dest = { doc, xNome: String(dd.xNome || '').trim(), ie: soDig(dd.ie, 14), email: String(dd.email || '').trim().slice(0, 60), end: { ...de, UF: String(de.UF).toUpperCase(), cMun: soDig(de.cMun, 7) } };
     if (dest.xNome.length < 2) return { erro: 'Nome do destinatário.' };
-    const nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete: compra ? 0 : Number(b.frete || 0), desconto: compra ? 0 : Number(b.desconto || 0), intermed, refNFe, modFrete, compra: !!compra, indFinal: compra ? 0 : 1,
+    const nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete: compra ? 0 : Number(b.frete || 0), desconto: compra ? 0 : Number(b.desconto || 0), intermed, refNFe, modFrete, regras, compra: !!compra, indFinal: compra ? 0 : 1,
       infCpl: [b.infCpl, refNFe && tipo === 'devolucao' ? `Devolucao referente a NF-e ${refNFe}` : '', compra ? `Devolucao de compra referente a NF-e ${compra.numero}/${compra.serie} chave ${compra.chave}` : '', b.pedido ? `Pedido Mercado Livre ${b.pedido}` : ''].filter(Boolean).join(' | '), pag: b.pag };
     const { chave, corpo, vNF } = montarNota(e, nota, numero, serie, amb);
     const key = (await decifrar(cr.chave_cifrada)).toString('utf8');
@@ -1738,7 +1768,7 @@ Responda só com o texto da resposta.`;
       const r = await q(`update produtos set custo=coalesce($3::numeric, custo), ncm=coalesce($4, ncm), cfop=coalesce($5, cfop), origem=coalesce($6, origem), nome=coalesce($7, nome), atualizado_em=now()
           where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null]);
       if (!r.length && it.novo) {
-        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, atualizado_em) values($1,$2,$3,$4,$5,$6,now()) on conflict do nothing`, [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null]);
+        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, atualizado_em) values($1,$2,$3,$4,$5,$6,$7,now()) on conflict do nothing`, [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : REGRAS_PADRAO.venda.dentro]);
       }
       n++;
     }
@@ -2014,7 +2044,27 @@ Responda só com o texto da resposta.`;
   },
   async 'GET /api/fiscal'(u) {
     const donos = await donosDo(u.uid, 3);
-    return q(`select codigo, nome, ncm, cfop, origem, ean from produtos where dono_id = any($1::bigint[]) order by (ncm is null) desc, codigo`, [donos]);
+    return q(`select codigo, nome, ncm, cfop, origem, ean from produtos where dono_id = any($1::bigint[]) order by (ncm is null or ncm='') desc, (cfop is null or cfop='') desc, codigo`, [donos]);
+  },
+  // regras fiscais por operação de cada empresa (CFOP dentro/fora do estado)
+  async 'GET /api/fiscal/regras'(u) {
+    const emps = await q(`select e.id::text id, e.dados from empresas e where ${EMP_VISIVEL(1)} and coalesce(e.dados->>'tipo','cnpj') <> 'cpf' order by e.id`, [u.uid]);
+    const out = [];
+    for (const e of emps) out.push({ id: e.id, nome: e.dados.xNome, regime: regimeDe(e.dados), regras: await regrasDa(e.id) });
+    return { empresas: out, cfop_mei: CFOP_MEI };
+  },
+  async 'POST /api/fiscal/regras'(u, url, req) {
+    const b = await req.json();
+    if (!(await empresaDo(u.uid, b.empresa))) return { erro: 'Só o dono ou um sócio da empresa muda as regras fiscais.' };
+    if (!REGRAS_PADRAO[b.operacao]) return { erro: 'Operação inválida.' };
+    if (b.padrao) { await q('delete from regras_fiscais where empresa_id=$1 and operacao=$2', [b.empresa, b.operacao]); return { ok: true }; }
+    const d = soDig(b.cfop_dentro, 4), f = soDig(b.cfop_fora, 4);
+    if (d.length !== 4 || f.length !== 4) return { erro: 'CFOP tem 4 dígitos.' };
+    const saida = ['venda', 'venda_st', 'devolucao_compra'].includes(b.operacao);
+    if (saida ? !(/^5/.test(d) && /^6/.test(f)) : !(/^1/.test(d) && /^2/.test(f))) return { erro: saida ? 'Saída: dentro do estado começa com 5 e fora com 6.' : 'Entrada: dentro do estado começa com 1 e fora com 2.' };
+    await q(`insert into regras_fiscais (empresa_id, operacao, cfop_dentro, cfop_fora, natop) values ($1,$2,$3,$4,nullif($5,''))
+        on conflict (empresa_id, operacao) do update set cfop_dentro=excluded.cfop_dentro, cfop_fora=excluded.cfop_fora, natop=excluded.natop`, [b.empresa, b.operacao, d, f, semAcento(b.natop, 60)]);
+    return { ok: true };
   },
 };
 
