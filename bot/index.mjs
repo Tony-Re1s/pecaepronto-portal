@@ -35,7 +35,7 @@ um desenho do perfil, código de barras EAN-13 (ex.: 7 908428 402266) e "Data de
 Abreviações: BORR PT = borracha de porta; PEST = pestana; CAN/CANAL = canaleta; 2/4P = 2 e 4 portas; DIANT = dianteira;
 TRAS = traseira; LD/LE = lado direito/esquerdo; C/ABA = com aba; S/ABA = sem aba; ORIG = original; anos "96/04" = 1996 a 2004;
 ano aberto "08/" = de 2008 em diante (ano_fim null); "/90" = até 1990. Linha: PREMIUM, MAX, RINO, ORIGINAL ou vazio.
-O ano escrito vale para o grupo de carros que vem depois dele, salvo carro com ano próprio.
+O ano escrito vale para o grupo de carros que vem depois dele, salvo carro com ano próprio.\nA etiqueta pode trazer uma lista longa de aplicações por montadora (ex.: \"VW: Gol/Parati (95/...)\", \"GM: ...\", \"IMPORTADOS: ...\"): coloque cada carro como um item em veiculos, com a montadora; \"(95/...)\" = de 1995 em diante; \"(todos)\" ou sem ano = ano_ini e ano_fim null.
 Se algum caractere estiver coberto ou borrado, deduza pelo contexto e marque confianca "media"; se não der para ler o código, "baixa".
 Se a imagem NÃO for uma etiqueta, responda {"eh_etiqueta": false}.
 Responda SOMENTE um JSON válido, sem texto extra, neste formato:
@@ -44,6 +44,22 @@ Responda SOMENTE um JSON válido, sem texto extra, neste formato:
 
 const hoje = () => `Data de hoje: ${new Date().toISOString().slice(0, 10)}. Datas de embalagem até hoje são normais.\n`;
 
+// Esquema da leitura da etiqueta (usado como "ferramenta" na API da Anthropic)
+const FERRAMENTA_ETIQUETA = {
+  name: 'registrar_etiqueta',
+  description: 'Registra os dados lidos da etiqueta da embalagem CenterParts.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      eh_etiqueta: { type: 'boolean' },
+      codigo: { type: 'string' }, ean: { type: 'string' }, texto_original: { type: 'string' }, tipo: { type: 'string' }, montadora: { type: 'string' },
+      veiculos: { type: 'array', items: { type: 'object', properties: { montadora: { type: 'string' }, modelo: { type: 'string' }, ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] } }, required: ['modelo'] } },
+      ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] }, portas: { type: 'string' }, comprimento_m: { type: ['number', 'null'] },
+      perfil: { type: 'string' }, linha: { type: 'string' }, data_embalagem: { type: 'string' }, confianca: { type: 'string', enum: ['alta', 'media', 'baixa'] }, obs: { type: 'string' },
+    },
+    required: ['eh_etiqueta'],
+  },
+};
 class ErroJSON extends Error {}
 const TENTATIVAS_LEITURA = 3;
 function extrairJSON(txt) {
@@ -79,14 +95,22 @@ async function lerEtiqueta(b64, mime, reforco = '') {
   if (kA || !(kO || kG)) {
     const url = kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`;
     const auth = kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` };
-    const r = await fetch(url, {
+    const conteudo = [{ type: 'image', source: { type: 'base64', media_type: mime, data: b64 } }, { type: 'text', text: hoje() + PROMPT + reforco }];
+    let r = await fetch(url, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: modelo || MODELO, max_tokens: 1500, messages: [{ role: 'user', content: [
-        { type: 'image', source: { type: 'base64', media_type: mime, data: b64 } }, { type: 'text', text: hoje() + PROMPT + reforco }] }] }),
+      // A resposta vem pela "ferramenta" com esquema fixo: a API entrega o objeto já montado, sem texto para interpretar
+      // (evita o JSON quebrado em etiquetas com lista longa de carros, como as de porta-malas).
+      body: JSON.stringify({ model: modelo || MODELO, max_tokens: 3000, tools: [FERRAMENTA_ETIQUETA], tool_choice: { type: 'tool', name: FERRAMENTA_ETIQUETA.name },
+        messages: [{ role: 'user', content: conteudo }] }),
     });
+    // se o serviço recusar o formato com ferramenta (400), volta ao pedido simples em texto
+    if (r.status === 400) r = await fetch(url, { method: 'POST', headers: { ...auth, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: modelo || MODELO, max_tokens: 3000, messages: [{ role: 'user', content: conteudo }] }) });
     const j = await r.json();
     if (!r.ok) throw new Error('IA: ' + (j.error?.message || r.status));
+    const uso = (j.content || []).find((c) => c.type === 'tool_use');
+    if (uso && uso.input && typeof uso.input === 'object') return uso.input;
     return extrairJSON((j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(''));
   }
   if (kO) {
@@ -297,7 +321,7 @@ async function tratarUpdate(u) {
     const m = texto.match(/^\/start\s+(\S+)/);
     if (m && m[1].toUpperCase() === (await cfg('bot_convite'))) {
       await q(`insert into bot_usuarios(chat_id,nome,usuario) values($1,$2,$3) on conflict (chat_id) do update set ativo=true`, [chat, usuario, msg.from?.username]);
-      return enviar(chat, `Olá, ${esc(usuario)}! Acesso liberado.\n\nÉ só mandar a <b>foto de cada etiqueta</b>, de frente e nítida (uma foto por etiqueta). Eu leio, mostro o que entendi e você confirma.\n\n/resumo mostra quantas já foram gravadas.`);
+      return enviar(chat, `Olá, ${esc(usuario)}! Acesso liberado.\n\nÉ só mandar a <b>foto de cada etiqueta</b>, de frente e nítida (uma foto por etiqueta). Eu leio, mostro o que entendi e você confirma.\n\n/resumo mostra quantas já foram gravadas.\n/reprocessar lê de novo as fotos que deram erro.`);
     }
     return enviar(chat, 'Este é o bot interno da Peça & Pronto. Para usar, mande /start seguido do código de convite.');
   }
@@ -315,8 +339,9 @@ async function tratarUpdate(u) {
     return enviar(chat, `Anotei a correção na etiqueta #${id}. Obrigado!`);
   }
   if (texto.startsWith('/reprocessar')) {
-    const adm = (await q(`select 1 from bot_usuarios where chat_id=$1 and papel='admin'`, [chat])).length;
-    if (!adm) return enviar(chat, 'Só o administrador pode usar esse comando.');
+    // liberado para qualquer usuário ativo do bot (pedido do Tony, 07/12/2026)
+    const ok = (await q(`select 1 from bot_usuarios where chat_id=$1 and ativo`, [chat])).length;
+    if (!ok) return enviar(chat, 'Para usar esse comando, entre no bot com /start e o código de convite.');
     const r = await reprocessar();
     return enviar(chat, `Reprocessadas: ${r.lidas} de ${r.pendentes} fotos pendentes.`);
   }
@@ -325,7 +350,7 @@ async function tratarUpdate(u) {
       count(*) filter (where status in ('corrigir','erro')) prob, count(distinct codigo) filter (where status in ('confirmada','corrigida')) codigos from etiquetas`);
     return enviar(chat, `<b>Resumo das etiquetas</b>\nGravadas: ${r.ok} (${r.codigos} códigos diferentes)\nAguardando confirmação: ${r.pend}\nCom problema: ${r.prob}`);
   }
-  return enviar(chat, 'Manda a foto da etiqueta 📷 (ou /resumo).');
+  return enviar(chat, 'Manda a foto da etiqueta 📷 (ou /resumo, ou /reprocessar para ler de novo as que deram erro).');
 }
 
 export default {
