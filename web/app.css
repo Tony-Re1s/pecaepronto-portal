@@ -171,3 +171,14 @@ tr[hidden]{display:none}
 .kpi-barra{height:6px;border-radius:99px;background:#EEF2F7;margin-top:10px;width:calc(100% + 46px)}
 .kpi-barra b{display:block;height:100%;border-radius:99px}
 .grade{gap:14px}
+/* tabelas ordenáveis e variação */
+th.ordenavel{cursor:pointer;user-select:none}
+th.ordenavel:hover{color:var(--texto,#111)}
+th.ordenavel::after{content:' ↕';opacity:.35;font-size:11px}
+th.ordenavel[data-ord="asc"]::after{content:' ▲';opacity:1}
+th.ordenavel[data-ord="desc"]::after{content:' ▼';opacity:1}
+.sobe{color:#16A34A;font-weight:600}
+.desce{color:#DC2626;font-weight:600}
+a.kpi{text-decoration:none;color:inherit;display:block}
+a.kpi:hover{outline:2px solid #E5E7EB}
+.bloco.filtros input[type=date]{min-width:130px}
