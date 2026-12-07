@@ -1465,10 +1465,10 @@ function blocoRegras(R) {
 // consulta pontual ao ML pela fila: pede e espera a resposta (até ~2 min)
 async function consultar(tipo, extra, alvo) {
   const el = document.getElementById(alvo);
-  if (el) el.innerHTML = '<div class="carregando">Consultando o Mercado Livre pela fila…</div>';
+  if (el) el.innerHTML = '<div class="carregando">Consultando o Mercado Livre pela fila (até 1 minuto)…</div>';
   const r = await api('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo, loja: lojaSel() || (EU?.lojas || [])[0]?.id, ...extra }) });
   if (r.erro) { if (el) el.innerHTML = `<div class="aviso">${esc(r.erro)}</div>`; return null; }
-  for (let k = 0; k < 40; k++) {
+  for (let k = 0; k < 60; k++) {
     await new Promise((ok) => setTimeout(ok, 3000));
     const s = await api('/api/consulta?id=' + r.job);
     if (s.erro) { if (el) el.innerHTML = `<div class="aviso">${esc(s.erro)}</div>`; return null; }
@@ -1575,24 +1575,38 @@ document.addEventListener('submit', async (ev) => {
 });
 async function raioX(item) {
   const alvo = document.getElementById('rraiox'); if (!alvo) return;
+  alvo.innerHTML = '<div class="carregando">Buscando o anúncio…</div>';
   const local = await api('/api/raiox?item=' + encodeURIComponent(item));
-  const it = await consultar('item', { item }, 'rraiox'); if (!it) return;
-  const vis = await consultar('visitas', { item }, 'rraiox');
+  const base = local.item ? { ...(local.item.dados || {}), id: local.item.id, title: local.item.titulo, price: local.item.preco, permalink: local.item.permalink,
+    thumbnail: local.item.thumb, listing_type_id: local.item.tipo_anuncio, status: local.item.status, available_quantity: local.item.estoque,
+    health: local.item.saude ?? local.item.dados?.health } : null;
+  // 1) mostra na hora o que já está no portal; 2) consulta item e visitas ao vivo, em paralelo, pela fila
+  if (base) desenharRaioX(alvo, base, null, local, 'Atualizando ao vivo pelo Mercado Livre (até 1 minuto)…');
+  else alvo.innerHTML = '<div class="carregando">Anúncio ainda não sincronizado no portal. Consultando o Mercado Livre pela fila (até 1 minuto)…</div>';
+  const extra = { item, ...(local.item?.ml_user_id ? { loja: String(local.item.ml_user_id) } : {}) };
+  const [it, vis] = await Promise.all([consultar('item', extra, base ? null : 'rraiox'), consultar('visitas', extra, null)]);
+  if (window.__RAIOX !== item || !document.getElementById('rraiox')) return;
   const visitas = Array.isArray(vis) ? vis[0]?.total_visits ?? vis[0]?.visits : vis?.[item] ?? vis?.total_visits;
+  if (!it && !base) return;
+  desenharRaioX(alvo, it || base, visitas, local, it ? '' : 'Não deu para atualizar ao vivo agora; mostrando os dados do portal.');
+}
+function desenharRaioX(alvo, it, visitas, local, aviso) {
   const at = Object.fromEntries((it.attributes || []).map((a) => [a.id, a.value_name]));
   const vendidos = local.vendas?.qtd ?? it.sold_quantity ?? 0;
+  const fotos = (it.pictures || []).length;
   const checks = [
     [(it.title || '').length >= 60, `Título com ${(it.title || '').length} caracteres (bom: 60 ou mais, até 200)`],
-    [(it.pictures || []).length >= 4, `${(it.pictures || []).length} foto(s) (bom: 4 ou mais)`],
+    [fotos >= 4, `${fotos} foto(s) (bom: 4 ou mais)`],
     [!!at.BRAND && !!at.PART_NUMBER, 'Marca e número de peça preenchidos'],
     [at.HAS_COMPATIBILITIES === 'Sim', 'Compatibilidades cadastradas'],
     [it.status === 'active', 'Anúncio ativo'],
-    [(it.available_quantity || 0) >= 5, `Estoque ${it.available_quantity} (mínimo combinado: 5)`],
+    [(it.available_quantity || 0) >= 5, `Estoque ${it.available_quantity ?? '—'} (mínimo combinado: 5)`],
     [it.shipping?.mode === 'me2', 'Mercado Envios'],
     [!(it.sub_status || []).length, (it.sub_status || []).length ? 'Pendência: ' + it.sub_status.join(', ') : 'Sem pendências'],
   ];
-  alvo.innerHTML = `<div class="perg-topo">${it.thumbnail ? `<img src="${esc(https(it.thumbnail))}" alt="" width="72" height="72">` : ''}<div><strong><a href="${esc(it.permalink)}" target="_blank" rel="noopener">${esc(it.title)}</a></strong><br><small>${esc(it.id)} · ${brl(it.price)} · ${it.listing_type_id === 'gold_pro' ? 'Premium' : 'Clássico'}</small></div></div>
-    <div class="grade"><div class="kpi"><span>Visitas (total)</span><strong>${visitas != null ? n(visitas) : '—'}</strong></div><div class="kpi"><span>Vendidos</span><strong>${n(vendidos)}</strong></div>
+  const vis = visitas === null ? '<small>consultando…</small>' : visitas != null ? n(visitas) : '—';
+  alvo.innerHTML = `${aviso ? `<div class="carregando">${esc(aviso)}</div>` : ''}<div class="perg-topo">${it.thumbnail ? `<img src="${esc(https(it.thumbnail))}" alt="" width="72" height="72">` : ''}<div><strong><a href="${esc(it.permalink)}" target="_blank" rel="noopener">${esc(it.title)}</a></strong><br><small>${esc(it.id)} · ${brl(it.price)} · ${it.listing_type_id === 'gold_pro' ? 'Premium' : 'Clássico'}</small></div></div>
+    <div class="grade"><div class="kpi"><span>Visitas (total)</span><strong>${vis}</strong></div><div class="kpi"><span>Vendidos (12 meses)</span><strong>${n(vendidos)}</strong></div>
       <div class="kpi"><span>Conversão</span><strong>${visitas ? pct(vendidos / visitas) : '—'}</strong></div><div class="kpi"><span>Perguntas</span><strong>${n(local.perguntas?.total)}</strong><small>${n(local.perguntas?.abertas)} sem resposta</small></div>
       <div class="kpi"><span>Saúde</span><strong>${it.health != null ? Math.round(it.health * 100) + '%' : '—'}</strong></div></div>
     <ul class="checklist">${checks.map(([ok, t]) => `<li class="${ok ? 'ok' : 'falta'}">${ok ? '✓' : '!'} ${esc(t)}</li>`).join('')}</ul>`;
