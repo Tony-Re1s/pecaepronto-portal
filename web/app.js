@@ -90,7 +90,8 @@ function graficosPainel(an, ads) {
 // ---------- telas ----------
 const TELAS = {
   async painel() {
-    const [p, an, ads] = await Promise.all([api('/api/painel'), api('/api/analise?dias=30').catch(() => null), api('/api/anuncios').catch(() => [])]);
+    const [p, an, adsR] = await Promise.all([api('/api/painel'), api('/api/analise?dias=30').catch(() => null), api('/api/anuncios').catch(() => ({}))]);
+    const ads = adsR.itens || [];
     return `<div><h1>Painel</h1><div class="sub-titulo">Dados reais, somente leitura. Escrita no ML: ${p.escrita_global ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada (trava geral)</span>'}</div></div>
     <div class="grade">
       <div class="kpi"><span>Códigos no catálogo</span><strong>${n(p.catalogo.codigos)}</strong><small>${n(p.catalogo.anuncios)} anúncios</small></div>
@@ -102,7 +103,7 @@ const TELAS = {
     <div class="bloco"><h2>Minhas lojas</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Papel</th><th>Escrita no ML</th></tr></thead><tbody>
       ${p.lojas.map((l) => `<tr><td>${esc(l.apelido)}</td><td>${esc(l.papel)}</td><td>${l.escrita_ativa ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada</span>'}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja liberada.</td></tr>'}
     </tbody></table></div></div>
-    ${graficosPainel(an, Array.isArray(ads) ? ads : [])}
+    ${graficosPainel(an, ads)}
     <div class="aviso">Portal em teste. Os dados do ML chegam pela fila (só leitura); alterações no ML só com a trava de escrita liberada no Admin.</div>`;
   },
   async etiquetas() {
@@ -393,16 +394,18 @@ const TELAS = {
     </tbody></table></div></div>`;
   },
   async anuncios() {
-    const [l, sy] = await Promise.all([api('/api/anuncios'), api('/api/sync')]);
+    const [r, sy] = await Promise.all([api('/api/anuncios'), api('/api/sync')]);
+    const l = r.itens || [], R = r.regras || {};
     window.__ANUN = l;
     const st = (s) => l.filter((i) => i.status === s).length;
-    return `<div><h1>Anúncios</h1><div class="sub-titulo">Anúncios do ML com custo e margem estimada (tarifa ${'Premium 17% / Clássico 12,5%'}; frete estimado acima de R$ 79).</div></div>
+    return `<div><h1>Anúncios</h1><div class="sub-titulo">Dados da última sincronização (sem consultar o ML de novo). Cada linha mostra de onde sai o lucro: preço − tarifa − frete − embalagem = líquido; líquido − custo do produto = lucro.</div></div>
+    ${blocoRegras(R)}
     ${blocoSync(sy)}
     <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div><div class="kpi"><span>Em revisão / inativos</span><strong>${n(st('under_review') + st('inactive'))}</strong></div><div class="kpi"><span>Margem negativa</span><strong>${n(l.filter((i) => i.margem != null && i.margem < 0).length)}</strong></div></div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
       <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
-    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Preço</th><th>Custo</th><th>Margem</th><th>Estoque</th><th>Vendidos</th><th>Status</th></tr></thead><tbody>
-      ${l.map((i) => linhaAnuncio(i)).join('') || `<tr><td colspan="9" class="vazio">Nenhum anúncio sincronizado. ${semDados()}</td></tr>`}
+    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Status</th></tr></thead><tbody>
+      ${l.map((i) => linhaAnuncio(i)).join('') || `<tr><td colspan="13" class="vazio">Nenhum anúncio sincronizado. ${semDados()}</td></tr>`}
     </tbody></table></div></div>`;
   },
   async cadastro() {
@@ -421,18 +424,18 @@ const TELAS = {
     </tbody></table></div></div>`;
   },
   async massa() {
-    const l = await api('/api/anuncios');
+    const l = (await api('/api/anuncios')).itens || [];
     window.__ANUN = l;
     return `<div><h1>Edição em massa</h1><div class="sub-titulo">Escolha os anúncios e a ação. Cada alteração vira um item na fila, com “antes” guardado para desfazer. Nada muda no ML com a trava de escrita desligada.</div></div>
     <div class="bloco"><form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
       <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label><button class="btn primario">Colocar na fila</button><div id="mmassa"></div></form></div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar…" autocomplete="off"><select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option></select> <label><input type="checkbox" id="massa-todos"> marcar os visíveis</label></div>
-    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Preço</th><th>Custo</th><th>Margem</th><th>Estoque</th><th>Vendidos</th><th>Status</th></tr></thead><tbody>
-      ${l.map((i) => linhaAnuncio(i, true)).join('') || `<tr><td colspan="9" class="vazio">Nenhum anúncio. ${semDados()}</td></tr>`}
+    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Status</th></tr></thead><tbody>
+      ${l.map((i) => linhaAnuncio(i, true)).join('') || `<tr><td colspan="13" class="vazio">Nenhum anúncio. ${semDados()}</td></tr>`}
     </tbody></table></div></div>`;
   },
   async compat() {
-    const l = await api('/api/anuncios');
+    const l = (await api('/api/anuncios')).itens || [];
     const sem = l.filter((i) => !i.compat);
     return `<div><h1>Compatibilidade</h1><div class="sub-titulo">Autopeça precisa de compatibilidades no ML. Lista os anúncios sem compatibilidade marcada e mostra a tabela de qualquer anúncio.</div></div>
     <div class="bloco"><h2>Ver compatibilidades de um anúncio</h2><form id="fcompat" class="form-cert"><label>MLB<input name="item" required placeholder="MLB1234567890"></label><button class="btn primario">Consultar</button></form><div id="rcompat"></div></div>
@@ -765,11 +768,30 @@ function blocoSync(sy) {
   </tbody></table></div><small>Só leitura. A fila respeita o limite de chamadas do ML, então uma sincronização completa leva alguns minutos.</small></div>`;
 }
 function linhaAnuncio(i, sel) {
-  const m = i.margem == null ? '<span class="pill alerta">sem custo</span>' : `<span class="${i.margem < 0 ? 'neg' : ''}">${brl(i.margem)}</span><br><small>${i.margem_pct ?? ''}%</small>`;
-  return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id).toLowerCase())}" data-st="${esc(i.status)}">
+  const lucro = i.margem == null ? `<span class="pill alerta">${i.custo == null ? 'sem custo' : 'sem peso'}</span>` : `<span class="${i.margem < 0 ? 'neg' : ''}"><strong>${brl(i.margem)}</strong></span><br><small>${String(i.margem_pct ?? '').replace('.', ',')}% do preço</small>`;
+  return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id + ' ' + (i.codigo || '')).toLowerCase())}" data-st="${esc(i.status)}">
     <td>${sel ? `<input type="checkbox" class="massa-sel" value="${esc(i.id)}">` : i.thumb ? `<img src="${esc(https(i.thumb))}" alt="" width="44" height="44" loading="lazy">` : ''}</td>
     <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small></td>
-    <td><small>${esc(i.sku)}</small></td><td>${brl(i.preco)}</td><td>${brl(i.custo)}</td><td>${m}</td><td>${n(i.estoque)}</td><td>${n(i.vendidos)}</td><td>${pillStatus(i.status)}</td></tr>`;
+    <td><small>${esc(i.sku)}${i.codigo ? `<br>cód. ${esc(i.codigo)}${i.peso != null ? ` · ${String(i.peso).replace('.', ',')} kg` : ''}` : ''}</small></td>
+    <td><strong>${brl(i.preco)}</strong></td>
+    <td>${brl(i.tarifa)}<br><small>${String(i.tarifa_pct ?? '').replace('.', ',')}%</small></td>
+    <td>${i.frete == null ? '—' : brl(i.frete)}<br><small>${esc(i.frete_regra || '')}</small></td>
+    <td>${brl(i.embalagem)}</td>
+    <td>${i.liquido == null ? '—' : brl(i.liquido)}</td>
+    <td>${i.custo == null ? '—' : brl(i.custo)}</td>
+    <td>${i.custo_total == null ? '—' : brl(i.custo_total)}</td>
+    <td>${lucro}</td><td>${n(i.estoque)}</td><td>${pillStatus(i.status)}</td></tr>`;
+}
+function blocoRegras(R) {
+  if (!R || R.premium_pct == null) return '';
+  const faixas = (R.tabela_peso || []).map(([kg, v], k, a) => `${String(kg).replace('.', ',')}${a[k + 1] ? '–' + String(a[k + 1][0]).replace('.', ',') : '+'} kg: ${brl(v)}`).join(' · ');
+  return `<details class="bloco regras"><summary><strong>Como o cálculo é feito</strong> (regras da planilha de preço)</summary>
+    <ul><li><b>Tarifa do ML:</b> Premium ${String(R.premium_pct).replace('.', ',')}% · Clássico ${String(R.classico_pct).replace('.', ',')}% do preço (estimativa; a tarifa real da categoria só vem do ML).</li>
+    <li><b>Frete:</b> abaixo de R$ 79, fixo de ${brl(R.frete_ate_79)}; a partir de R$ 79, pela tabela de peso do produto; acima de R$ 200, + ${brl(R.adicional_200)}.</li>
+    <li><b>Tabela de peso:</b> ${faixas}</li>
+    <li><b>Embalagem:</b> ${brl(R.embalagem)} por venda.</li>
+    <li><b>Líquido</b> = preço − tarifa − frete − embalagem. <b>Custo total</b> = tarifa + frete + embalagem + custo do produto. <b>Lucro</b> = líquido − custo do produto.</li>
+    <li>Custo e peso vêm de Produtos (código do fornecedor ligado ao SKU). Sem custo ou sem peso, o lucro não é calculado.</li></ul></details>`;
 }
 // consulta pontual ao ML pela fila: pede e espera a resposta (até ~2 min)
 async function consultar(tipo, extra, alvo) {
@@ -924,7 +946,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'xml') { baxarOuAvisar(b.dataset.id); }
   if (a === 'csv') { const t = b.dataset.tipo; msg('mcsv', 'Gerando…', true);
     const hoje = new Date().toISOString().slice(0, 10);
-    if (t === 'anuncios') { const l = await api('/api/anuncios'); baixarCsv(`anuncios_${hoje}.csv`, l.map((i) => ({ mlb: i.id, titulo: i.titulo, sku: i.sku, status: i.status, tipo: i.tipo_anuncio, preco: i.preco, custo: i.custo, margem: i.margem, margem_pct: i.margem_pct, estoque: i.estoque, vendidos: i.vendidos, link: i.permalink }))); }
+    if (t === 'anuncios') { const l = (await api('/api/anuncios')).itens || []; baixarCsv(`anuncios_${hoje}.csv`, l.map((i) => ({ mlb: i.id, titulo: i.titulo, sku: i.sku, codigo: i.codigo, status: i.status, tipo: i.tipo_anuncio, preco: i.preco, tarifa_pct: i.tarifa_pct, tarifa: i.tarifa, frete: i.frete, regra_frete: i.frete_regra, embalagem: i.embalagem, liquido: i.liquido, custo_produto: i.custo, custo_total: i.custo_total, lucro: i.margem, margem_pct: i.margem_pct, peso_kg: i.peso, estoque: i.estoque, vendidos: i.vendidos, link: i.permalink }))); }
     if (t === 'vendas') { const r = await api('/api/vendas?dias=365'); baixarCsv(`vendas_${hoje}.csv`, r.pedidos.map((p) => ({ pedido: p.id, data: p.criado, status: p.status, itens: (p.itens || []).map((i) => i.qtd + 'x ' + (i.sku || i.titulo)).join(' | '), total: p.total, tarifa: p.tarifa, frete: p.frete_vendedor, custo: p.custo, lucro: p.lucro }))); }
     if (t === 'produtos') { const l = await api('/api/produtos'); baixarCsv(`produtos_${hoje}.csv`, l.map((p) => ({ codigo: p.codigo, nome: p.nome, linha: p.linha, custo: p.custo, estoque_fornecedor: p.estoque_fornecedor, multiplo: p.multiplo, peso_kg: p.peso_kg, ncm: p.ncm, pp: p.pp, anuncios: p.anuncios, ativos: p.ativos }))); }
     if (t === 'perguntas') { const l = await api('/api/perguntas?status=todas'); baixarCsv(`perguntas_${hoje}.csv`, l.map((g) => ({ data: g.criada, anuncio: g.item_id, titulo: g.titulo, pergunta: g.texto, status: g.status, resposta: g.resposta }))); }

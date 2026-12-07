@@ -268,16 +268,16 @@ async function donosDo(uid, min) {
 }
 async function lojasSyncPortal() { return String((await cfg('sync_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); }
 // custo unitário por SKU: PP-BP-0051_Gol… → PP-BP-0051 → código do fornecedor → custo; também SKU = código, de-para (sku_mapa) e kits
-async function custoPorSku(lista) {
+async function custoPorSku(lista, detalhe = false) {
   const pares = new Set();
   for (const p of lista) for (const i of p.itens || []) if (i.sku) pares.add(p.dono_id + '|' + limpaSku(i.sku));
   if (!pares.size) return {};
   const donos = [...new Set([...pares].map((k) => k.split('|')[0]))];
-  const prods = await q(`select dono_id::text dono, codigo, custo from produtos where dono_id = any($1::bigint[]) and custo is not null`, [donos]);
+  const prods = await q(`select dono_id::text dono, codigo, custo, peso_kg from produtos where dono_id = any($1::bigint[]) and custo is not null`, [donos]);
   const pp = await q(`select dono_id::text dono, upper(pp) pp, codigo from pp_codigo where dono_id = any($1::bigint[])`, [donos]);
   const mapa = await q(`select dono_id::text dono, upper(sku) sku, codigo from sku_mapa where dono_id = any($1::bigint[])`, [donos]);
   const kits = await q(`select dono_id::text dono, upper(sku) sku, itens from kits where dono_id = any($1::bigint[]) and sku is not null`, [donos]);
-  const custo = {}; for (const p of prods) custo[p.dono + '|' + p.codigo] = Number(p.custo);
+  const custo = {}, peso = {}; for (const p of prods) { custo[p.dono + '|' + p.codigo] = Number(p.custo); peso[p.dono + '|' + p.codigo] = p.peso_kg == null ? null : Number(p.peso_kg); }
   const ppc = {}; for (const p of pp) ppc[p.dono + '|' + p.pp] = p.codigo;
   const mc = {}; for (const m of mapa) mc[m.dono + '|' + m.sku] = m.codigo;
   const kc = {}; for (const k of kits) { let s = 0, ok = true; for (const i of k.itens || []) { const c = custo[k.dono + '|' + i.codigo]; if (c == null) ok = false; else s += c * Number(i.qtd || 1); } if (ok) kc[k.dono + '|' + k.sku] = s; }
@@ -287,9 +287,36 @@ async function custoPorSku(lista) {
     const base = sku.split('_')[0];
     const cod = ppc[d + '|' + base] || ppc[d + '|' + sku] || mc[d + '|' + sku] || sku;
     const c = kc[k] ?? custo[d + '|' + cod];
-    if (c != null) res[k] = Math.round(c * 100) / 100;
+    if (c != null) res[k] = detalhe ? { custo: Math.round(c * 100) / 100, peso: kc[k] != null ? null : peso[d + '|' + cod], codigo: kc[k] != null ? 'kit' : cod } : Math.round(c * 100) / 100;
   }
   return res;
+}
+
+// Regras de preço do Tony (planilha de carga): tarifa % por tipo de anúncio, frete fixo até R$ 79, acima disso tabela por peso,
+// adicional acima de R$ 200, embalagem fixa. Parâmetros no app_config (com estes padrões).
+const TABELA_FRETE_PESO = [[0, 14], [0.3, 15], [0.5, 16.5], [1, 19.45], [1.5, 21], [2, 23], [3, 26], [4, 29], [5, 41], [6, 44], [8, 48], [10, 55], [15, 65], [20, 80]];
+async function regrasPreco() {
+  const n = async (k, d) => { const t = String((await cfg(k)) ?? '').trim().replace(',', '.'); const v = Number(t); return t !== '' && Number.isFinite(v) ? v : d; };
+  return { premium_pct: await n('preco_tarifa_premium_pct', 17), classico_pct: await n('preco_tarifa_classico_pct', 12), frete_ate_79: await n('preco_frete_ate_79', 14.75),
+    adicional_200: await n('preco_frete_adicional_200', 6), embalagem: await n('preco_embalagem', 0.6), tabela_peso: TABELA_FRETE_PESO };
+}
+function decomporPreco(preco, tipo, info, R) {
+  const r2 = (x) => Math.round(x * 100) / 100;
+  preco = Number(preco || 0);
+  const pct = tipo === 'gold_pro' ? R.premium_pct : R.classico_pct;
+  const tarifa = r2(preco * pct / 100);
+  let frete, regra;
+  if (preco < 79) { frete = R.frete_ate_79; regra = 'fixo abaixo de R$ 79'; }
+  else if (info && info.peso != null) {
+    const faixa = R.tabela_peso.filter(([kg]) => info.peso >= kg).pop();
+    frete = faixa[1]; regra = `tabela por peso (${String(info.peso).replace('.', ',')} kg)`;
+    if (preco > 200) { frete += R.adicional_200; regra += ' + adicional acima de R$ 200'; }
+  } else { frete = null; regra = 'sem peso cadastrado'; }
+  const custo = info ? info.custo : null;
+  const liquido = frete == null ? null : r2(preco - tarifa - frete - R.embalagem);
+  const lucro = liquido == null || custo == null ? null : r2(liquido - custo);
+  return { tarifa_pct: pct, tarifa, frete: frete == null ? null : r2(frete), frete_regra: regra, embalagem: R.embalagem, custo, codigo: info ? info.codigo : null, peso: info ? info.peso : null,
+    custo_total: lucro == null ? null : r2(tarifa + frete + R.embalagem + custo), liquido, margem: lucro, margem_pct: lucro == null || !preco ? null : Math.round((lucro / preco) * 1000) / 10 };
 }
 // frete médio pago pelo vendedor nos últimos 60 dias (se ainda não houver dado, usa o parâmetro)
 async function estimativaFrete(ids) {
@@ -936,15 +963,9 @@ Responda só com o texto da resposta.`;
         i.atualizado, i.sincronizado_em, (i.dados->>'fotos')::int fotos, i.dados->'tags' tags, i.dados->>'logistica' logistica, l.dono_id,
         (select count(*)::int from ml_perguntas g where g.item_id=i.id and g.status='UNANSWERED') perguntas_abertas, coalesce(i.dados->'attributes' @> '[{"id":"HAS_COMPATIBILITIES","v":"Sim"}]', false) compat
         from ml_itens i join lojas l on l.ml_user_id=i.ml_user_id where i.ml_user_id = any($1::bigint[]) order by i.status, i.titulo limit 5000`, [ids]);
-    const custos = await custoPorSku(itens.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })));
-    const freteEst = await estimativaFrete(ids);
-    return itens.map((i) => {
-      const c = custos[i.dono_id + '|' + limpaSku(i.sku)];
-      const tarifa = Number(i.preco || 0) * (i.tipo_anuncio === 'gold_pro' ? 0.17 : 0.125);
-      const frete = Number(i.preco || 0) >= 79 ? freteEst : 0;
-      const margem = c == null ? null : Math.round((Number(i.preco || 0) - tarifa - frete - c) * 100) / 100;
-      return { ...i, dono_id: undefined, custo: c ?? null, margem, margem_pct: margem == null || !i.preco ? null : Math.round((margem / Number(i.preco)) * 1000) / 10 };
-    });
+    const info = await custoPorSku(itens.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })), true);
+    const R = await regrasPreco();
+    return { regras: R, itens: itens.map((i) => ({ ...i, dono_id: undefined, ...decomporPreco(i.preco, i.tipo_anuncio, info[i.dono_id + '|' + limpaSku(i.sku)], R) })) };
   },
   async 'GET /api/sync'(u) {
     const ids = await idsNivel(u, 1);
