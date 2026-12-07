@@ -282,3 +282,12 @@ a.btn-ic{text-decoration:none;white-space:nowrap}
 .f-acoes .btn-ic{padding:0 10px}
 .f-acoes .btn-ic span{display:none}
 @media (min-width:1500px){.f-acoes .btn-ic span{display:inline}}
+/* barra de filtros: campos soltos (sem rótulo) no mesmo padrão */
+.bloco.filtros>input,.bloco.filtros>select{flex:1 1 160px;min-width:120px;height:36px;border:1px solid #D7DDE6;border-radius:9px;padding:0 10px;font-size:13px;background:#fff}
+.bloco.filtros>input.filtro{flex:3 1 260px}
+/* telas com formulário: blocos e cartões no mesmo acabamento do painel */
+.bloco,.kpi{border-radius:14px;box-shadow:0 4px 16px rgba(15,23,42,.06);border-color:#EEF1F6}
+main>div:first-child>h1{font-size:24px}
+.acoes{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bloco.filtros>label:not(.par):not(.largo){max-width:320px}
+.bloco.filtros>label.largo{max-width:480px}
