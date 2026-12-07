@@ -320,3 +320,4 @@ td.acoes{white-space:nowrap}
 .form-cert label:has(> input[type=checkbox]){display:flex;align-items:center;gap:8px}
 .form-cert input[type=checkbox]{width:18px;height:18px}
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
+#nf-itens input.ro{background:#F3F4F6;color:#374151}

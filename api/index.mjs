@@ -352,6 +352,29 @@ function validaDoc(doc) {
   return false;
 }
 
+// Lê uma NF-e (XML de compra) com o que a devolução ao fornecedor precisa: emitente, itens e impostos por item
+function lerNfeXml(x) {
+  x = String(x || '');
+  if (x.length > 3e6 || !/<infNFe[\s>]/.test(x)) return null;
+  const tg = (s, n) => { const m = String(s || '').match(new RegExp(`<${n}>([^<]*)</${n}>`)); return m ? m[1].trim() : ''; };
+  const bloco = (s, n) => { const m = String(s || '').match(new RegExp(`<${n}[\\s>][\\s\\S]*?</${n}>`)); return m ? m[0] : ''; };
+  const num = (v) => Number(v || 0);
+  const chave = (x.match(/<infNFe[^>]*Id="NFe(\d{44})"/) || [])[1] || '';
+  const emit = bloco(x, 'emit'), ee = bloco(emit, 'enderEmit'), ide = bloco(x, 'ide'), destB = bloco(x, 'dest');
+  const itens = [...x.matchAll(/<det nItem="(\d+)"[^>]*>([\s\S]*?)<\/det>/g)].map(([, n, d]) => {
+    const p = bloco(d, 'prod'), ic = bloco(d, 'ICMS'), ipi = bloco(d, 'IPI');
+    return { nItem: Number(n), cProd: tg(p, 'cProd'), xProd: tg(p, 'xProd'), ean: tg(p, 'cEAN'), ncm: tg(p, 'NCM'), cfop: tg(p, 'CFOP'), orig: num(tg(ic, 'orig')),
+      qtd: num(tg(p, 'qCom')), vUn: num(tg(p, 'vUnCom')), vProd: num(tg(p, 'vProd')), vDesc: num(tg(p, 'vDesc')), vFrete: num(tg(p, 'vFrete')), vSeg: num(tg(p, 'vSeg')), vOutro: num(tg(p, 'vOutro')),
+      icms: { modBC: tg(ic, 'modBC'), vBC: num(tg(ic, 'vBC')), pICMS: num(tg(ic, 'pICMS')), vICMS: num(tg(ic, 'vICMS')) },
+      st: { modBCST: tg(ic, 'modBCST'), pMVAST: num(tg(ic, 'pMVAST')), vBCST: num(tg(ic, 'vBCST')), pICMSST: num(tg(ic, 'pICMSST')), vICMSST: num(tg(ic, 'vICMSST')) },
+      vIPI: num(tg(ipi, 'vIPI')) };
+  });
+  return { chave, numero: tg(ide, 'nNF'), serie: tg(ide, 'serie'), emissao: tg(ide, 'dhEmi').slice(0, 10), total: num(tg(bloco(x, 'ICMSTot'), 'vNF')),
+    dest_doc: tg(destB, 'CNPJ') || tg(destB, 'CPF'),
+    emit: { doc: tg(emit, 'CNPJ') || tg(emit, 'CPF'), ie: tg(emit, 'IE'), xNome: tg(emit, 'xNome'),
+      end: { xLgr: tg(ee, 'xLgr'), nro: tg(ee, 'nro'), xCpl: tg(ee, 'xCpl'), xBairro: tg(ee, 'xBairro'), cMun: tg(ee, 'cMun'), xMun: tg(ee, 'xMun'), UF: tg(ee, 'UF'), CEP: tg(ee, 'CEP'), fone: tg(ee, 'fone') } },
+    itens };
+}
 // Monta o XML (infNFe) de uma nota. nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete, desconto, intermed, refNFe, infCpl, pag, modFrete }
 function montarNota(e, nota, numero, serie, amb) {
   const agora = new Date(), dh = dhSP(agora), aamm = dh.slice(2, 4) + dh.slice(5, 7);
@@ -362,7 +385,7 @@ function montarNota(e, nota, numero, serie, amb) {
   const end = (p, uf) => t('xLgr', semAcento(p.xLgr, 60)) + t('nro', semAcento(p.nro || 'SN', 60)) + t('xCpl', semAcento(p.xCpl, 60)) + t('xBairro', semAcento(p.xBairro, 60)) + t('cMun', p.cMun) + t('xMun', semAcento(p.xMun, 60)) + t('UF', uf) + t('CEP', soDig(p.CEP, 8)) + t('cPais', '1058') + t('xPais', 'BRASIL') + t('fone', soDig(p.fone, 14));
   const intermed = nota.intermed && nota.tpNF === 1;
   const ref = nota.refNFe ? `<NFref>${t('refNFe', nota.refNFe)}</NFref>` : '';
-  const ide = `<ide>${t('cUF', 35)}${t('cNF', cNF)}${t('natOp', semAcento(nota.natOp, 60))}${t('mod', 55)}${t('serie', serie)}${t('nNF', numero)}${t('dhEmi', dh)}${t('dhSaiEnt', dh)}${t('tpNF', nota.tpNF)}${t('idDest', idDest)}${t('cMunFG', e.cMun)}${t('tpImp', 1)}${t('tpEmis', 1)}${t('cDV', cDV)}${t('tpAmb', amb)}${t('finNFe', nota.finNFe)}${t('indFinal', 1)}${t('indPres', nota.indPres ?? (intermed ? 2 : 9))}${t('indIntermed', intermed ? 1 : 0)}${t('procEmi', 0)}${t('verProc', 'PecaEPronto 2.0')}${ref}</ide>`;
+  const ide = `<ide>${t('cUF', 35)}${t('cNF', cNF)}${t('natOp', semAcento(nota.natOp, 60))}${t('mod', 55)}${t('serie', serie)}${t('nNF', numero)}${t('dhEmi', dh)}${t('dhSaiEnt', dh)}${t('tpNF', nota.tpNF)}${t('idDest', idDest)}${t('cMunFG', e.cMun)}${t('tpImp', 1)}${t('tpEmis', 1)}${t('cDV', cDV)}${t('tpAmb', amb)}${t('finNFe', nota.finNFe)}${t('indFinal', nota.indFinal ?? 1)}${t('indPres', nota.indPres ?? (intermed ? 2 : 9))}${t('indIntermed', intermed ? 1 : 0)}${t('procEmi', 0)}${t('verProc', 'PecaEPronto 2.0')}${ref}</ide>`;
   const crt = REGIMES[regimeDe(e)].crt;
   const emit = `<emit>${t('CNPJ', e.cnpj)}${t('xNome', semAcento(e.xNome, 60))}${t('xFant', semAcento(e.xFant, 60))}<enderEmit>${end(e, 'SP')}</enderEmit>${t('IE', e.ie)}${t('CRT', crt)}</emit>`;
   const d = nota.dest, doc = soDig(d.doc, 14);
@@ -371,19 +394,37 @@ function montarNota(e, nota, numero, serie, amb) {
   // rateio de frete e desconto pelos itens (o último absorve a diferença de centavos)
   const vProds = nota.itens.map((i) => r2(i.qtd * i.vUn)), soma = vProds.reduce((a, b) => a + b, 0);
   const ratear = (tot) => { tot = r2(tot); if (!tot || !soma) return vProds.map(() => 0); let acc = 0; return vProds.map((v, k) => { if (k === vProds.length - 1) return r2(tot - acc); const p = r2((tot * v) / soma); acc = r2(acc + p); return p; }); };
-  const fr = ratear(nota.frete), ds = ratear(nota.desconto);
+  // devolução de compra: frete, desconto, seguro e outras despesas vêm de cada item da nota original (proporcionais); nas demais, rateio
+  const porItem = (c) => nota.itens.map((i) => r2(i[c] || 0));
+  const fr = nota.compra ? porItem('vFrete') : ratear(nota.frete), ds = nota.compra ? porItem('vDesc') : ratear(nota.desconto);
+  const sg = porItem('vSeg'), ou = porItem('vOutro');
+  const tt = { vBC: 0, vICMS: 0, vBCST: 0, vST: 0, vIPIDevol: 0 };
   const cfopAjust = (c) => { c = soDig(c, 4); if (idDest === 2 && /^[15]/.test(c)) return String(+c[0] + 1) + c.slice(1); return c; };
   const dets = nota.itens.map((i, k) => {
     const ean = /^\d{8}$|^\d{12,14}$/.test(soDig(i.ean, 14)) && soDig(i.ean, 14) === String(i.ean || '').trim() ? soDig(i.ean, 14) : 'SEM GTIN';
-    const prod = `<prod>${t('cProd', semAcento(i.cProd, 60))}${t('cEAN', ean)}${t('xProd', semAcento(amb === 2 && k === 0 ? HOMOLOG_DEST : i.xProd, 120))}${t('NCM', soDig(i.ncm, 8))}${t('CFOP', cfopAjust(i.cfop))}${t('uCom', 'UN')}${t('qCom', f4(i.qtd))}${t('vUnCom', f10(i.vUn))}${t('vProd', f2(vProds[k]))}${t('cEANTrib', ean)}${t('uTrib', 'UN')}${t('qTrib', f4(i.qtd))}${t('vUnTrib', f10(i.vUn))}${fr[k] ? t('vFrete', f2(fr[k])) : ''}${ds[k] ? t('vDesc', f2(ds[k])) : ''}${t('indTot', 1)}</prod>`;
+    const prod = `<prod>${t('cProd', semAcento(i.cProd, 60))}${t('cEAN', ean)}${t('xProd', semAcento(amb === 2 && k === 0 ? HOMOLOG_DEST : i.xProd, 120))}${t('NCM', soDig(i.ncm, 8))}${t('CFOP', cfopAjust(i.cfop))}${t('uCom', 'UN')}${t('qCom', f4(i.qtd))}${t('vUnCom', f10(i.vUn))}${t('vProd', f2(vProds[k]))}${t('cEANTrib', ean)}${t('uTrib', 'UN')}${t('qTrib', f4(i.qtd))}${t('vUnTrib', f10(i.vUn))}${fr[k] ? t('vFrete', f2(fr[k])) : ''}${sg[k] ? t('vSeg', f2(sg[k])) : ''}${ds[k] ? t('vDesc', f2(ds[k])) : ''}${ou[k] ? t('vOutro', f2(ou[k])) : ''}${t('indTot', 1)}</prod>`;
     const orig = Number.isInteger(+i.orig) ? +i.orig : 0;
-    const icms = nota.finNFe === 4 ? `<ICMSSN900>${t('orig', orig)}${t('CSOSN', 900)}</ICMSSN900>` : `<ICMSSN102>${t('orig', orig)}${t('CSOSN', 102)}</ICMSSN102>`;
+    let icms;
+    if (nota.finNFe === 4) {
+      // CSOSN 900: na devolução de compra repete o ICMS (e o ICMS-ST) que o fornecedor destacou, na proporção devolvida
+      const ic = i.icms || {}, st = i.st || {};
+      const gIc = ic.vICMS > 0 ? `${t('modBC', /^[0-3]$/.test(ic.modBC) ? ic.modBC : 3)}${t('vBC', f2(ic.vBC))}${t('pICMS', f4(ic.pICMS))}${t('vICMS', f2(ic.vICMS))}` : '';
+      const gSt = st.vICMSST > 0 ? `${t('modBCST', /^[0-6]$/.test(st.modBCST) ? st.modBCST : 4)}${st.pMVAST ? t('pMVAST', f4(st.pMVAST)) : ''}${t('vBCST', f2(st.vBCST))}${t('pICMSST', f4(st.pICMSST))}${t('vICMSST', f2(st.vICMSST))}` : '';
+      if (gIc) { tt.vBC += r2(ic.vBC); tt.vICMS += r2(ic.vICMS); }
+      if (gSt) { tt.vBCST += r2(st.vBCST); tt.vST += r2(st.vICMSST); }
+      icms = `<ICMSSN900>${t('orig', orig)}${t('CSOSN', 900)}${gIc}${gSt}</ICMSSN900>`;
+    } else icms = `<ICMSSN102>${t('orig', orig)}${t('CSOSN', 102)}</ICMSSN102>`;
+    const devol = i.vIPIDevol > 0 ? `<impostoDevol>${t('pDevol', f2(i.pDevol || 100))}<IPI>${t('vIPIDevol', f2(i.vIPIDevol))}</IPI></impostoDevol>` : '';
+    if (devol) tt.vIPIDevol += r2(i.vIPIDevol);
     const imp = `<imposto><ICMS>${icms}</ICMS><PIS><PISOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pPIS', '0.0000')}${t('vPIS', '0.00')}</PISOutr></PIS><COFINS><COFINSOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pCOFINS', '0.0000')}${t('vCOFINS', '0.00')}</COFINSOutr></COFINS></imposto>`;
-    return `<det nItem="${k + 1}">${prod}${imp}</det>`;
+    return `<det nItem="${k + 1}">${prod}${imp}${devol}</det>`;
   }).join('');
-  const vProd = r2(soma), vFrete = r2(nota.frete), vDesc = r2(nota.desconto), vNF = r2(vProd + vFrete - vDesc);
+  const sum = (a) => r2(a.reduce((x, y) => x + y, 0));
+  const vProd = r2(soma), vFrete = sum(fr), vDesc = sum(ds), vSeg = sum(sg), vOutro = sum(ou);
+  Object.keys(tt).forEach((k) => { tt[k] = r2(tt[k]); });
+  const vNF = r2(vProd - vDesc + tt.vST + vFrete + vSeg + vOutro + tt.vIPIDevol);
   const z = '0.00';
-  const tot = `<total><ICMSTot>${['vBC', 'vICMS', 'vICMSDeson', 'vFCP', 'vBCST', 'vST', 'vFCPST', 'vFCPSTRet'].map((n) => t(n, z)).join('')}${t('vProd', f2(vProd))}${t('vFrete', f2(vFrete))}${t('vSeg', z)}${t('vDesc', f2(vDesc))}${['vII', 'vIPI', 'vIPIDevol', 'vPIS', 'vCOFINS', 'vOutro'].map((n) => t(n, z)).join('')}${t('vNF', f2(vNF))}</ICMSTot></total>`;
+  const tot = `<total><ICMSTot>${t('vBC', f2(tt.vBC))}${t('vICMS', f2(tt.vICMS))}${t('vICMSDeson', z)}${t('vFCP', z)}${t('vBCST', f2(tt.vBCST))}${t('vST', f2(tt.vST))}${t('vFCPST', z)}${t('vFCPSTRet', z)}${t('vProd', f2(vProd))}${t('vFrete', f2(vFrete))}${t('vSeg', f2(vSeg))}${t('vDesc', f2(vDesc))}${t('vII', z)}${t('vIPI', z)}${t('vIPIDevol', f2(tt.vIPIDevol))}${t('vPIS', z)}${t('vCOFINS', z)}${t('vOutro', f2(vOutro))}${t('vNF', f2(vNF))}</ICMSTot></total>`;
   const transp = `<transp>${t('modFrete', nota.modFrete ?? 9)}</transp>`;
   const p = nota.pag || {};
   const tPag = nota.finNFe === 4 || nota.finNFe === 3 ? '90' : (p.tPag || '99');
@@ -428,6 +469,7 @@ const PARAMS = {
   nfe_producao_liberada: { nome: 'NF-e em produção (vale de verdade)', tipo: 'simnao', padrao: 'nao', ajuda: '"não" deixa toda emissão travada em homologação (sem valor fiscal). Só ligue depois dos testes.' },
   nfe_tipo_venda: { nome: 'Emitir nota de venda', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas de venda.' },
   nfe_tipo_devolucao: { nome: 'Emitir nota de devolução', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas de devolução.' },
+  nfe_tipo_devolucao_fornecedor: { nome: 'Emitir devolução ao fornecedor', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a nota de devolução de compra (saída para o fornecedor, a partir do XML da nota de compra).' },
   nfe_tipo_avulsa: { nome: 'Emitir nota avulsa', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas avulsas (preenchidas à mão).' },
   checagem_estoque_horas: { nome: 'Intervalo da checagem de estoque (horas)', tipo: 'numero', min: 1, max: 48, padrao: '2', ajuda: 'De quanto em quanto tempo o estoque dos fornecedores é conferido.' },
 };
@@ -789,7 +831,7 @@ const ROTAS = {
     const lojas = await q(`select l.ml_user_id::text id, coalesce(l.apelido,'Loja '||l.ml_user_id) apelido, l.empresa_id::text empresa, l.estoque_id::text estoque from lojas l join acessos a on a.ml_user_id=l.ml_user_id where a.usuario_id=$1`, [u.uid]);
     return {
       producao: await liberadoNf('nfe_producao_liberada'),
-      tipos: { venda: await liberadoNf('nfe_tipo_venda'), devolucao: await liberadoNf('nfe_tipo_devolucao'), avulsa: await liberadoNf('nfe_tipo_avulsa') },
+      tipos: { venda: await liberadoNf('nfe_tipo_venda'), devolucao: await liberadoNf('nfe_tipo_devolucao'), avulsa: await liberadoNf('nfe_tipo_avulsa'), devolucao_fornecedor: await liberadoNf('nfe_tipo_devolucao_fornecedor') },
       regimes: Object.entries(REGIMES).map(([k, v]) => ({ id: k, ...v })),
       empresas: emps.filter((e) => e.dados?.tipo !== 'cpf').map((e) => ({ id: e.id, nome: e.dados.xNome, cnpj: e.dados.cnpj, regime: regimeDe(e.dados), pode_emitir: e.pode_emitir,
         situacao: empresaCompleta(e.dados), certificado: certs.find((c) => c.empresa === e.id) || null, emite_aqui: ['mei', 'simples'].includes(regimeDe(e.dados)) })),
@@ -838,6 +880,42 @@ const ROTAS = {
     const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
     return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null };
   },
+  // notas de compra (XML) que já entraram nos estoques que o usuário mexe: base da devolução ao fornecedor
+  async 'GET /api/nfe/compras'(u) {
+    const ests = (await estoquesDo(u.uid)).filter((e) => Number(e.nivel) >= 2).map((e) => e.id);
+    if (!ests.length) return [];
+    return q(`select c.chave, c.estoque_id::text estoque, c.resumo, c.criado_em,
+        (select count(*)::int from nfe n where n.ref_chave=c.chave and n.tipo='devolucao_fornecedor' and n.status='autorizada') devolucoes
+        from nfe_compras c where c.estoque_id = any($1::bigint[]) order by c.criado_em desc limit 300`, ['{' + ests.join(',') + '}']);
+  },
+  // abre uma nota de compra para devolver: pelo XML enviado agora (e guarda) ou pela chave já guardada
+  async 'POST /api/nfe/compra'(u, url, req) {
+    const b = await req.json();
+    let reg = null, xml = b.xml ? String(b.xml) : null;
+    if (!xml) { [reg] = await q('select chave, estoque_id::text estoque, xml from nfe_compras where chave=$1', [soDig(b.chave, 44)]); if (!reg) return { erro: 'Nota de compra não encontrada. Envie o XML.' }; xml = reg.xml; }
+    const n = lerNfeXml(xml); if (!n || n.chave.length !== 44) return { erro: 'Arquivo não parece um XML de NF-e.' };
+    if (!n.itens.length) return { erro: 'Nenhum item encontrado na nota.' };
+    // estoque onde a nota entrou (pelo lançamento com a chave), senão o escolhido
+    const [mv] = await q(`select estoque_id::text e from estoque_mov where documento=$1 and origem='nfe_entrada' and not cancelado order by id limit 1`, [n.chave]);
+    const eid = mv?.e || reg?.estoque || String(b.estoque || '');
+    if (eid && (await nivelEstoque(u.uid, eid)) < 2) return { erro: 'Você não mexe no estoque desta nota.' };
+    if (b.xml) await q(`insert into nfe_compras (chave, estoque_id, usuario_id, xml, resumo) values ($1,$2,$3,$4,$5) on conflict (chave) do update set xml=excluded.xml, resumo=excluded.resumo, estoque_id=coalesce(nfe_compras.estoque_id, excluded.estoque_id)`,
+      [n.chave, eid || null, u.uid, xml, JSON.stringify({ numero: n.numero, serie: n.serie, emissao: n.emissao, fornecedor: n.emit.xNome, doc: n.emit.doc, total: n.total })]);
+    // quanto de cada item já foi devolvido em notas autorizadas
+    const devs = await q(`select itens from nfe where ref_chave=$1 and tipo='devolucao_fornecedor' and status in ('autorizada','enviando')`, [n.chave]);
+    const ja = {}; for (const d of devs) for (const i of d.itens || []) ja[i.nItem] = (ja[i.nItem] || 0) + Number(i.qtd || 0);
+    // SKU: o mesmo que entrou no estoque por essa nota (mesma descrição/código), senão código do fornecedor cadastrado
+    const movs = eid ? await q(`select sku, referencia from estoque_mov where estoque_id=$1 and documento=$2 and origem='nfe_entrada' and not cancelado order by id`, [eid, n.chave]) : [];
+    const cods = n.itens.map((i) => i.cProd.replace(/\D/g, '')).filter(Boolean);
+    const prods = cods.length ? await q('select codigo from produtos where codigo = any($1::text[])', ['{' + cods.join(',') + '}']) : [];
+    const itens = n.itens.map((i, k) => {
+      const c = i.cProd.replace(/\D/g, '');
+      const sku = (movs[k] && (movs[k].referencia || '').includes(i.xProd.slice(0, 20)) ? movs[k].sku : null) || (prods.some((p) => p.codigo === c) ? c : null) || movs[k]?.sku || limpaSku(i.cProd);
+      return { nItem: i.nItem, sku, cProd: i.cProd, xProd: i.xProd, ncm: i.ncm, cfop_compra: i.cfop, orig: i.orig, qtd: i.qtd, vUn: i.vUn, ja_devolvido: ja[i.nItem] || 0,
+        disponivel: Math.max(0, Math.round((i.qtd - (ja[i.nItem] || 0)) * 10000) / 10000), tem_icms: i.icms.vICMS > 0, tem_st: i.st.vICMSST > 0, tem_ipi: i.vIPI > 0 };
+    });
+    return { chave: n.chave, numero: n.numero, serie: n.serie, emissao: n.emissao, total: n.total, estoque: eid || null, dest_doc: n.dest_doc, fornecedor: n.emit, itens };
+  },
   // itens da nota original para montar a devolução
   async 'GET /api/nfe/origem'(u, url) {
     const [n] = await q(`select n.id::text id, n.chave, n.empresa_id::text empresa, n.itens, n.dest, n.status, n.tipo, n.pedido_id, n.ml_user_id_loja::text loja, n.xml_enviado from nfe n join empresas e on e.id=n.empresa_id where n.id=$1 and ${EMP_VISIVEL(2)}`, [url.searchParams.get('id'), u.uid]);
@@ -847,9 +925,9 @@ const ROTAS = {
   },
   async 'POST /api/nfe/emitir'(u, url, req) {
     const b = await req.json();
-    const tipo = ['venda', 'devolucao', 'avulsa'].includes(b.tipo) ? b.tipo : null;
+    const tipo = ['venda', 'devolucao', 'devolucao_fornecedor', 'avulsa'].includes(b.tipo) ? b.tipo : null;
     if (!tipo) return { erro: 'Tipo de nota inválido.' };
-    if (!(await liberadoNf('nfe_tipo_' + tipo))) return { erro: `A emissão de nota de ${tipo === 'devolucao' ? 'devolução' : tipo} está desligada no Admin.` };
+    if (!(await liberadoNf('nfe_tipo_' + tipo))) return { erro: `A emissão de nota de ${{ devolucao: 'devolução', devolucao_fornecedor: 'devolução ao fornecedor' }[tipo] || tipo} está desligada no Admin.` };
     const amb = Number(b.ambiente) === 1 ? 1 : 2;
     if (amb === 1 && !(await liberadoNf('nfe_producao_liberada'))) return { erro: 'Produção travada: as notas só saem em homologação até liberarem no Admin.' };
     // quem pode emitir: dono/sócio da empresa ou gerente de uma loja ligada a ela
@@ -861,6 +939,32 @@ const ROTAS = {
     const sit = empresaCompleta(e); if (!sit.pode) return { erro: sit.motivo };
     const [cr] = await q('select chave_cifrada, cadeia_pem from certificados where empresa_id=$1 and ativo order by id desc limit 1', [emp.id]);
     if (!cr?.chave_cifrada) return { erro: 'Envie o certificado A1 desta empresa.' };
+    // devolução ao fornecedor: destinatário, itens e impostos saem do XML da compra; o usuário só escolhe as quantidades
+    let compra = null;
+    if (tipo === 'devolucao_fornecedor') {
+      const [c] = await q('select chave, estoque_id::text estoque, xml from nfe_compras where chave=$1', [soDig(b.ref_chave, 44)]);
+      if (!c) return { erro: 'Abra a nota de compra (XML) antes de devolver.' };
+      if (c.estoque && (await nivelEstoque(u.uid, c.estoque)) < 2) return { erro: 'Você não mexe no estoque desta nota de compra.' };
+      const n = lerNfeXml(c.xml);
+      if (soDig(n.dest_doc, 14) && soDig(n.dest_doc, 14) !== soDig(e.cnpj, 14)) return { erro: 'Essa nota de compra não foi emitida para esta empresa (o destinatário dela é outro CNPJ).' };
+      const devs = await q(`select itens from nfe where ref_chave=$1 and tipo='devolucao_fornecedor' and status in ('autorizada','enviando')`, [n.chave]);
+      const ja = {}; for (const d of devs) for (const i of d.itens || []) ja[i.nItem] = (ja[i.nItem] || 0) + Number(i.qtd || 0);
+      const pedidos = (Array.isArray(b.itens) ? b.itens : []).map((i) => ({ nItem: Number(i.nItem), qtd: Number(String(i.qtd).replace(',', '.')), sku: limpaSku(i.sku) })).filter((i) => i.qtd > 0);
+      if (!pedidos.length) return { erro: 'Informe a quantidade de ao menos um item a devolver.' };
+      const its = [];
+      for (const pdi of pedidos) {
+        const o = n.itens.find((i) => i.nItem === pdi.nItem); if (!o) return { erro: `Item ${pdi.nItem} não existe na nota de compra.` };
+        const livre = Math.round((o.qtd - (ja[o.nItem] || 0)) * 10000) / 10000;
+        if (pdi.qtd > livre + 1e-9) return { erro: `Item ${o.nItem} (${o.cProd}): só ${livre} disponível para devolver (comprado ${o.qtd}, já devolvido ${ja[o.nItem] || 0}).` };
+        const f = o.qtd ? pdi.qtd / o.qtd : 0, pr = (v) => r2(v * f);
+        its.push({ nItem: o.nItem, sku: pdi.sku || limpaSku(o.cProd), cProd: o.cProd, xProd: o.xProd, ncm: soDig(o.ncm, 8), ean: o.ean, cfop: '5202', qtd: pdi.qtd, vUn: o.vUn, orig: o.orig,
+          vDesc: pr(o.vDesc), vFrete: pr(o.vFrete), vSeg: pr(o.vSeg), vOutro: pr(o.vOutro),
+          icms: o.icms.vICMS > 0 ? { modBC: o.icms.modBC, vBC: pr(o.icms.vBC), pICMS: o.icms.pICMS, vICMS: pr(o.icms.vICMS) } : null,
+          st: o.st.vICMSST > 0 ? { modBCST: o.st.modBCST, pMVAST: o.st.pMVAST, vBCST: pr(o.st.vBCST), pICMSST: o.st.pICMSST, vICMSST: pr(o.st.vICMSST) } : null,
+          vIPIDevol: pr(o.vIPI), pDevol: Math.min(100, r2(f * 100)) });
+      }
+      b.itens = its; b.dest = { ...n.emit, email: '' }; compra = { chave: n.chave, estoque: c.estoque, numero: n.numero, serie: n.serie };
+    }
     // destinatário
     const dd = b.dest || {}, doc = soDig(dd.doc, 14);
     if (!validaDoc(doc)) return { erro: 'CPF/CNPJ do destinatário inválido.' };
@@ -868,7 +972,8 @@ const ROTAS = {
     if (!de.xLgr || !de.xBairro || soDig(de.cMun, 7).length !== 7 || !de.xMun || soDig(de.CEP, 8).length !== 8 || !/^[A-Z]{2}$/.test(String(de.UF || '').toUpperCase())) return { erro: 'Endereço do destinatário incompleto (rua, bairro, cidade, código IBGE do município, UF e CEP).' };
     // itens
     const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 990).map((i) => ({ sku: limpaSku(i.sku), cProd: String(i.cProd || i.sku || '').trim(), xProd: String(i.xProd || '').trim(), ncm: soDig(i.ncm, 8), ean: String(i.ean || '').trim(),
-      cfop: soDig(i.cfop, 4), qtd: Number(String(i.qtd).replace(',', '.')), vUn: Number(String(i.vUn).replace(',', '.')), orig: Number(i.orig ?? 0) }));
+      cfop: soDig(i.cfop, 4), qtd: Number(String(i.qtd).replace(',', '.')), vUn: Number(String(i.vUn).replace(',', '.')), orig: Number(i.orig ?? 0),
+      ...(tipo === 'devolucao_fornecedor' ? { nItem: i.nItem, vDesc: i.vDesc, vFrete: i.vFrete, vSeg: i.vSeg, vOutro: i.vOutro, icms: i.icms, st: i.st, vIPIDevol: i.vIPIDevol, pDevol: i.pDevol } : {}) }));
     if (!itens.length) return { erro: 'Inclua ao menos um item.' };
     for (const [k, i] of itens.entries()) {
       if (!i.cProd || !i.xProd) return { erro: `Item ${k + 1}: código e descrição.` };
@@ -885,6 +990,9 @@ const ROTAS = {
       if (!orig || orig.empresa !== String(emp.id) || orig.status !== 'autorizada') return { erro: 'A devolução precisa da nota de venda autorizada desta empresa.' };
       refNFe = orig.chave; finNFe = 4; tpNF = 0; natOp = natOp || 'DEVOLUCAO DE VENDA'; modFrete = 9;
       itens.forEach((i) => { i.cfop = '1202'; });
+    } else if (tipo === 'devolucao_fornecedor') {
+      refNFe = compra.chave; finNFe = 4; tpNF = 1; natOp = natOp || 'DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO'; modFrete = Number.isInteger(+b.modFrete) ? +b.modFrete : 9;
+      itens.forEach((i) => { i.cfop = '5202'; });
     } else {
       natOp = natOp || 'VENDA DE MERCADORIA';
       if (soDig(b.ref_chave, 44).length === 44) { refNFe = soDig(b.ref_chave, 44); finNFe = Number(b.finNFe) === 4 ? 4 : 1; }
@@ -896,14 +1004,14 @@ const ROTAS = {
       if (ja && !b.forcar) return { erro: `O pedido ${b.pedido} já tem a nota ${ja.numero}.`, duplicada: true };
     }
     // série e número
-    const usoSerie = tipo === 'devolucao' ? 'devolucao' : tipo === 'avulsa' ? 'avulsa' : 'venda';
+    const usoSerie = tipo === 'devolucao' || tipo === 'devolucao_fornecedor' ? 'devolucao' : tipo === 'avulsa' ? 'avulsa' : 'venda';
     const serie = b.serie !== undefined && b.serie !== '' ? Number(b.serie) : await serieParaUso(emp.id, amb, usoSerie);
     if (serie === null || !Number.isInteger(serie) || serie < 0 || serie > 889) return { erro: 'Nenhuma série ativa para este tipo de nota. Cadastre em Séries.' };
     const numero = await proximoNumero(emp.id, amb, serie);
     const dest = { doc, xNome: String(dd.xNome || '').trim(), ie: soDig(dd.ie, 14), email: String(dd.email || '').trim().slice(0, 60), end: { ...de, UF: String(de.UF).toUpperCase(), cMun: soDig(de.cMun, 7) } };
     if (dest.xNome.length < 2) return { erro: 'Nome do destinatário.' };
-    const nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete: Number(b.frete || 0), desconto: Number(b.desconto || 0), intermed, refNFe, modFrete,
-      infCpl: [b.infCpl, refNFe && tipo === 'devolucao' ? `Devolucao referente a NF-e ${refNFe}` : '', b.pedido ? `Pedido Mercado Livre ${b.pedido}` : ''].filter(Boolean).join(' | '), pag: b.pag };
+    const nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete: compra ? 0 : Number(b.frete || 0), desconto: compra ? 0 : Number(b.desconto || 0), intermed, refNFe, modFrete, compra: !!compra, indFinal: compra ? 0 : 1,
+      infCpl: [b.infCpl, refNFe && tipo === 'devolucao' ? `Devolucao referente a NF-e ${refNFe}` : '', compra ? `Devolucao de compra referente a NF-e ${compra.numero}/${compra.serie} chave ${compra.chave}` : '', b.pedido ? `Pedido Mercado Livre ${b.pedido}` : ''].filter(Boolean).join(' | '), pag: b.pag };
     const { chave, corpo, vNF } = montarNota(e, nota, numero, serie, amb);
     const key = (await decifrar(cr.chave_cifrada)).toString('utf8');
     const icp = (await cfg('sefaz_ca_pem')) || '';
@@ -928,13 +1036,13 @@ const ROTAS = {
     let estoque = null;
     if (status === 'autorizada' && b.mexer_estoque !== false) {
       const [l] = b.loja ? await q('select estoque_id::text e from lojas where ml_user_id=$1', [b.loja]) : [null];
-      const eid = l?.e || (await q('select l.estoque_id::text e from lojas l where l.empresa_id=$1 and l.estoque_id is not null limit 1', [emp.id]))[0]?.e;
+      const eid = compra?.estoque || l?.e || (await q('select l.estoque_id::text e from lojas l where l.empresa_id=$1 and l.estoque_id is not null limit 1', [emp.id]))[0]?.e;
       if (eid) {
         const ja = b.pedido ? (await q(`select 1 from estoque_mov where estoque_id=$1 and origem='venda_ml' and documento=$2 and not cancelado limit 1`, [eid, String(b.pedido)])).length : 0;
         if (!(tipo !== 'devolucao' && ja)) {
           const res = [];
           for (const i of itens) if (i.sku || i.cProd) {
-            const rr = await lancarEstoque(u, { estoque: eid, tipo: tpNF === 1 ? 'saida' : 'entrada', origem: tpNF === 1 ? 'nfe_saida' : 'devolucao_cliente', sku: i.sku || i.cProd, qtd: i.qtd, descricao: i.xProd, documento: chave, referencia: `NF ${numero}/${serie}` });
+            const rr = await lancarEstoque(u, { estoque: eid, tipo: tpNF === 1 ? 'saida' : 'entrada', origem: tipo === 'devolucao_fornecedor' ? 'devolucao_fornecedor' : tpNF === 1 ? 'nfe_saida' : 'devolucao_cliente', sku: i.sku || i.cProd, qtd: i.qtd, descricao: i.xProd, documento: chave, referencia: `NF ${numero}/${serie}` });
             res.push(rr.erro ? `${i.sku || i.cProd}: ${rr.erro}` : null);
           }
           await q('update nfe set estoque_id=$1 where id=$2', [eid, reg.id]);
@@ -1189,6 +1297,9 @@ const ROTAS = {
       d.cadastrado = !!p;
     }
     const [ja] = chave ? await q(`select count(*)::int n from estoque_mov where estoque_id=$1 and documento=$2 and origem='nfe_entrada' and not cancelado`, [b.estoque, chave]) : [{ n: 0 }];
+    // guarda o XML: é a base da nota de devolução ao fornecedor
+    if (chave) await q(`insert into nfe_compras (chave, estoque_id, usuario_id, xml, resumo) values ($1,$2,$3,$4,$5) on conflict (chave) do nothing`,
+      [chave, b.estoque, u.uid, x, JSON.stringify({ numero: tg(ide, 'nNF'), serie: tg(ide, 'serie'), emissao: tg(ide, 'dhEmi').slice(0, 10), fornecedor: tg(emit, 'xNome'), doc: tg(emit, 'CNPJ') || tg(emit, 'CPF'), total: Number(tg(bloco(x, 'ICMSTot'), 'vNF')) })]);
     return { chave, numero: tg(ide, 'nNF'), serie: tg(ide, 'serie'), emissao: tg(ide, 'dhEmi').slice(0, 10), fornecedor: tg(emit, 'xNome'), cnpj: tg(emit, 'CNPJ'),
       total: Number(tg(bloco(x, 'ICMSTot'), 'vNF')), itens: dets, ja_lancada: ja.n > 0 };
   },
