@@ -108,7 +108,7 @@ async function lerEtiqueta(b64, mime, reforco = '') {
     });
     // se o serviço recusar o formato com ferramenta (400), volta ao pedido simples em texto
     if (r.status === 400) r = await fetch(url, { method: 'POST', headers: { ...auth, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: modelo || MODELO, max_tokens: 3000, messages: [{ role: 'user', content: conteudo }] }) });
+      body: JSON.stringify({ model: modelo || MODELO, max_tokens: 3000, tools: [FERRAMENTA_ETIQUETA], tool_choice: { type: 'auto' }, messages: [{ role: 'user', content: conteudo }] }) });
     const j = await r.json();
     if (!r.ok) throw new Error('IA: ' + (j.error?.message || r.status));
     const uso = (j.content || []).find((c) => c.type === 'tool_use');
@@ -184,13 +184,20 @@ Carros como estão hoje: ${atual || '—'}.
 Um especialista em peças corrigiu dizendo: "${fala}".
 Regras: o que ele disser é verdade. Altere SOMENTE os carros e campos que ele citou; não mexa no resto. "alterar" muda os anos de um carro que já está na lista,
 "incluir" adiciona um carro novo, "remover" tira um carro que ele disse que não serve. Anos com 4 dígitos ("97" = 1997, "2005" = 2005); "em diante" = ano_fim null.`;
-  const r = await fetch(url, { method: 'POST', headers: { ...auth, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: (await cfg('ia_modelo')) || MODELO, max_tokens: 1500, tools: [FERRAMENTA_CORRECAO], tool_choice: { type: 'tool', name: FERRAMENTA_CORRECAO.name },
-      messages: [{ role: 'user', content: prompt }] }) });
+  const modelo = (await cfg('ia_modelo')) || MODELO;
+  const chamar = (escolha) => fetch(url, { method: 'POST', headers: { ...auth, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: modelo, max_tokens: 1500, tools: [FERRAMENTA_CORRECAO], tool_choice: escolha,
+      messages: [{ role: 'user', content: prompt + `\nResponda chamando a ferramenta ${FERRAMENTA_CORRECAO.name}.` }] }) });
+  // alguns modelos não aceitam forçar a ferramenta (tool_choice "tool"/"any"): nesse caso pede com "auto"
+  let r = await chamar({ type: 'tool', name: FERRAMENTA_CORRECAO.name });
+  if (r.status === 400) r = await chamar({ type: 'auto' });
   const j = await r.json(); if (!r.ok) throw new Error('IA: ' + (j.error?.message || r.status));
   const uso = (j.content || []).find((c) => c.type === 'tool_use');
-  if (!uso) throw new Error('IA não devolveu a correção');
-  return uso.input;
+  if (uso && uso.input && typeof uso.input === 'object') return uso.input;
+  const txt = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+  const obj = txt ? extrairJSON(txt) : null;
+  if (!obj || !Array.isArray(obj.veiculos)) throw new Error('IA não devolveu a correção');
+  return obj;
 }
 async function aplicarCorrecao(chat, id, fala, origem) {
   const [et] = await q(`select id, codigo, texto_original, linha, veiculos, extracao from etiquetas where id=$1`, [id]);
