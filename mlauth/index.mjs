@@ -107,6 +107,17 @@ async function enfileirar(tipo, ml, caminho, ref = null) {
     where not exists (select 1 from ml_jobs where caminho=${caminho} and ml_user_id=${ml} and status in ('pendente','executando'))`;
 }
 const skuDe = (it) => it.seller_custom_field || ((it.attributes || []).find((a) => a.id === 'SELLER_SKU') || {}).value_name || null;
+async function gravarRaioX(j, d) {
+  if (j.referencia === 'item' && d && d.id && String(d.seller_id) === String(j.ml_user_id)) {
+    await gravarItens(j.ml_user_id, [d]);
+    await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('item_em', now())) where id=$1 and ml_user_id=$2::bigint`, [d.id, String(j.ml_user_id)]);
+  }
+  if (j.referencia === 'visitas' && d && typeof d === 'object') {
+    for (const [id, v] of Object.entries(d)) if (/^MLB\d+$/.test(id) && Number.isFinite(Number(v)))
+      await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('visitas', $3::int, 'visitas_em', now())) where id=$1 and ml_user_id=$2::bigint`, [id, String(j.ml_user_id), Number(v)]);
+  }
+}
+
 async function gravarItens(ml, lista) {
   const rows = lista.filter(Boolean).map((it) => ({
     id: it.id, titulo: it.title, preco: it.price, status: it.status, sub_status: (it.sub_status || []).join(','), estoque: it.available_quantity,
@@ -121,7 +132,7 @@ async function gravarItens(ml, lista) {
     from jsonb_to_recordset($1::jsonb) r(id text,titulo text,preco numeric,status text,sub_status text,estoque int,vendidos int,tipo_anuncio text,sku text,permalink text,thumb text,categoria text,catalogo boolean,saude numeric,frete_gratis boolean,user_product_id text,criado timestamptz,atualizado timestamptz,dados jsonb)
     on conflict(id) do update set titulo=excluded.titulo,preco=excluded.preco,status=excluded.status,sub_status=excluded.sub_status,estoque=excluded.estoque,vendidos=excluded.vendidos,
     tipo_anuncio=excluded.tipo_anuncio,sku=excluded.sku,permalink=excluded.permalink,thumb=excluded.thumb,categoria=excluded.categoria,catalogo=excluded.catalogo,saude=excluded.saude,
-    frete_gratis=excluded.frete_gratis,user_product_id=excluded.user_product_id,criado=excluded.criado,atualizado=excluded.atualizado,sincronizado_em=now(),dados=excluded.dados`, [JSON.stringify(rows), String(ml)]);
+    frete_gratis=excluded.frete_gratis,user_product_id=excluded.user_product_id,criado=excluded.criado,atualizado=excluded.atualizado,sincronizado_em=now(),dados=case when ml_itens.dados ? 'raiox' then excluded.dados || jsonb_build_object('raiox', ml_itens.dados->'raiox') else excluded.dados end`, [JSON.stringify(rows), String(ml)]);
   return rows.length;
 }
 async function gravarPedidos(ml, lista) {
@@ -372,6 +383,8 @@ async function worker() {
       extra = '\n--PAUSA ' + p.status + ': ' + (await p.text()).slice(0, 2000);
     }
     if (r.ok && j.tipo.startsWith('sync_')) { try { extra = '\n--' + await posSync(j, JSON.parse(txt)); } catch (e) { console.error('sync', e.message); extra = '\n--falha ao gravar: ' + String(e.message).slice(0, 300); } }
+    // Raio-X: guarda no banco o resultado da consulta (anúncio e visitas), para não consultar o ML de novo sem precisar
+    if (r.ok && j.tipo === 'consulta' && syncOk.includes(String(j.ml_user_id))) { try { await gravarRaioX(j, JSON.parse(txt)); } catch (e) { console.error('raiox', e.message); } }
     if (r.ok && j.tipo === 'responder' && j.referencia) { await sql`update ml_perguntas set status='ANSWERED', respondida=now() where id=${j.referencia}::bigint`; await enfileirar('sync_pergunta', j.ml_user_id, '/questions/' + j.referencia + '?api_version=4'); }
     if (r.ok && j.tipo === 'importar_empresa') { try { await importarEmpresa(j.ml_user_id, JSON.parse(txt)); extra = '\n--empresa importada'; } catch (e) { console.error('importar', e); extra = '\n--falha ao importar empresa'; } }
     await sql`update ml_jobs set status=${r.ok ? 'ok' : 'erro'}, http_status=${r.status}, resposta=${(j.tipo.startsWith('sync_') && r.ok ? extra.trim() : txt + extra).slice(0, 200000)}, concluido_em=now() where id=${j.id}`;
