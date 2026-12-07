@@ -1188,7 +1188,7 @@ const ROTAS = {
       if (!i.cProd || !i.xProd) return { erro: `Item ${k + 1}: código e descrição.` };
       if (i.ncm.length !== 8) return { erro: `Item ${k + 1} (${i.cProd}): NCM com 8 dígitos.` };
       if (!(i.qtd > 0) || !(i.vUn > 0)) return { erro: `Item ${k + 1} (${i.cProd}): quantidade e valor.` };
-      if (i.cfop.length !== 4) return { erro: `Item ${k + 1} (${i.cProd}): CFOP.` };
+      if (i.cfop.length !== 4 && tipo === 'avulsa') return { erro: `Item ${k + 1} (${i.cProd}): CFOP.` }; // venda e devoluções: o CFOP vem da regra quando falta
     }
     let finNFe = 1, tpNF = 1, natOp = String(b.natOp || '').trim(), refNFe = null, intermed = null, modFrete = Number.isInteger(+b.modFrete) ? +b.modFrete : 9;
     const regras = await regrasDa(emp.id);
@@ -1750,13 +1750,49 @@ Responda só com o texto da resposta.`;
   },
 
   // ---------- produtos ----------
+  // fornecedores: consulta automática de estoque (chave por fornecedor), última consulta e números de giro
+  async 'GET /api/fornecedores'(u) {
+    const donos = await donosDo(u.uid, 3), ids = await idsNivel(u, 3);
+    if (!donos.length) return [];
+    return q(`with vend as (select split_part(x->>'sku','_',1) base, sum((x->>'qtd')::numeric) qtd from ml_pedidos p cross join lateral jsonb_array_elements(coalesce(p.itens,'[]'::jsonb)) x
+        where p.ml_user_id = any($2::bigint[]) and p.status='paid' and p.criado > now() - interval '90 days' group by 1)
+      select f.dono_id::text dono, f.nome, f.estoque_auto, f.api_tipo, f.ultima_consulta, f.ultimo_status,
+        count(p.codigo)::int produtos, count(p.codigo) filter (where coalesce(p.estoque_fornecedor,0) > 0)::int com_estoque,
+        count(p.codigo) filter (where coalesce(p.estoque_fornecedor,0) between 1 and 19)::int estoque_baixo,
+        coalesce(sum(p.estoque_fornecedor),0)::int estoque_total,
+        coalesce((select sum(v.qtd) from vend v where v.base in (select c.pp from pp_codigo c where c.dono_id=f.dono_id and c.codigo in (select codigo from produtos where dono_id=f.dono_id and fornecedor=f.nome)) or v.base in (select codigo from produtos where dono_id=f.dono_id and fornecedor=f.nome)),0)::float vendas90
+      from fornecedores f left join produtos p on p.dono_id=f.dono_id and p.fornecedor=f.nome where f.dono_id = any($1::bigint[]) group by f.dono_id, f.nome order by f.nome`, [donos, ids]);
+  },
+  async 'POST /api/fornecedores'(u, url, req) {
+    const b = await req.json();
+    const donos = await donosDo(u.uid, 5);
+    if (!donos.includes(String(b.dono))) return { erro: 'Só o dono ou um sócio muda a configuração do fornecedor.' };
+    await q(`insert into fornecedores (dono_id, nome, estoque_auto) values ($1,$2,$3) on conflict (dono_id, nome) do update set estoque_auto=excluded.estoque_auto`, [b.dono, String(b.nome).slice(0, 60), !!b.estoque_auto]);
+    return { ok: true };
+  },
+  // exceção por produto: null = segue o fornecedor; true/false = liga/desliga só este produto
+  async 'POST /api/produtos/estoque-auto'(u, url, req) {
+    const b = await req.json();
+    const donos = await donosDo(u.uid, 5);
+    if (!donos.length) return { erro: 'Só o dono ou um sócio muda isso.' };
+    const v = b.valor === 'sim' ? true : b.valor === 'nao' ? false : null;
+    const r = await q('update produtos set estoque_auto=$3 where dono_id = any($1::bigint[]) and codigo=$2 returning 1', [donos, String(b.codigo), v]);
+    return r.length ? { ok: true } : { erro: 'Produto não encontrado.' };
+  },
   async 'GET /api/produtos'(u) {
     const donos = await donosDo(u.uid, 3), ids = await idsNivel(u, 3);
-    return q(`select p.codigo, p.fornecedor, p.nome, p.linha, p.custo, p.estoque_fornecedor, p.multiplo, p.peso_kg, p.ean, p.ncm, p.cfop, p.origem, p.atualizado_em,
+    return q(`with vend as (select split_part(x->>'sku','_',1) base, sum((x->>'qtd')::numeric) filter (where p.criado > now() - interval '30 days') q30, sum((x->>'qtd')::numeric) q90
+        from ml_pedidos p cross join lateral jsonb_array_elements(coalesce(p.itens,'[]'::jsonb)) x where p.ml_user_id = any($2::bigint[]) and p.status='paid' and p.criado > now() - interval '90 days' group by 1),
+      proprio as (select i.sku, sum(i.qtd)::float qtd from estoque_itens i where i.estoque_id in (select l.estoque_id from lojas l where l.ml_user_id = any($2::bigint[])) group by 1)
+      select p.codigo, p.fornecedor, p.nome, p.linha, p.custo, p.estoque_fornecedor, p.estoque_fornecedor_em, p.estoque_auto, coalesce(p.estoque_auto, f.estoque_auto, false) auto_efetivo, p.multiplo, p.peso_kg, p.ean, p.ncm, p.cfop, p.origem, p.atualizado_em,
+        coalesce((select sum(v.q30) from vend v where v.base = p.codigo or v.base in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo)),0)::float vendas30,
+        coalesce((select sum(v.q90) from vend v where v.base = p.codigo or v.base in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo)),0)::float vendas90,
+        coalesce((select sum(o.qtd) from proprio o where o.sku = p.codigo or o.sku in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo)),0)::float estoque_proprio,
+        exists (select 1 from kits k where k.dono_id=p.dono_id and k.itens::text like '%"' || p.codigo || '"%') em_kit,
         (select string_agg(c.pp, ', ' order by c.pp) from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) pp,
         (select count(*)::int from ml_itens i where i.ml_user_id = any($2::bigint[]) and (i.sku in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) or split_part(i.sku,'_',1) in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) or i.sku=p.codigo)) anuncios,
         (select count(*)::int from ml_itens i where i.ml_user_id = any($2::bigint[]) and i.status='active' and (split_part(i.sku,'_',1) in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) or i.sku=p.codigo)) ativos
-        from produtos p where p.dono_id = any($1::bigint[]) order by p.codigo`, [donos, ids]);
+        from produtos p left join fornecedores f on f.dono_id=p.dono_id and f.nome=p.fornecedor where p.dono_id = any($1::bigint[]) order by p.codigo`, [donos, ids]);
   },
   async 'POST /api/produtos'(u, url, req) {
     const b = await req.json().catch(() => ({}));
