@@ -147,7 +147,7 @@ async function baixarFoto(file_id) {
 
 function resumo(e, cat, dup) {
   const anos = e.ano_ini ? `${e.ano_ini} a ${e.ano_fim ?? 'atual'}` : '—';
-  const veic = (e.veiculos || []).map((v) => v.modelo + (v.ano_ini && (v.ano_ini !== e.ano_ini || v.ano_fim !== e.ano_fim) ? ` (${v.ano_ini}-${v.ano_fim ?? ''})` : '')).join(', ');
+  const veic = (e.veiculos || []).map((v) => `\n• ${v.revisar ? '⚠️ ' : ''}${v.modelo}${v.ano_ini || v.ano_fim ? ` (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})` : ''}${v.regra ? ` — <i>${v.regra}</i>` : ''}`).join('');
   let t = `<b>Etiqueta lida</b> (confiança: ${esc(e.confianca)})\n\n` +
     `<b>Código:</b> ${esc(e.codigo)}\n<b>EAN:</b> ${esc(e.ean)}\n<b>Texto:</b> ${esc(e.texto_original)}\n\n` +
     `<b>Tipo:</b> ${esc(e.tipo)}\n<b>Montadora:</b> ${esc(e.montadora)}\n<b>Veículos:</b> ${esc(veic)}\n<b>Anos:</b> ${anos}\n` +
@@ -155,6 +155,7 @@ function resumo(e, cat, dup) {
     `<b>Perfil:</b> ${esc(e.perfil)}\n<b>Linha:</b> ${esc(e.linha)}\n<b>Embalagem:</b> ${esc(e.data_embalagem)}`;
   const apl = Array.isArray(e.aplicacoes) ? e.aplicacoes : [];
   if (apl.length) t += `\n\n<b>Aplicações na etiqueta (${apl.length}):</b>\n` + apl.map((a) => `• ${esc([a.montadora, a.modelo].filter(Boolean).join(' '))}${a.ano_ini || a.ano_fim ? ` (${a.ano_ini ?? '…'}–${a.ano_fim ?? 'atual'})` : ''}`).join('\n');
+  if (Array.isArray(e.revisar) && e.revisar.length) t += `\n\n⚠️ <b>Revisar (não sobe sem conferir):</b> ${esc(e.revisar.join(', '))}`;
   if (e.obs) t += `\n<i>${esc(e.obs)}</i>`;
   t += cat ? `\n\n✅ Código conhecido: já temos ${cat.qtd_anuncios} anúncio(s) dessa peça.` : `\n\n🆕 Código ainda sem anúncio nosso.`;
   if (dup) t += `\n⚠️ Esse código já foi enviado antes (registro #${dup}).`;
@@ -191,9 +192,45 @@ function normalizar(e) {
   return e;
 }
 
+// Regra dos anos (combinada em 07/12/2026): o ano escrito na descrição vale para o grupo de carros do nome, mas só para os carros
+// fabricados nesse período (FIPE, tabela fipe_modelos, com 1 ano de tolerância). Carro que não era fabricado nesse período não herda
+// o ano: vale o ano que a lista de aplicações da etiqueta traz para ele. Sem isso, o carro vai para "revisar" (não sobe).
+const chaveModelo = (m) => String(m || '').trim().split(/[\s/]+/)[0].toUpperCase().replace(/^S-?10$/, 'S10').replace(/^D-?20$/, 'D-20');
+async function aplicarRegraAnos(e) {
+  const vs = Array.isArray(e.veiculos) ? e.veiculos : [];
+  if (!vs.length) return e;
+  const fipe = {}; for (const r of await q('select modelo, ano_ini, ano_fim from fipe_modelos')) fipe[r.modelo] = r;
+  const apl = Array.isArray(e.aplicacoes) ? e.aplicacoes : [];
+  const daEtiqueta = (m) => apl.find((a) => chaveModelo(a.modelo) === chaveModelo(m) || String(a.modelo || '').toUpperCase().split(/[\s/]+/).includes(chaveModelo(m)));
+  for (const v of vs) {
+    const f = fipe[chaveModelo(v.modelo)];
+    const ini = v.ano_ini ?? e.ano_ini ?? null, fim = v.ano_fim ?? e.ano_fim ?? null;
+    if (!f) { v.regra = 'modelo não encontrado na FIPE: conferir'; v.revisar = true; continue; }
+    const fIni = f.ano_ini <= 1985 ? -Infinity : f.ano_ini; // a FIPE não tem anos antes de 1985
+    const dentro = ini == null && fim == null ? true : (ini ?? -Infinity) <= f.ano_fim + 1 && (fim ?? Infinity) >= fIni - 1;
+    if (dentro) {
+      v.ano_ini = ini == null ? (fIni === -Infinity ? null : f.ano_ini) : (fIni === -Infinity ? ini : Math.max(ini, f.ano_ini));
+      v.ano_fim = fim == null ? f.ano_fim : Math.min(fim, f.ano_fim);
+      v.regra = ini == null && fim == null ? 'sem ano no nome: anos da FIPE' : 'ano do nome, dentro da fabricação (FIPE)';
+      continue;
+    }
+    const a = daEtiqueta(v.modelo);
+    const periodo = `${ini ?? '…'}–${fim ?? 'atual'}`;
+    if (a) {
+      v.ano_ini = a.ano_ini ?? f.ano_ini; v.ano_fim = a.ano_fim ?? f.ano_fim;
+      v.regra = `não era fabricado em ${periodo}: vale o ano da etiqueta${a.ano_ini == null && a.ano_fim == null ? ' (todos = anos da FIPE)' : ''}`;
+    } else {
+      v.ano_ini = null; v.ano_fim = null; v.revisar = true;
+      v.regra = `não era fabricado em ${periodo} e a etiqueta não traz ano para ele: revisar`;
+    }
+  }
+  e.revisar = vs.filter((v) => v.revisar).map((v) => v.modelo);
+  return e;
+}
 async function responderLeitura(chat, usuario, file_id, buf, e, msgId, idExistente) {
   normalizar(e);
   if (!e.eh_etiqueta) return enviar(chat, 'Essa foto não parece uma etiqueta CenterParts. Manda a foto da etiqueta, de frente e bem nítida.');
+  try { await aplicarRegraAnos(e); } catch (err) { console.error('regra dos anos', err.message); }
   const cat = e.codigo ? (await q('select * from catalogo_anunciado where codigo=$1', [e.codigo]))[0] : null;
   const dup = e.codigo ? (await q(`select min(id) id from etiquetas where codigo=$1 and status in ('lida','confirmada')`, [e.codigo]))[0]?.id : null;
   const vals = [e.codigo, e.ean, e.texto_original, e.tipo, e.montadora, JSON.stringify(e.veiculos || []), e.ano_ini, e.ano_fim, e.portas, e.comprimento_m,
