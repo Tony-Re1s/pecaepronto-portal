@@ -995,16 +995,49 @@ const TELAS = {
     <div class="aviso">Mensagens pós-venda: o portal não manda mensagem automática (regra do ML). Use o chat do pedido no ML.</div>`;
   },
   async produtos() {
-    const l = await api('/api/produtos');
+    const [l, fs] = await Promise.all([api('/api/produtos'), api('/api/fornecedores').catch(() => [])]);
     window.__PRODS = l;
-    const semCusto = l.filter((p) => p.custo == null).length;
-    return `<div><h1>Produtos e fornecedores</h1><div class="sub-titulo">Código do fornecedor, custo à vista e quantos anúncios usam cada código. ${n(l.length)} produtos${semCusto ? ` · ${semCusto} sem custo` : ''}.</div></div>
-    <div class="bloco"><input id="filtro-prod" class="filtro" placeholder="Filtrar por código, nome, PP…" autocomplete="off"></div>
-    <div class="bloco"><div class="tabela"><table id="tab-prod"><thead><tr><th>Código</th><th>Nome</th><th>Linha</th><th>Custo (R$)</th><th>Estoque forn.</th><th>Múlt.</th><th>Peso</th><th>PP</th><th>Anúncios</th></tr></thead><tbody>
-      ${l.map((p) => `<tr data-busca="${esc((p.codigo + ' ' + p.nome + ' ' + (p.pp || '')).toLowerCase())}"><td>${esc(p.codigo)}</td><td>${esc(p.nome)}</td><td>${esc(p.linha)}</td>
-        <td><input class="ed-custo" data-cod="${esc(p.codigo)}" value="${p.custo ?? ''}" size="7" inputmode="decimal"></td><td>${n(p.estoque_fornecedor)}</td><td>${n(p.multiplo)}</td><td>${p.peso_kg ?? ''}</td>
-        <td><small>${esc(p.pp || '')}</small></td><td>${n(p.ativos)} / ${n(p.anuncios)}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum produto.</td></tr>'}
-    </tbody></table></div><div id="mprod"></div><small>O custo salva ao sair do campo.</small></div>`;
+    const F = Array.isArray(fs) ? fs : [];
+    const semCusto = l.filter((p) => p.custo == null).length, semNcm = l.filter((p) => !p.ncm).length;
+    const sitF = (p) => { const e = Number(p.estoque_fornecedor || 0); return e <= 0 ? 'sem' : e < 5 ? 'minimo' : e < 20 ? 'baixo' : 'firme'; };
+    const SIT = { sem: 'sem estoque', minimo: 'abaixo de 5 (não anuncia)', baixo: 'baixo (5–19)', firme: 'firme (20+)' };
+    const cobertura = (p) => (p.vendas90 > 0 ? Math.round(((Number(p.estoque_proprio || 0) + Number(p.estoque_fornecedor || 0)) / (p.vendas90 / 90))) : null);
+    const top = (arr, f, k = 5) => [...arr].sort((x, y) => f(y) - f(x)).slice(0, k);
+    const giroF = (f) => (f.estoque_total > 0 ? f.vendas90 / f.estoque_total : 0);
+    const fornOrd = [...F].sort((a, b) => giroF(b) - giroF(a));
+    const fopts = [...new Set(l.map((p) => p.fornecedor).filter(Boolean))].sort();
+    return `<div><h1>Produtos e fornecedores</h1><div class="sub-titulo">Código do fornecedor, custo, estoque do fornecedor e o seu, vendas e giro. ${n(l.length)} produtos${semCusto ? ` · ${semCusto} sem custo` : ''}${semNcm ? ` · ${semNcm} sem NCM` : ''}.</div></div>
+    <div class="grade">
+      <div class="kpi"><span>Estoque baixo no fornecedor</span><strong>${n(l.filter((p) => ['minimo', 'baixo'].includes(sitF(p))).length)}</strong><small>${n(l.filter((p) => sitF(p) === 'sem').length)} sem estoque</small></div>
+      <div class="kpi"><span>Com estoque próprio</span><strong>${n(l.filter((p) => p.estoque_proprio > 0).length)}</strong><small>no seu estoque físico</small></div>
+      <div class="kpi"><span>Vendidos (90 dias)</span><strong>${n(l.reduce((s, p) => s + Number(p.vendas90 || 0), 0))}</strong><small>${n(l.filter((p) => p.vendas90 > 0).length)} produtos venderam</small></div>
+      <div class="kpi"><span>Sem anúncio ativo</span><strong>${n(l.filter((p) => !p.ativos).length)}</strong><small>com estoque: ${n(l.filter((p) => !p.ativos && sitF(p) === 'firme').length)}</small></div>
+    </div>
+    <div class="bloco"><h2>Fornecedores</h2><div class="sub-titulo">Consulta automática de estoque pela API do fornecedor: ligue por fornecedor; no produto dá para fazer exceção. Giro = vendas de 90 dias ÷ estoque do fornecedor.</div>
+      <div class="tabela"><table class="sem-ordem"><thead><tr><th>Fornecedor</th><th>Produtos</th><th>Com estoque</th><th>Estoque baixo</th><th>Estoque total</th><th>Vendas 90 d</th><th>Giro</th><th>Estoque automático (API)</th><th>Última consulta</th></tr></thead><tbody>
+      ${fornOrd.map((f, k) => `<tr><td>${esc(f.nome)}${F.length > 1 && k === 0 ? ' <span class="pill ok">maior giro</span>' : ''}${F.length > 1 && k === fornOrd.length - 1 ? ' <span class="pill alerta">menor giro</span>' : ''}</td><td>${n(f.produtos)}</td><td>${n(f.com_estoque)}</td><td>${n(f.estoque_baixo)}</td><td>${n(f.estoque_total)}</td><td>${n(f.vendas90)}</td><td>${giroF(f).toFixed(3)}</td>
+        <td><label class="chave"><input type="checkbox" data-acao="forn-auto" data-dono="${esc(f.dono)}" data-nome="${esc(f.nome)}" ${f.estoque_auto ? 'checked' : ''}> ${f.estoque_auto ? 'ligada' : 'desligada'}</label></td>
+        <td>${f.ultima_consulta ? dt(f.ultima_consulta) : '—'}${f.ultimo_status ? `<br><small>${esc(f.ultimo_status)}</small>` : !f.api_tipo ? '<br><small>integração ainda não configurada</small>' : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum fornecedor.</td></tr>'}
+      </tbody></table></div><div id="mforn"></div></div>
+    <div class="grade2"><div class="bloco"><h2>Mais estoque no fornecedor</h2><div class="tabela"><table class="sem-ordem"><tbody>${top(l, (p) => Number(p.estoque_fornecedor || 0)).map((p) => `<tr><td>${esc(p.codigo)}</td><td><small>${esc(p.nome)}</small></td><td>${n(p.estoque_fornecedor)}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="bloco"><h2>Mais vendidos (90 dias)</h2><div class="tabela"><table class="sem-ordem"><tbody>${top(l.filter((p) => p.vendas90 > 0), (p) => p.vendas90).map((p) => `<tr><td>${esc(p.codigo)}</td><td><small>${esc(p.nome)}</small></td><td>${n(p.vendas90)}</td><td><small>${cobertura(p) != null ? cobertura(p) + ' dias de cobertura' : ''}</small></td></tr>`).join('') || '<tr><td class="vazio">Sem vendas ligadas a estes códigos nos últimos 90 dias.</td></tr>'}</tbody></table></div></div></div>
+    <div class="bloco"><div class="filtros-linha"><label class="largo">Buscar <input id="filtro-prod" class="filtro" placeholder="código, nome, PP, EAN…" autocomplete="off"></label>
+      <label>Fornecedor <select id="pf-forn"><option value="">todos</option>${fopts.map((f) => `<option>${esc(f)}</option>`).join('')}</select></label>
+      <label>Estoque do fornecedor <select id="pf-sit"><option value="">todos</option>${Object.entries(SIT).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
+      <label>Estoque próprio <select id="pf-prop"><option value="">todos</option><option value="com">com</option><option value="sem">sem</option></select></label>
+      <label>Estoque automático <select id="pf-auto"><option value="">todos</option><option value="sim">ligado</option><option value="nao">desligado</option></select></label>
+      <label>Anúncio <select id="pf-anun"><option value="">todos</option><option value="sim">com anúncio ativo</option><option value="nao">sem anúncio ativo</option></select></label>
+      <label>Cadastro <select id="pf-cad"><option value="">todos</option><option value="sem_ncm">sem NCM</option><option value="sem_custo">sem custo</option><option value="sem_ean">sem EAN</option><option value="kit">em kit</option></select></label>
+      <label>Vendas <select id="pf-vend"><option value="">todas</option><option value="vendeu">vendeu em 90 dias</option><option value="parado">sem venda em 90 dias</option></select></label></div></div>
+    <div class="bloco"><div class="tabela"><table id="tab-prod"><thead><tr><th>Código</th><th>Nome</th><th>Fornecedor</th><th>Custo (R$)</th><th>Est. forn.</th><th>Est. próprio</th><th>Vendas 30/90 d</th><th>Cobertura</th><th>NCM</th><th>PP</th><th>Anúncios</th><th>Estoque automático</th></tr></thead><tbody>
+      ${l.map((p) => `<tr data-busca="${esc((p.codigo + ' ' + p.nome + ' ' + (p.pp || '') + ' ' + (p.ean || '')).toLowerCase())}" data-forn="${esc(p.fornecedor || '')}" data-sit="${sitF(p)}" data-prop="${p.estoque_proprio > 0 ? 'com' : 'sem'}" data-auto="${p.auto_efetivo ? 'sim' : 'nao'}" data-anun="${p.ativos ? 'sim' : 'nao'}" data-vend="${p.vendas90 > 0 ? 'vendeu' : 'parado'}" data-cad="${[!p.ncm && 'sem_ncm', p.custo == null && 'sem_custo', !p.ean && 'sem_ean', p.em_kit && 'kit'].filter(Boolean).join(' ')}">
+        <td>${esc(p.codigo)}</td><td>${esc(p.nome)}<br><small>${esc(p.linha || '')}</small></td><td>${esc(p.fornecedor || '')}</td>
+        <td><input class="ed-custo" data-cod="${esc(p.codigo)}" value="${p.custo ?? ''}" size="7" inputmode="decimal"></td>
+        <td data-v="${p.estoque_fornecedor ?? ''}">${n(p.estoque_fornecedor)}<br><small class="sit-${sitF(p)}">${SIT[sitF(p)]}</small>${p.estoque_fornecedor_em ? `<br><small>${dt(p.estoque_fornecedor_em)}</small>` : ''}</td>
+        <td data-v="${p.estoque_proprio}">${n(p.estoque_proprio)}</td><td data-v="${p.vendas90}">${n(p.vendas30)} / ${n(p.vendas90)}</td><td data-v="${cobertura(p) ?? ''}">${cobertura(p) != null ? cobertura(p) + ' d' : '—'}</td>
+        <td>${p.ncm ? esc(p.ncm) : '<span class="pill alerta">sem</span>'}</td><td><small>${esc(p.pp || '')}</small></td><td data-v="${p.ativos}">${n(p.ativos)} / ${n(p.anuncios)}</td>
+        <td><select class="prod-auto" data-cod="${esc(p.codigo)}"><option value="" ${p.estoque_auto == null ? 'selected' : ''}>segue o fornecedor (${p.auto_efetivo && p.estoque_auto == null ? 'ligado' : p.estoque_auto == null ? 'desligado' : '—'})</option><option value="sim" ${p.estoque_auto === true ? 'selected' : ''}>ligado só neste</option><option value="nao" ${p.estoque_auto === false ? 'selected' : ''}>desligado só neste</option></select></td></tr>`).join('') || '<tr><td colspan="12" class="vazio">Nenhum produto.</td></tr>'}
+    </tbody></table></div><div id="mprod"></div><small>O custo salva ao sair do campo. Cobertura = (estoque próprio + do fornecedor) ÷ venda média por dia dos últimos 90 dias.</small></div>`;
   },
   async kits() {
     const l = await api('/api/kits');
@@ -2071,7 +2104,23 @@ async function lerPlanilhaCarga(arq) {
   return linhas;
 }
 
-document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun' || ev.target.id === 'filtro-prod') filtrarTabela(); });
+document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun') filtrarTabela(); });
+function filtrarProdutos() {
+  const g = (id) => document.getElementById(id)?.value || '';
+  const t = g('filtro-prod').toLowerCase().trim(), fo = g('pf-forn'), si = g('pf-sit'), pr = g('pf-prop'), au = g('pf-auto'), an = g('pf-anun'), ca = g('pf-cad'), ve = g('pf-vend');
+  document.querySelectorAll('#tab-prod tbody tr[data-busca]').forEach((tr) => { const d = tr.dataset;
+    tr.hidden = (t && !d.busca.includes(t)) || (fo && d.forn !== fo) || (si && d.sit !== si) || (pr && d.prop !== pr) || (au && d.auto !== au) || (an && d.anun !== an) || (ca && !d.cad.split(' ').includes(ca)) || (ve && d.vend !== ve); });
+}
+document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-prod') filtrarProdutos(); });
+document.addEventListener('change', async (ev) => {
+  const el = ev.target;
+  if (['pf-forn', 'pf-sit', 'pf-prop', 'pf-auto', 'pf-anun', 'pf-cad', 'pf-vend'].includes(el.id)) filtrarProdutos();
+  if (el.dataset.acao === 'forn-auto') {
+    if (!confirm(`${el.checked ? 'Ligar' : 'Desligar'} a consulta automática de estoque pela API do fornecedor ${el.dataset.nome}?`)) { el.checked = !el.checked; return; }
+    const r = await api('/api/fornecedores', { method: 'POST', body: JSON.stringify({ dono: el.dataset.dono, nome: el.dataset.nome, estoque_auto: el.checked }) });
+    if (r.erro) { el.checked = !el.checked; return msg('mforn', r.erro); } rotear(); }
+  if (el.classList.contains('prod-auto')) { const r = await api('/api/produtos/estoque-auto', { method: 'POST', body: JSON.stringify({ codigo: el.dataset.cod, valor: el.value }) }); msg('mprod', r.erro || 'Exceção salva.', !r.erro); }
+});
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (el.id === 'filtro-st') filtrarTabela();

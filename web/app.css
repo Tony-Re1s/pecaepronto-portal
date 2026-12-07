@@ -328,3 +328,5 @@ details.mais .btn{margin:4px 4px 0 0}
 .recl-msg{border-left:3px solid #E5E7EB;padding:6px 10px;margin:6px 0;background:#F9FAFB;border-radius:4px}
 .recl-hist{margin:4px 0;padding-left:18px}
 tr.recl-det td{background:#FAFAFA}
+.sit-sem,.sit-minimo{color:#B91C1C}.sit-baixo{color:#B45309}.sit-firme{color:#047857}
+label.chave{display:flex;align-items:center;gap:6px;font-weight:600}
