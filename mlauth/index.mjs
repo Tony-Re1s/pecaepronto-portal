@@ -261,7 +261,13 @@ async function posSync(j, d) {
       rastreio: d.tracking_number || null, transportadora: d.tracking_method || null, etiqueta_impressa: d.date_first_printed || null,
       enviado_em: h.date_shipped || null, entregue_em: h.date_delivered || null, atualizado: new Date().toISOString() };
     if (j.referencia) await q(`update ml_pedidos set envio_status=$1, envio_modo=coalesce($2, envio_modo), dados=coalesce(dados,'{}'::jsonb) || jsonb_build_object('envio', $3::jsonb) where id=$4::bigint`, [envio.status, envio.modo, JSON.stringify(envio), j.referencia]);
+    // ainda não despachado: prazo máximo de despacho (SLA) do ML
+    if (j.referencia && ['pending', 'handling', 'ready_to_ship'].includes(envio.status)) await enfileirar('sync_envio_sla', ml, '/shipments/' + d.id + '/sla', j.referencia);
     return 'envio ' + envio.status;
+  }
+  if (j.tipo === 'sync_envio_sla') {
+    if (j.referencia && d.expected_date) await q(`update ml_pedidos set dados=jsonb_set(jsonb_set(coalesce(dados,'{}'::jsonb), '{envio,prazo_despacho}', to_jsonb($1::text), true), '{envio,sla}', to_jsonb($2::text), true) where id=$3::bigint and dados ? 'envio'`, [d.expected_date, d.status || '', j.referencia]);
+    return 'sla ' + (d.status || '') + ' ' + (d.expected_date || '');
   }
   if (j.tipo === 'sync_envio') {
     const custo = ((d.senders || [])[0] || {}).cost;
