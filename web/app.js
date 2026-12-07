@@ -296,10 +296,13 @@ const TELAS = {
     </tbody></table></div></div>`;
   },
   async analise() {
-    const dias = window.__DIAS || 90, sim = !!window.__SIM, topN = window.__TOPN || 30, ordem = window.__ORDEM || 'faturamento', busca = (window.__BUSCA || '').toLowerCase();
-    const [ad, vd] = await Promise.all([api('/api/anuncios'), sim ? Promise.resolve(null) : api('/api/vendas?dias=' + dias)]);
+    const dias = window.__DIAS || 90, modo = window.__SIM || 'auto', topN = window.__TOPN || 30, ordem = window.__ORDEM || 'faturamento', busca = (window.__BUSCA || '').toLowerCase();
+    const [ad, vd] = await Promise.all([api('/api/anuncios'), modo === 'sim' ? Promise.resolve(null) : api('/api/vendas?dias=' + dias)]);
     const itensCad = ad.itens || [];
-    const r = montarAnalise(sim ? pedidosSimulados(itensCad, dias) : (vd.pedidos || []), itensCad, dias, sim);
+    const reais = (vd && vd.pedidos) || [];
+    // automático: enquanto a loja não tem venda real no período, mostra a simulação (com aviso)
+    const sim = modo === 'sim' || (modo === 'auto' && !reais.length);
+    const r = montarAnalise(sim ? pedidosSimulados(itensCad, dias) : reais, itensCad, dias, sim);
     const s = r.resumo, rk = r.ranking || [];
     const filtra = (l) => (busca ? l.filter((x) => [x.titulo, x.item, x.sku, x.codigo, x.chave, x.exemplo].some((v) => String(v || '').toLowerCase().includes(busca))) : l);
     const ORD = { faturamento: (a, b) => b.faturamento - a.faturamento, qtd: (a, b) => b.qtd - a.qtd, lucro: (a, b) => (b.lucro ?? -1e9) - (a.lucro ?? -1e9), ultima: (a, b) => String(b.ultima).localeCompare(String(a.ultima)), frequencia: (a, b) => (a.intervalo_medio ?? 1e9) - (b.intervalo_medio ?? 1e9), parado: (a, b) => b.dias_sem_vender - a.dias_sem_vender };
@@ -310,9 +313,9 @@ const TELAS = {
     const barrasV = (l, rot) => { const max = Math.max(1, ...l.map((d) => Number(d.faturamento))); return l.length ? `<div class="barras">${l.map((d) => `<div class="barra" title="${esc(rot(d))}: ${brl(d.faturamento)} · ${n(d.pedidos)} pedidos"><span style="height:${Math.round((Number(d.faturamento) / max) * 100)}%"></span></div>`).join('')}</div><div class="legenda"><span>${esc(rot(l[0]))}</span><span>${esc(rot(l[l.length - 1]))}</span></div>` : '<div class="vazio">Sem vendas no período.</div>'; };
     const mes = (d) => { const [a, m] = String(d.chave).split('-'); return m + '/' + a; };
     return `<div><h1>Análise de vendas</h1><div class="sub-titulo">Ranking por anúncio e por produto, frequência, última venda e curva ABC. Lucro = venda − tarifa do ML − frete pago (rateado no pedido) − custo do fornecedor.</div></div>
-    ${sim ? '<div class="aviso"><strong>Simulação:</strong> cerca de 100 vendas de exemplo sobre os seus anúncios reais, só para ver a tela. Nada foi gravado no banco nem enviado ao Mercado Livre.</div>' : ''}
+    ${sim ? `<div class="aviso"><strong>Simulação${modo === 'auto' ? ' (a loja ainda não tem vendas no período)' : ''}:</strong> cerca de 100 vendas de exemplo sobre os seus anúncios reais, só para ver a tela. Nada foi gravado no banco nem enviado ao Mercado Livre.</div>` : ''}
     <div class="bloco filtros"><label>Período <select id="sel-dias">${[7, 30, 90, 180, 365].map((x) => `<option value="${x}" ${x === dias ? 'selected' : ''}>${x} dias</option>`).join('')}</select></label>
-      <label>Dados <select id="sel-sim"><option value="">reais</option><option value="1" ${sim ? 'selected' : ''}>simulação (exemplo)</option></select></label>
+      <label>Dados <select id="sel-sim">${[['auto', 'automático'], ['real', 'reais'], ['sim', 'simulação (exemplo)']].map(([v, t]) => `<option value="${v}" ${v === modo ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>Mostrar <select id="sel-top">${[[10, 'top 10'], [20, 'top 20'], [30, 'top 30'], [50, 'top 50'], [0, 'todos']].map(([v, t]) => `<option value="${v}" ${v === topN ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>Ordenar por <select id="sel-ordem">${[['faturamento', 'faturamento'], ['qtd', 'unidades'], ['lucro', 'lucro'], ['ultima', 'venda mais recente'], ['frequencia', 'frequência'], ['parado', 'mais tempo sem vender']].map(([v, t]) => `<option value="${v}" ${v === ordem ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>Buscar <input id="busca-an" value="${esc(window.__BUSCA || '')}" placeholder="título, MLB, SKU ou código" size="28"></label></div>
@@ -962,7 +965,7 @@ document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (el.id === 'filtro-st') filtrarTabela();
   if (el.id === 'sel-dias') { window.__DIAS = Number(el.value); rotear(); }
-  if (el.id === 'sel-sim') { window.__SIM = el.value === '1'; rotear(); }
+  if (el.id === 'sel-sim') { window.__SIM = el.value; rotear(); }
   if (el.id === 'sel-top') { window.__TOPN = Number(el.value); rotear(); }
   if (el.id === 'sel-ordem') { window.__ORDEM = el.value; rotear(); }
   if (el.id === 'busca-an') { window.__BUSCA = el.value; rotear(); }
