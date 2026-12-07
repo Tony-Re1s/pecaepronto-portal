@@ -34,7 +34,7 @@ A etiqueta tem: logo CENTER, "Guarnicoes Linha Unificada", logo CENTERFLEX, uma 
 um desenho do perfil, código de barras EAN-13 (ex.: 7 908428 402266) e "Data de Embalagem: dd/mm/aaaa".
 Abreviações: BORR PT = borracha de porta; PEST = pestana; CAN/CANAL = canaleta; 2/4P = 2 e 4 portas; DIANT = dianteira;
 TRAS = traseira; LD/LE = lado direito/esquerdo; C/ABA = com aba; S/ABA = sem aba; ORIG = original; anos "96/04" = 1996 a 2004;
-ano aberto "08/" = de 2008 em diante (ano_fim null); "/90" = até 1990. Linha: PREMIUM, MAX, RINO, ORIGINAL ou vazio.
+ano aberto "08/" = de 2008 em diante (ano_fim null); "/90" = até 1990. Linha: CENTERFLEX, PREMIUM, MAX, RINO ou vazio ("ORIG" impresso não é linha).
 O ano escrito vale para o grupo de carros que vem depois dele, salvo carro com ano próprio.\nA etiqueta pode trazer uma lista longa de aplicações por montadora (ex.: \"VW: Gol/Parati (95/...)\", \"GM: ...\", \"IMPORTADOS: ...\"): NÃO resuma essa lista em obs: coloque cada carro como um item em aplicacoes (montadora, modelo, anos e o texto como está impresso); em veiculos ficam só os carros da linha de DESCRIÇÃO; \"(95/...)\" = de 1995 em diante; \"(todos)\" ou sem ano = ano_ini e ano_fim null.
 Se algum caractere estiver coberto ou borrado, deduza pelo contexto e marque confianca "media"; se não der para ler o código, "baixa".
 Se a imagem NÃO for uma etiqueta, responda {"eh_etiqueta": false}.
@@ -222,7 +222,7 @@ async function aplicarCorrecao(chat, id, fala, origem) {
   await q(`update etiquetas set veiculos=$1::jsonb, extracao=$2::jsonb, correcao=coalesce(correcao||E'\\n','')||$3, status='corrigida',
       codigo=coalesce(nullif($4,''),codigo), linha=coalesce(nullif($5,''),linha), portas=coalesce(nullif($6,''),portas), perfil=coalesce(nullif($7,''),perfil),
       comprimento_m=coalesce($8::numeric,comprimento_m), tipo=coalesce(nullif($9,''),tipo) where id=$10`,
-    [JSON.stringify(vs), JSON.stringify(ext), reg, f.codigo ? String(f.codigo).replace(/\D/g, '') : '', f.linha ? String(f.linha).toUpperCase() : '', f.portas || '', f.perfil || '', f.comprimento_m ?? null, f.tipo || '', id]);
+    [JSON.stringify(vs), JSON.stringify(ext), reg, f.codigo ? String(f.codigo).replace(/\D/g, '') : '', f.linha ? linhaCerta('', f.linha) : '', f.portas || '', f.perfil || '', f.comprimento_m ?? null, f.tipo || '', id]);
   const lista = vs.map((v) => `• ${v.modelo} (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})${v.regra === 'correção do especialista' ? ' ✏️' : ''}${v.revisar ? ' ⚠️' : ''}`).join('\n');
   return enviar(chat, `✏️ <b>Etiqueta #${id} corrigida</b>${origem === 'áudio' ? ` (pelo áudio: <i>"${esc(fala.slice(0, 300))}"</i>)` : ''}\n${esc(c.resumo || '')}\n\n<b>Carros agora:</b>\n${esc(lista)}\n\n✏️ = corrigido por você. O resto ficou como estava.`);
 }
@@ -243,7 +243,7 @@ function resumo(e, cat, dup) {
     `<b>Código:</b> ${esc(e.codigo)}\n<b>EAN:</b> ${esc(e.ean)}\n<b>Texto:</b> ${esc(e.texto_original)}\n\n` +
     `<b>Tipo:</b> ${esc(e.tipo)}\n<b>Montadora:</b> ${esc(e.montadora)}\n<b>Veículos:</b> ${esc(veic)}\n<b>Anos:</b> ${anos}\n` +
     `<b>Portas:</b> ${esc(e.portas)}\n<b>Comprimento:</b> ${e.comprimento_m ? String(e.comprimento_m).replace('.', ',') + ' m' : '—'}\n` +
-    `<b>Perfil:</b> ${esc(e.perfil)}\n<b>Linha:</b> ${esc(e.linha)}\n<b>Embalagem:</b> ${esc(e.data_embalagem)}`;
+    `<b>Perfil:</b> ${esc(e.perfil)}\n<b>Linha:</b> ${esc(e.linha)}${e.linha === 'RINO' ? ' ⚠️ <i>linha que não trabalhamos</i>' : ''}\n<b>Embalagem:</b> ${esc(e.data_embalagem)}`;
   const apl = Array.isArray(e.aplicacoes) ? e.aplicacoes : [];
   if (apl.length) t += `\n\n<b>Aplicações na etiqueta (${apl.length}):</b>\n` + apl.map((a) => `• ${esc([a.montadora, a.modelo].filter(Boolean).join(' '))}${a.ano_ini || a.ano_fim ? ` (${a.ano_ini ?? '…'}–${a.ano_fim ?? 'atual'})` : ''}`).join('\n');
   if (Array.isArray(e.revisar) && e.revisar.length) t += `\n\n⚠️ <b>Revisar (não sobe sem conferir):</b> ${esc(e.revisar.join(', '))}`;
@@ -273,9 +273,19 @@ async function tratarFoto(msg, usuario) {
 }
 
 const cap = (x) => (x ? String(x).trim().toLowerCase().replace(/^./, (c) => c.toUpperCase()) : x);
+// Linha pela 1ª letra do código (regra do especialista, 07/12/2026): 8 = Centerflex, 9 = Premium, 7 = Rino (não trabalhamos).
+// "Max" é a Centerflex com outro nome. O código manda; o que vier escrito (ex.: "ORIG") não vira linha.
+const LINHA_POR_DIGITO = { 8: 'CENTERFLEX', 9: 'PREMIUM', 7: 'RINO' };
+function linhaCerta(codigo, lida) {
+  const pelo = LINHA_POR_DIGITO[String(codigo || '').replace(/\D/g, '')[0]];
+  if (pelo) return pelo;
+  const l = lida ? String(lida).trim().toUpperCase() : '';
+  return l === 'MAX' ? 'CENTERFLEX' : l;
+}
 function normalizar(e) {
   e.tipo = cap(e.tipo); e.perfil = cap(e.perfil); e.montadora = cap(e.montadora);
-  e.linha = e.linha ? String(e.linha).trim().toUpperCase() : e.linha;
+  e.codigo = e.codigo ? String(e.codigo).replace(/\D/g, '') : e.codigo;
+  e.linha = linhaCerta(e.codigo, e.linha) || e.linha;
   e.portas = e.portas ? String(e.portas).toUpperCase().replace(/\s|P$/g, '') : e.portas;
   e.codigo = e.codigo ? String(e.codigo).replace(/\D/g, '') : e.codigo;
   e.ean = e.ean ? String(e.ean).replace(/\D/g, '') : e.ean;
@@ -428,7 +438,7 @@ async function tratarUpdate(u) {
     if (acao === 'fix') {
       await q(`update etiquetas set status='corrigir' where id=$1 and chat_id=$2`, [id, chat]);
       await tg('answerCallbackQuery', { callback_query_id: cq.id });
-      return enviar(chat, `Corrigir a etiqueta #${id}: responda a esta mensagem com um <b>áudio</b> 🎤 ou um texto dizendo o que serve (ex.: "a Zafira é de 2001 a 2012", "não serve na Spin", "linha MAX"). Só o que você citar é corrigido; o resto fica como está.`,
+      return enviar(chat, `Corrigir a etiqueta #${id}: responda a esta mensagem com um <b>áudio</b> 🎤 ou um texto dizendo o que serve (ex.: "a Zafira é de 2001 a 2012", "não serve na Spin", "linha Centerflex"). Só o que você citar é corrigido; o resto fica como está.`,
         { reply_markup: { force_reply: true } });
     }
     if (['psug', 'presp', 'pign', 'penv'].includes(acao)) {
