@@ -291,3 +291,13 @@ main>div:first-child>h1{font-size:24px}
 .acoes{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .bloco.filtros>label:not(.par):not(.largo){max-width:320px}
 .bloco.filtros>label.largo{max-width:480px}
+/* estoque: filtros dentro do bloco e lançamentos cancelados */
+.filtros-linha{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end;margin:4px 0 12px}
+.filtros-linha label{display:grid;gap:4px;font-weight:600;font-size:13px;color:#374151}
+.filtros-linha label.largo{flex:1 1 240px}
+.filtros-linha input,.filtros-linha select{height:40px;border:1px solid #D1D5DB;border-radius:8px;padding:0 10px;font-size:14px;background:#fff}
+tr.cancelado td{color:#9CA3AF;text-decoration:line-through}
+#fxml input[type=file]{height:auto;padding:8px 0}
+#rxml input{height:34px;border:1px solid #D1D5DB;border-radius:6px;padding:0 8px;width:100%;min-width:70px}
+@media (max-width:720px){.filtros-linha label{width:100%}}
+main [hidden]{display:none!important}

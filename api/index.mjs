@@ -138,6 +138,67 @@ async function estoquesDo(uid) {
 const numQtd = (v) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && Math.abs(n) < 1e7 ? Math.round(n * 1000) / 1000 : null; };
 const limpaSku = (v) => String(v || '').trim().toUpperCase().slice(0, 60);
 
+// ---------- estoque: lançamento e recálculo ----------
+const TIPOS_MOV = ['entrada', 'saida', 'ajuste', 'inventario', 'transferencia'];
+const ORIGENS_MOV = ['manual', 'nfe_entrada', 'nfe_saida', 'venda_ml', 'devolucao_cliente', 'devolucao_fornecedor', 'perda', 'uso_interno', 'inventario', 'transferencia'];
+async function lancarEstoque(u, b) {
+  const eid = String(b.estoque || ''), sku = limpaSku(b.sku), tipo = String(b.tipo || '');
+  if ((await nivelEstoque(u.uid, eid)) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
+  if (!sku) return { erro: 'Informe o SKU / código da peça.' };
+  if (!TIPOS_MOV.includes(tipo)) return { erro: 'Tipo inválido.' };
+  const qtd = numQtd(b.qtd);
+  if (qtd === null || (tipo !== 'inventario' && (qtd === 0 || (tipo !== 'ajuste' && qtd < 0))) || (tipo === 'inventario' && qtd < 0)) return { erro: 'Quantidade inválida.' };
+  const custo = b.custo === '' || b.custo == null ? null : numQtd(b.custo);
+  if (custo !== null && custo < 0) return { erro: 'Custo inválido.' };
+  let origem = String(b.origem || (tipo === 'inventario' ? 'inventario' : tipo === 'transferencia' ? 'transferencia' : 'manual'));
+  if (!ORIGENS_MOV.includes(origem)) origem = 'manual';
+  const campos = { referencia: String(b.referencia || '').slice(0, 200), documento: String(b.documento || '').slice(0, 80) || null, fornecedor: String(b.fornecedor || '').slice(0, 120) || null, obs: String(b.obs || '').slice(0, 300) || null };
+  const desc = String(b.descricao || '').slice(0, 200);
+  await q(`insert into estoque_itens (estoque_id, sku, descricao, qtd) values ($1,$2,$3,0) on conflict (estoque_id, sku) do update set descricao=coalesce(nullif(excluded.descricao,''), estoque_itens.descricao)`, [eid, sku, desc]);
+  const ins = (est, delta, t, c, extra = {}) => q(`insert into estoque_mov (estoque_id, sku, qtd, tipo, origem, custo_unit, referencia, documento, fornecedor, obs, usuario_id)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id::text id`, [est, sku, delta, t, extra.origem || origem, c, extra.referencia ?? campos.referencia, campos.documento, campos.fornecedor, campos.obs, u.uid]);
+  if (tipo === 'inventario') {
+    // contagem: lança a diferença entre o contado e o saldo do sistema
+    const [it] = await q('select qtd::float qtd from estoque_itens where estoque_id=$1 and sku=$2', [eid, sku]);
+    const delta = Math.round((qtd - Number(it?.qtd || 0)) * 1000) / 1000;
+    if (delta === 0) return { ok: true, saldo: qtd, sem_diferenca: true };
+    await ins(eid, delta, 'inventario', null, { referencia: campos.referencia || `contagem: ${qtd}` });
+  } else if (tipo === 'transferencia') {
+    const para = String(b.para || '');
+    if (!para || para === eid) return { erro: 'Escolha o estoque de destino.' };
+    const [ok] = await q('select (select usuario_id from estoques where id=$1) = (select usuario_id from estoques where id=$2) mesmo', [eid, para]);
+    if (!(ok?.mesmo === true || ok?.mesmo === 't') || (await nivelEstoque(u.uid, para)) < 5) return { erro: 'Transferência só entre estoques do mesmo dono. Para outra pessoa, use o empréstimo.' };
+    const [it] = await q('select custo_medio::float c from estoque_itens where estoque_id=$1 and sku=$2', [eid, sku]);
+    await q(`insert into estoque_itens (estoque_id, sku, descricao, qtd) values ($1,$2,$3,0) on conflict (estoque_id, sku) do nothing`, [para, sku, desc]);
+    await ins(eid, -qtd, 'transferencia', it?.c ?? null, { referencia: campos.referencia || 'transferência' });
+    await ins(para, qtd, 'transferencia', it?.c ?? null, { referencia: campos.referencia || 'transferência' });
+    await recalcularItem(para, sku);
+  } else {
+    const delta = tipo === 'saida' ? -qtd : qtd;
+    await ins(eid, delta, tipo, tipo === 'saida' ? null : custo);
+  }
+  const r = await recalcularItem(eid, sku);
+  return { ok: true, saldo: r.saldo, negativo: r.saldo < 0 };
+}
+// refaz saldo, saldo após cada lançamento e custo médio ponderado a partir do histórico (o histórico é a verdade)
+async function recalcularItem(eid, sku) {
+  const movs = await q('select id::text id, qtd::float qtd, custo_unit::float custo_unit, cancelado from estoque_mov where estoque_id=$1 and sku=$2 order by id', [eid, sku]);
+  let saldo = 0, custo = null; const saldos = [];
+  for (const m of movs) {
+    if (m.cancelado) { saldos.push({ id: m.id, s: null }); continue; }
+    if (m.qtd > 0 && m.custo_unit != null) {
+      const base = Math.max(saldo, 0);
+      custo = custo == null || base === 0 ? m.custo_unit : (base * custo + m.qtd * m.custo_unit) / (base + m.qtd);
+    }
+    saldo = Math.round((saldo + m.qtd) * 1000) / 1000;
+    saldos.push({ id: m.id, s: saldo });
+  }
+  if (saldos.length) await q(`update estoque_mov m set saldo_apos=r.s from jsonb_to_recordset($1::jsonb) r(id bigint, s numeric) where m.id=r.id`, [JSON.stringify(saldos)]);
+  await q('update estoque_itens set qtd=$3, custo_medio=$4, atualizado_em=now() where estoque_id=$1 and sku=$2', [eid, sku, saldo, custo == null ? null : Math.round(custo * 10000) / 10000]);
+  return { saldo, custo };
+}
+
+
 // ---------- certificado A1 (cifrado AES-256-GCM; chave gerada no banco, nunca exibida) ----------
 // A chave de dados fica no banco só "embrulhada" pela chave mestra (cert_cifra_key_emb).
 let DK = null;
@@ -675,25 +736,124 @@ const ROTAS = {
     const eid = url.searchParams.get('e');
     const nivel = await nivelEstoque(u.uid, eid);
     if (nivel < 1) return { erro: 'Estoque não encontrado.' };
-    const itens = await q('select sku, descricao, qtd::float qtd, atualizado_em from estoque_itens where estoque_id=$1 order by (qtd < 0) desc, sku', [eid]);
-    const movs = await q(`select m.criado_em, m.sku, m.qtd::float qtd, m.tipo, m.referencia, us.email por from estoque_mov m left join usuarios us on us.id=m.usuario_id
-        where m.estoque_id=$1 order by m.id desc limit 50`, [eid]);
-    return { nivel, itens, movs };
+    const itens = await q(`select i.sku, i.descricao, i.qtd::float qtd, i.custo_medio::float custo_medio, i.estoque_min::float estoque_min, i.localizacao, i.atualizado_em,
+        (select max(m.criado_em) from estoque_mov m where m.estoque_id=i.estoque_id and m.sku=i.sku and not m.cancelado and m.qtd>0) ultima_entrada,
+        (select max(m.criado_em) from estoque_mov m where m.estoque_id=i.estoque_id and m.sku=i.sku and not m.cancelado and m.qtd<0) ultima_saida,
+        (select coalesce(-sum(m.qtd),0)::float from estoque_mov m where m.estoque_id=i.estoque_id and m.sku=i.sku and not m.cancelado and m.qtd<0 and m.criado_em > now()-interval '90 days' and m.tipo not in ('ajuste','inventario')) saidas90
+        from estoque_itens i where i.estoque_id=$1 order by (i.qtd < 0) desc, i.sku`, [eid]);
+    const movs = await q(`select m.id::text id, m.criado_em, m.sku, m.qtd::float qtd, m.tipo, m.origem, m.documento, m.fornecedor, m.custo_unit::float custo_unit, m.saldo_apos::float saldo_apos,
+        m.referencia, m.obs, m.cancelado, m.editado_em, m.emprestimo_id is not null emprestimo, us.email por
+        from estoque_mov m left join usuarios us on us.id=m.usuario_id where m.estoque_id=$1 order by m.id desc limit 500`, [eid]);
+    const outros = (await estoquesDo(u.uid)).filter((e) => e.meu && e.id !== String(eid)).map((e) => ({ id: e.id, nome: e.nome }));
+    return { nivel, itens, movs, transferir_para: nivel >= 5 ? outros : [] };
+  },
+  async 'GET /api/estoque/kardex'(u, url) {
+    const eid = url.searchParams.get('e'), sku = limpaSku(url.searchParams.get('sku'));
+    if ((await nivelEstoque(u.uid, eid)) < 1) return { erro: 'Estoque não encontrado.' };
+    const movs = await q(`select m.id::text id, m.criado_em, m.qtd::float qtd, m.tipo, m.origem, m.documento, m.fornecedor, m.custo_unit::float custo_unit, m.saldo_apos::float saldo_apos,
+        m.referencia, m.obs, m.cancelado, m.editado_em, us.email por from estoque_mov m left join usuarios us on us.id=m.usuario_id where m.estoque_id=$1 and m.sku=$2 order by m.id`, [eid, sku]);
+    const hist = await q(`select h.mov_id::text mov_id, h.acao, h.antes, h.depois, h.motivo, h.em, us.email por from estoque_mov_hist h join estoque_mov m on m.id=h.mov_id left join usuarios us on us.id=h.usuario_id
+        where m.estoque_id=$1 and m.sku=$2 order by h.id desc`, [eid, sku]);
+    return { movs, hist };
   },
   async 'POST /api/estoque/mov'(u, url, req) {
     const b = await req.json();
-    const eid = String(b.estoque || ''), sku = limpaSku(b.sku), qtd = numQtd(b.qtd);
-    const tipo = String(b.tipo || '');
+    const r = await lancarEstoque(u, b);
+    return r;
+  },
+  // vários lançamentos de uma vez (ex.: itens de uma nota de entrada); para no primeiro erro e diz qual
+  async 'POST /api/estoque/lote'(u, url, req) {
+    const b = await req.json();
+    const itens = Array.isArray(b.itens) ? b.itens.slice(0, 300) : [];
+    if (!itens.length) return { erro: 'Nenhum item para lançar.' };
+    if ((await nivelEstoque(u.uid, String(b.estoque || ''))) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
+    if (b.documento) {
+      const [ja] = await q(`select count(*)::int n from estoque_mov where estoque_id=$1 and documento=$2 and origem='nfe_entrada' and not cancelado`, [b.estoque, String(b.documento)]);
+      if (ja.n && !b.forcar) return { erro: 'Esta nota já foi lançada neste estoque.', duplicada: true };
+    }
+    let feitos = 0;
+    for (const it of itens) {
+      const r = await lancarEstoque(u, { ...it, estoque: b.estoque, tipo: 'entrada', origem: b.origem || 'nfe_entrada', documento: b.documento, fornecedor: b.fornecedor, referencia: b.referencia });
+      if (r.erro) return { erro: `Item ${feitos + 1} (${it.sku || 'sem SKU'}): ${r.erro}`, feitos };
+      feitos++;
+    }
+    return { ok: true, feitos };
+  },
+  async 'POST /api/estoque/mov/editar'(u, url, req) {
+    const b = await req.json();
+    const [m] = await q('select id::text id, estoque_id::text eid, sku, qtd::float qtd, tipo, custo_unit::float custo_unit, referencia, documento, fornecedor, obs, cancelado, emprestimo_id from estoque_mov where id=$1', [b.id]);
+    if (!m) return { erro: 'Lançamento não encontrado.' };
+    if ((await nivelEstoque(u.uid, m.eid)) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
+    if (m.cancelado) return { erro: 'Lançamento cancelado não pode ser editado.' };
+    if (m.emprestimo_id) return { erro: 'Movimento de empréstimo se corrige pela tela de empréstimos.' };
+    const motivo = String(b.motivo || '').trim().slice(0, 300);
+    if (motivo.length < 3) return { erro: 'Diga o motivo da correção.' };
+    const qn = numQtd(b.qtd);
+    if (qn === null || qn <= 0) return { erro: 'Quantidade inválida.' };
+    const sinal = m.qtd < 0 ? -1 : 1;
+    const novo = { qtd: m.tipo === 'ajuste' || m.tipo === 'inventario' ? (numQtd(b.qtd_sinal) ?? sinal * qn) : sinal * qn,
+      custo_unit: b.custo === '' || b.custo == null ? null : numQtd(b.custo), referencia: String(b.referencia ?? m.referencia ?? '').slice(0, 200),
+      documento: String(b.documento ?? m.documento ?? '').slice(0, 80), fornecedor: String(b.fornecedor ?? m.fornecedor ?? '').slice(0, 120), obs: String(b.obs ?? m.obs ?? '').slice(0, 300) };
+    await q(`update estoque_mov set qtd=$2, custo_unit=$3, referencia=$4, documento=nullif($5,''), fornecedor=nullif($6,''), obs=nullif($7,''), editado_em=now(), editado_por=$8 where id=$1`,
+      [m.id, novo.qtd, novo.custo_unit, novo.referencia, novo.documento, novo.fornecedor, novo.obs, u.uid]);
+    await q('insert into estoque_mov_hist (mov_id, acao, antes, depois, motivo, usuario_id) values ($1,$2,$3,$4,$5,$6)', [m.id, 'editar', JSON.stringify(m), JSON.stringify(novo), motivo, u.uid]);
+    const r = await recalcularItem(m.eid, m.sku);
+    return { ok: true, saldo: r.saldo };
+  },
+  async 'POST /api/estoque/mov/cancelar'(u, url, req) {
+    const b = await req.json();
+    const [m] = await q('select id::text id, estoque_id::text eid, sku, qtd::float qtd, tipo, cancelado, emprestimo_id from estoque_mov where id=$1', [b.id]);
+    if (!m) return { erro: 'Lançamento não encontrado.' };
+    if ((await nivelEstoque(u.uid, m.eid)) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
+    if (m.cancelado) return { erro: 'Já está cancelado.' };
+    if (m.emprestimo_id) return { erro: 'Movimento de empréstimo se corrige pela tela de empréstimos.' };
+    const motivo = String(b.motivo || '').trim().slice(0, 300);
+    if (motivo.length < 3) return { erro: 'Diga o motivo do cancelamento.' };
+    await q('update estoque_mov set cancelado=true, editado_em=now(), editado_por=$2 where id=$1', [m.id, u.uid]);
+    await q('insert into estoque_mov_hist (mov_id, acao, antes, motivo, usuario_id) values ($1,$2,$3,$4,$5)', [m.id, 'cancelar', JSON.stringify(m), motivo, u.uid]);
+    const r = await recalcularItem(m.eid, m.sku);
+    return { ok: true, saldo: r.saldo };
+  },
+  async 'POST /api/estoque/item'(u, url, req) {
+    const b = await req.json();
+    const eid = String(b.estoque || ''), sku = limpaSku(b.sku);
     if ((await nivelEstoque(u.uid, eid)) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
-    if (!sku) return { erro: 'Informe o SKU / código da peça.' };
-    if (!['entrada', 'saida', 'ajuste'].includes(tipo)) return { erro: 'Tipo inválido.' };
-    if (qtd === null || qtd === 0 || (tipo !== 'ajuste' && qtd < 0)) return { erro: 'Quantidade inválida.' };
-    const delta = tipo === 'saida' ? -qtd : qtd;
-    const [r] = await q(`with up as (insert into estoque_itens (estoque_id, sku, descricao, qtd) values ($1,$2,$3,$4)
-        on conflict (estoque_id, sku) do update set qtd=estoque_itens.qtd+excluded.qtd, descricao=coalesce(nullif(excluded.descricao,''), estoque_itens.descricao), atualizado_em=now() returning qtd)
-      insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, usuario_id) select $1,$2,$4,$5,$6,$7 from up returning (select qtd::float from up) saldo`,
-      [eid, sku, String(b.descricao || '').slice(0, 200), delta, tipo, String(b.referencia || '').slice(0, 200), u.uid]);
-    return { ok: true, saldo: r.saldo, negativo: r.saldo < 0 };
+    const min = b.estoque_min === '' || b.estoque_min == null ? null : numQtd(b.estoque_min);
+    await q('update estoque_itens set estoque_min=$3, localizacao=nullif($4,\'\'), descricao=coalesce(nullif($5,\'\'), descricao) where estoque_id=$1 and sku=$2',
+      [eid, sku, min, String(b.localizacao || '').slice(0, 60), String(b.descricao || '').slice(0, 200)]);
+    return { ok: true };
+  },
+  // lê o XML de uma NF-e de compra e devolve os itens para conferir antes de lançar (nada é gravado aqui)
+  async 'POST /api/estoque/xml'(u, url, req) {
+    const b = await req.json();
+    if ((await nivelEstoque(u.uid, String(b.estoque || ''))) < 2) return { erro: 'Seu nível não permite mexer neste estoque.' };
+    const x = String(b.xml || '');
+    if (x.length > 3e6 || !/<infNFe[\s>]/.test(x)) return { erro: 'Arquivo não parece um XML de NF-e.' };
+    const tg = (s, t) => { const m = s.match(new RegExp(`<${t}>([^<]*)</${t}>`)); return m ? m[1].trim() : ''; };
+    const bloco = (s, t) => { const m = s.match(new RegExp(`<${t}[\\s>][\\s\\S]*?</${t}>`)); return m ? m[0] : ''; };
+    const chave = (x.match(/<infNFe[^>]*Id="NFe(\d{44})"/) || [])[1] || '';
+    const emit = bloco(x, 'emit'), ide = bloco(x, 'ide');
+    const dets = [...x.matchAll(/<det nItem="(\d+)"[^>]*>([\s\S]*?)<\/det>/g)].map(([, n, d]) => {
+      const p = bloco(d, 'prod');
+      const qtd = Number(tg(p, 'qCom')), vProd = Number(tg(p, 'vProd')), vDesc = Number(tg(p, 'vDesc') || 0), vFrete = Number(tg(p, 'vFrete') || 0), vOutro = Number(tg(p, 'vOutro') || 0);
+      const ipi = Number(tg(bloco(d, 'IPI'), 'vIPI') || 0), st = Number(tg(bloco(d, 'ICMS'), 'vICMSST') || 0);
+      const total = vProd - vDesc + vFrete + vOutro + ipi + st;
+      return { item: Number(n), codigo: tg(p, 'cProd'), descricao: tg(p, 'xProd'), ean: tg(p, 'cEAN'), ncm: tg(p, 'NCM'), cfop: tg(p, 'CFOP'), unidade: tg(p, 'uCom'),
+        qtd, valor_unit: Number(tg(p, 'vUnCom')), custo_unit: qtd ? Math.round((total / qtd) * 10000) / 10000 : null };
+    });
+    if (!dets.length) return { erro: 'Nenhum item encontrado na nota.' };
+    // sugere o SKU: código do fornecedor já cadastrado nos produtos, ou o EAN
+    const cods = dets.map((d) => d.codigo.replace(/\D/g, '')).filter(Boolean), eans = dets.map((d) => d.ean).filter((e) => /^\d{8,14}$/.test(e));
+    const conhecidos = cods.length || eans.length ? await q(`select codigo, ean, nome from produtos where codigo = any($1::text[]) or ean = any($2::text[])`, ['{' + cods.join(',') + '}', '{' + eans.join(',') + '}']) : [];
+    for (const d of dets) {
+      const c = d.codigo.replace(/\D/g, '');
+      const p = conhecidos.find((k) => k.codigo === c) || conhecidos.find((k) => d.ean && k.ean === d.ean);
+      d.sku = p ? p.codigo : limpaSku(d.codigo);
+      d.cadastrado = !!p;
+    }
+    const [ja] = chave ? await q(`select count(*)::int n from estoque_mov where estoque_id=$1 and documento=$2 and origem='nfe_entrada' and not cancelado`, [b.estoque, chave]) : [{ n: 0 }];
+    return { chave, numero: tg(ide, 'nNF'), serie: tg(ide, 'serie'), emissao: tg(ide, 'dhEmi').slice(0, 10), fornecedor: tg(emit, 'xNome'), cnpj: tg(emit, 'CNPJ'),
+      total: Number(tg(bloco(x, 'ICMSTot'), 'vNF')), itens: dets, ja_lancada: ja.n > 0 };
   },
   // onde tem a peça: nos estoques ligados ao seu pelo gerenciamento
   async 'GET /api/estoque/onde'(u, url) {
@@ -718,10 +878,11 @@ const ROTAS = {
     const [r] = await q(`with e as (insert into emprestimos (de_estoque, para_estoque, sku, qtd, referencia, criado_por) values ($1,$2,$3,$4,$5,$6) returning id),
         a as (update estoque_itens set qtd=qtd-$4, atualizado_em=now() where estoque_id=$1 and sku=$3 returning 1),
         b as (insert into estoque_itens (estoque_id, sku, descricao, qtd) values ($2,$3,$7,$4) on conflict (estoque_id, sku) do update set qtd=estoque_itens.qtd+excluded.qtd, atualizado_em=now() returning 1),
-        m as (insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, emprestimo_id, usuario_id)
-              select $1::bigint,$3,-$4::numeric,'emprestimo_saida',$5,e.id,$6::bigint from e union all select $2::bigint,$3,$4::numeric,'emprestimo_entrada',$5,e.id,$6::bigint from e returning 1)
+        m as (insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, emprestimo_id, usuario_id, origem)
+              select $1::bigint,$3,-$4::numeric,'emprestimo_saida',$5,e.id,$6::bigint,'emprestimo' from e union all select $2::bigint,$3,$4::numeric,'emprestimo_entrada',$5,e.id,$6::bigint,'emprestimo' from e returning 1)
       select id::text id, (select count(*) from a) a, (select count(*) from b) b, (select count(*) from m) m from e`,
       [de, para, sku, qtd, String(b.referencia || '').slice(0, 200), u.uid, tem.descricao || '']);
+    await recalcularItem(de, sku); await recalcularItem(para, sku);
     return { ok: true, id: r.id };
   },
   async 'GET /api/emprestimos'(u) {
@@ -748,9 +909,10 @@ const ROTAS = {
     await q(`with e as (update emprestimos set devolvido=devolvido+$2, quitado_em=case when devolvido+$2>=qtd then now() end where id=$1 returning id),
         a as (update estoque_itens set qtd=qtd-$2, atualizado_em=now() where estoque_id=$3 and sku=$5 returning 1),
         b as (insert into estoque_itens (estoque_id, sku, qtd) values ($4,$5,$2) on conflict (estoque_id, sku) do update set qtd=estoque_itens.qtd+excluded.qtd, atualizado_em=now() returning 1),
-        m as (insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, emprestimo_id, usuario_id)
-              select $3::bigint,$5,-$2::numeric,'devolucao_saida','devolução do empréstimo',e.id,$6::bigint from e union all select $4::bigint,$5,$2::numeric,'devolucao_entrada','devolução do empréstimo',e.id,$6::bigint from e returning 1)
+        m as (insert into estoque_mov (estoque_id, sku, qtd, tipo, referencia, emprestimo_id, usuario_id, origem)
+              select $3::bigint,$5,-$2::numeric,'devolucao_saida','devolução do empréstimo',e.id,$6::bigint,'emprestimo' from e union all select $4::bigint,$5,$2::numeric,'devolucao_entrada','devolução do empréstimo',e.id,$6::bigint,'emprestimo' from e returning 1)
       select (select count(*) from m) m`, [p.id, qtd, p.para, p.de, p.sku, u.uid]);
+    await recalcularItem(p.para, p.sku); await recalcularItem(p.de, p.sku);
     return { ok: true };
   },
   // ---------- admin (parâmetros) ----------
