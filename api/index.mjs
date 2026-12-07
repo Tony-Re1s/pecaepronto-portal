@@ -2232,14 +2232,40 @@ Responda só com o texto da resposta.`;
     }
     return { ok: true, enviados: n, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila: cada anúncio é criado e pausado em seguida.' : 'Na fila, mas a trava de escrita está desligada: nada é criado até liberar no Admin.' };
   },
+  // infrações e qualidade: o que o portal deduz do anúncio + o que o próprio ML informa (moderação com motivo e correção, infrações, /performance)
   async 'GET /api/qualidade'(u) {
     const ids = await idsNivel(u, 3);
-    return q(`select i.id, i.titulo, i.status, i.sub_status, i.saude, i.estoque, i.permalink, (i.dados->>'fotos')::int fotos, i.dados->'tags' tags,
-        (select count(*)::int from jsonb_array_elements(i.dados->'attributes') a where a->>'v' is null) atributos_vazios,
-        length(i.titulo) tam_titulo
-        from ml_itens i where i.ml_user_id = any($1::bigint[]) and (i.status in ('under_review','inactive') or coalesce(i.sub_status,'')<>'' or i.saude < 0.75
-          or (i.dados->'tags') ?| array['poor_quality_thumbnail','poor_quality_picture','incomplete_technical_specs','moderation_penalty','unknown_quality_picture'] or coalesce((i.dados->>'fotos')::int,0) < 2)
-        order by i.saude nulls last limit 1000`, [ids]);
+    const itens = await q(`select i.id, i.ml_user_id::text loja, i.titulo, i.status, i.sub_status, i.saude, i.estoque, i.vendidos, i.preco, i.permalink, i.thumb, i.categoria,
+        (i.dados->>'fotos')::int fotos, i.dados->'tags' tags, length(i.titulo) tam_titulo,
+        (select coalesce(json_agg(a->>'id'), '[]') from jsonb_array_elements(coalesce(i.dados->'attributes','[]'::jsonb)) a where a->>'v' is null) vazios,
+        g.score::float score, g.nivel, g.pendencias, g.perf_em, g.perf_404, g.moderacao, g.mod_em,
+        (select count(*)::int from ml_pedidos p, jsonb_array_elements(p.itens) x where p.ml_user_id=i.ml_user_id and x->>'id'=i.id and p.criado > now() - interval '90 days' and p.status <> 'cancelled') vendas90,
+        (select json_agg(json_build_object('id', f.id, 'criado', f.criado, 'grupo', f.grupo, 'motivo', f.motivo, 'correcao', f.correcao) order by f.criado desc) from ml_infracoes f where f.item_id=i.id and f.criado > now() - interval '90 days') infracoes
+        from ml_itens i left join ml_itens_qualidade g on g.item_id=i.id
+        where i.ml_user_id = any($1::bigint[]) and (i.status in ('under_review','inactive') or coalesce(i.sub_status,'')<>'' or i.saude < 0.75 or g.score < 70 or jsonb_array_length(coalesce(g.pendencias,'[]'::jsonb)) > 0
+          or exists (select 1 from ml_infracoes f where f.item_id=i.id and f.criado > now() - interval '90 days')
+          or (i.dados->'tags') ?| array['poor_quality_thumbnail','poor_quality_picture','incomplete_technical_specs','moderation_penalty','unknown_quality_picture','incomplete_compatibilities','pending_compatibilities']
+          or coalesce((i.dados->>'fotos')::int,0) < 2)
+        order by (i.status='under_review') desc, vendas90 desc, i.vendidos desc nulls last limit 1500`, [ids]);
+    const [res] = await q(`select (select count(*)::int from ml_itens where ml_user_id = any($1::bigint[]) and status='active') ativos,
+        (select count(*)::int from ml_itens i join ml_itens_qualidade g on g.item_id=i.id where i.ml_user_id = any($1::bigint[]) and g.score is not null) com_score,
+        (select max(perf_em) from ml_itens_qualidade where ml_user_id = any($1::bigint[])) perf_em,
+        (select max(sincronizado_em) from ml_infracoes where ml_user_id = any($1::bigint[])) infr_em`, [ids]);
+    return { itens, resumo: res, sincroniza: await lojasSyncPortal() };
+  },
+  // pede ao ML agora a qualidade e o motivo da moderação de um anúncio (GET pela fila)
+  async 'POST /api/qualidade/atualizar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const item = String(b.item || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const ids = await idsNivel(u, 3);
+    const [i] = await q('select id, ml_user_id::text loja, status from ml_itens where id=$1 and ml_user_id = any($2::bigint[])', [item, ids]);
+    if (!i) return { erro: 'Anúncio não encontrado nas suas lojas.' };
+    if (!(await lojasSyncPortal()).includes(i.loja)) return { erro: 'Esta loja ainda não está liberada para sincronizar com o ML.' };
+    const ins = async (tipo, cam) => q(`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, referencia, status, usuario_id) select $1,'GET',$2,$3,$4,'pendente',$5
+        where not exists (select 1 from ml_jobs where caminho=$2 and ml_user_id=$3 and status in ('pendente','executando'))`, [tipo, cam, i.loja, i.id, u.uid]);
+    await ins('sync_performance', '/item/' + i.id + '/performance');
+    await ins('sync_moderacao', '/moderations/last_moderation/' + i.id + '-ITM');
+    return { ok: true, aviso: 'Pedido na fila. Em cerca de 1 minuto, atualize a tela.' };
   },
 
   // ---------- consultas pontuais ao ML (GET pela fila, prioridade) ----------
