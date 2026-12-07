@@ -149,7 +149,8 @@ function faseEnvio(p) {
   if (p.status === 'cancelled') return 'cancelada';
   if (p.envio_status === 'delivered' || (p.tags || []).includes('delivered')) return 'entregue';
   if (p.envio_status === 'shipped') return 'enviada';
-  if (p.status === 'paid') return 'a enviar';
+  if (p.envio_status === 'ready_to_ship' || p.envio_status === 'pending' || p.envio_status === 'handling') return 'a enviar';
+  if (p.status === 'paid') return 'em andamento'; // pago e ainda não entregue (o portal não acompanha cada envio)
   return p.status || '—';
 }
 function linhaPedido(p) {
@@ -248,64 +249,130 @@ document.addEventListener('change', (ev) => {
 document.addEventListener('click', (ev) => { if (!ev.target.closest('[data-acao="vf-limpar"]')) return; window.__VF = { ...VF_PADRAO }; rotear(); });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('[data-acao="csv-pedidos"]')) return; baixarCsv('pedidos.csv', (window.__VF_LINHAS || []).map((p) => ({ data: p.criado, pedido: p.id, itens: (p.itens || []).map((i) => i.qtd + 'x ' + i.titulo).join(' | '), sku: (p.itens || []).map((i) => i.sku).join(' | '), tipo: p.tipos.join('/'), unidades: p.unid, total: p.total, tarifa: p.tarifa, frete_vendedor: p.frete_vendedor, custo: p.sem_custo ? '' : p.custo, lucro: p.lucro, margem: p.margem, situacao: p.fase }))); });
 
+// ---------- painel: gráficos e ilustração ----------
+const svgIc = (ic) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONES[ic] || ICONES.grafico}</svg>`;
+function graficoArea(a, b) {
+  const W = 640, H = 200, max = Math.max(1, ...a, ...b), k = a.length;
+  const pts = (v) => v.map((y, i) => [(i / Math.max(1, k - 1)) * W, H - 10 - (y / max) * (H - 30)]);
+  const linha = (P) => P.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join(' ');
+  const pa = pts(a), pb = pts(b);
+  return `<svg class="area" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="gA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4F46E5" stop-opacity=".35"/><stop offset="1" stop-color="#4F46E5" stop-opacity="0"/></linearGradient></defs>
+    ${[0.25, 0.5, 0.75].map((f) => `<line x1="0" x2="${W}" y1="${(H - 10 - f * (H - 30)).toFixed(0)}" y2="${(H - 10 - f * (H - 30)).toFixed(0)}" class="grid"/>`).join('')}
+    <path d="${linha(pb)}" class="ant"/><path d="${linha(pa)} L${W} ${H} L0 ${H} Z" fill="url(#gA)"/><path d="${linha(pa)}" class="atu"/></svg>
+    <div class="area-eixo"><span>máx. ${brl(max)}/dia</span><span>hoje</span></div>`;
+}
+function rosca(itens) {
+  const tot = itens.reduce((s, x) => s + x.v, 0);
+  if (!tot) return '<div class="vazio">—</div>';
+  let ang = 0; const R = 42, C = 2 * Math.PI * R;
+  const arcos = itens.filter((x) => x.v).map((x) => { const f = x.v / tot, s = `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${x.c}" stroke-width="16" stroke-dasharray="${(f * C).toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-ang * C).toFixed(2)}" transform="rotate(-90 60 60)"/>`; ang += f; return s; }).join('');
+  return `<div class="rosca"><svg viewBox="0 0 120 120"><circle r="${R}" cx="60" cy="60" fill="none" stroke="#EEF2F7" stroke-width="16"/>${arcos}<text x="60" y="58" text-anchor="middle" class="r-n">${n(tot)}</text><text x="60" y="74" text-anchor="middle" class="r-t">total</text></svg>
+    <ul>${itens.map((x) => `<li><i style="background:${x.c}"></i>${esc(x.t)}<b>${n(x.v)}</b><small>${pct(x.v / tot)}</small></li>`).join('')}</ul></div>`;
+}
+const ILUSTRA_PAINEL = `<svg class="hero-ilu" viewBox="0 0 260 170" aria-hidden="true">
+  <defs><linearGradient id="hl1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FDE68A"/><stop offset="1" stop-color="#F59E0B"/></linearGradient>
+  <linearGradient id="hl2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#A5B4FC"/><stop offset="1" stop-color="#6366F1"/></linearGradient></defs>
+  <ellipse cx="135" cy="158" rx="110" ry="9" fill="#0F172A" opacity=".18"/>
+  <rect x="150" y="20" width="96" height="66" rx="10" fill="#fff" opacity=".96"/>
+  <path d="M162 72l16-18 14 10 20-26 22 14" fill="none" stroke="url(#hl2)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="234" cy="52" r="5" fill="#6366F1"/>
+  <rect x="162" y="30" width="34" height="6" rx="3" fill="#E2E8F0"/>
+  <path d="M40 92l52-22 52 22-52 22z" fill="url(#hl1)"/><path d="M40 92v44l52 22v-44z" fill="#F59E0B"/><path d="M144 92v44l-52 22v-44z" fill="#D97706"/>
+  <path d="M66 81l52 22v14" fill="none" stroke="#FFF7ED" stroke-width="6"/>
+  <rect x="104" y="128" width="26" height="8" rx="3" fill="#FFF7ED" opacity=".8" transform="rotate(-22 117 132)"/>
+  <circle cx="30" cy="40" r="14" fill="#fff" opacity=".12"/><circle cx="120" cy="24" r="8" fill="#fff" opacity=".18"/>
+</svg>`;
+document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-pf]'); if (!b) return; window.__PF = Number(b.dataset.pf); rotear(); });
+
 // ---------- telas ----------
 const TELAS = {
   async painel() {
-    const [p, an, adsR, vd, perg, recl] = await Promise.all([api('/api/painel'), api('/api/analise?dias=30').catch(() => null), api('/api/anuncios').catch(() => ({})),
-      api('/api/vendas?dias=60').catch(() => ({ pedidos: [] })), api('/api/perguntas').catch(() => []), api('/api/reclamacoes').catch(() => [])]);
+    const per = Number(window.__PF || 30);
+    const [p, adsR, vd, perg, recl] = await Promise.all([api('/api/painel'), api('/api/anuncios').catch(() => ({})),
+      api('/api/vendas?dias=' + Math.max(365, per * 2)).catch(() => ({ pedidos: [] })), api('/api/perguntas').catch(() => []), api('/api/reclamacoes').catch(() => [])]);
     const ads = adsR.itens || [];
     const peds = (vd.pedidos || []).map(linhaPedido);
     const agora = Date.now(), dia = 864e5;
-    const hojeIni = new Date(new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }) + 'T00:00:00-03:00').getTime();
-    const entre = (ini, fim) => resumoPedidos(peds.filter((x) => { const c = new Date(x.criado).getTime(); return c >= ini && c < fim; }));
-    const hoje = entre(hojeIni, agora + 1), ontem = entre(hojeIni - dia, hojeIni);
-    const d7 = entre(agora - 7 * dia, agora + 1), d7a = entre(agora - 14 * dia, agora - 7 * dia);
-    const d30 = entre(agora - 30 * dia, agora + 1), d30a = entre(agora - 60 * dia, agora - 30 * dia);
-    const kpiPer = (rot, x, ant) => `<div class="kpi"><span>Faturamento ${rot}</span><strong>${brl(x.fat)}</strong><small>${n(x.pedidos)} pedidos · ${n(x.unidades)} unid. ${variacao(x.fat, ant.fat)}</small></div>`;
-    const ultVenda = {}; for (const x of peds) if (x.status !== 'cancelled') for (const i of x.itens || []) if (!ultVenda[i.id] || x.criado > ultVenda[i.id]) ultVenda[i.id] = x.criado;
+    const doPer = (ini, fim) => peds.filter((x) => { const c = new Date(x.criado).getTime(); return c >= ini && c < fim; });
+    const atual = doPer(agora - per * dia, agora + 1), antes = doPer(agora - 2 * per * dia, agora - per * dia);
+    const A = resumoPedidos(atual), B = resumoPedidos(antes);
+    const lojaNome = (EU?.lojas || []).find((l) => l.id === lojaSel())?.apelido || (p.lojas.length === 1 ? p.lojas[0].apelido : 'todas as lojas');
+    // série diária do período e do anterior (para o gráfico de área)
+    const serie = (lista, ini) => { const v = Array(per).fill(0); for (const x of lista) { if (x.status === 'cancelled') continue; const i = Math.floor((new Date(x.criado).getTime() - ini) / dia); if (i >= 0 && i < per) v[i] += x.total; } return v; };
+    const sA = serie(atual, agora - per * dia), sB = serie(antes, agora - 2 * per * dia);
+    // mês a mês (12 meses)
+    const meses = []; for (let k = 11; k >= 0; k--) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - k); meses.push(d.toISOString().slice(0, 7)); }
+    const porMes = Object.fromEntries(meses.map((m) => [m, 0]));
+    for (const x of peds) { if (x.status === 'cancelled') continue; const m = new Date(x.criado).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 7); if (m in porMes) porMes[m] += x.total; }
+    const vm = meses.map((m) => porMes[m]);
+    // situação dos pedidos do período
+    const fases = [['em andamento', '#6366F1'], ['a enviar', '#F59E0B'], ['enviada', '#0EA5E9'], ['entregue', '#16A34A'], ['cancelada', '#E11D48']].map(([t, c]) => ({ t, c, v: atual.filter((x) => x.fase === t).length }));
+    // anúncios
+    const ultVenda = {}, vend30 = {};
+    for (const x of peds) if (x.status !== 'cancelled') for (const i of x.itens || []) { if (!ultVenda[i.id] || x.criado > ultVenda[i.id]) ultVenda[i.id] = x.criado; if (agora - new Date(x.criado) < 30 * dia) vend30[i.id] = (vend30[i.id] || 0) + Number(i.qtd || 1); }
     const ativos = ads.filter((a) => a.status === 'active');
-    const semEstoque = ativos.filter((a) => !(a.estoque > 0)).length;
-    const parados60 = ativos.filter((a) => !ultVenda[a.id]).length;
-    const nunca = ads.filter((a) => !(a.vendidos > 0)).length;
-    const top = {}; for (const x of peds) if (x.status !== 'cancelled' && agora - new Date(x.criado) < 30 * dia) for (const i of x.itens || []) { const t = top[i.id] || (top[i.id] = { t: i.titulo, v: 0, f: 0 }); t.v += Number(i.qtd || 1); t.f += Number(i.qtd || 1) * Number(i.unit || 0); }
-    const top5 = Object.values(top).sort((a, b) => b.f - a.f).slice(0, 5);
-    const aEnviar = peds.filter((x) => x.fase === 'a enviar');
-    const atrasados = aEnviar.filter((x) => agora - new Date(x.criado) > 2 * dia).length;
+    const stAds = [['active', 'Ativos', '#16A34A'], ['paused', 'Pausados', '#F59E0B'], ['under_review', 'Em revisão', '#E11D48'], ['inactive', 'Inativos', '#7C3AED'], ['closed', 'Finalizados', '#94A3B8']].map(([k, t, c]) => ({ t, c, v: ads.filter((a) => a.status === k).length }));
+    const semEstoque = ativos.filter((a) => !(a.estoque > 0)).length, parados60 = ativos.filter((a) => !ultVenda[a.id] || agora - new Date(ultVenda[a.id]) > 60 * dia).length, nunca = ads.filter((a) => !(a.vendidos > 0)).length;
+    // curva A: dias de estoque
+    const fat30 = {}; for (const x of peds) if (x.status !== 'cancelled' && agora - new Date(x.criado) < 30 * dia) for (const i of x.itens || []) fat30[i.id] = (fat30[i.id] || 0) + Number(i.qtd || 1) * Number(i.unit || 0);
+    const ordem = Object.entries(fat30).sort((a, b) => b[1] - a[1]), totF = ordem.reduce((s, [, v]) => s + v, 0);
+    let acc = 0; const curvaA = []; for (const [id, v] of ordem) { if (acc >= totF * 0.8) break; acc += v; curvaA.push(id); }
+    const porId = Object.fromEntries(ads.map((a) => [a.id, a]));
+    const cobertura = curvaA.map((id) => { const a = porId[id] || {}, vd = (vend30[id] || 0) / 30; return { id, titulo: a.titulo || id, estoque: a.estoque, vdia: vd, dias: vd ? Math.floor((a.estoque || 0) / vd) : null, status: a.status }; }).sort((a, b) => (a.dias ?? 1e9) - (b.dias ?? 1e9));
+    // pendências
+    const aEnviar = peds.filter((x) => x.fase === 'a enviar' || x.fase === 'em andamento'), atrasados = aEnviar.filter((x) => agora - new Date(x.criado) > 10 * dia).length;
     const pergAbertas = Array.isArray(perg) ? perg.filter((g) => g.status === 'UNANSWERED').length : 0;
     const reclAbertas = Array.isArray(recl) ? recl.filter((c) => c.status === 'opened') : [];
-    const ult = peds.slice(0, 10);
-    return `<div><h1>Painel</h1><div class="sub-titulo">Resumo da loja com os dados já gravados no portal (não consulta o ML ao abrir). Escrita no ML: ${p.escrita_global ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada (trava geral)</span>'}</div></div>
-    <div class="grade">
-      ${kpiPer('hoje', hoje, ontem)}${kpiPer('7 dias', d7, d7a)}${kpiPer('30 dias', d30, d30a)}
-      <div class="kpi"><span>Ticket médio (30 dias)</span><strong>${brl(d30.ticket)}</strong><small>antes: ${brl(d30a.ticket)} ${variacao(d30.ticket, d30a.ticket)}</small></div>
-      <div class="kpi" data-pct="${d30.fat ? Math.round(((d30.tar + d30.fre) / d30.fat) * 100) : ''}"><span>Tarifas + frete (30 dias)</span><strong>${brl(d30.tar + d30.fre)}</strong><small>tarifas ${brl(d30.tar)} · frete ${brl(d30.fre)}</small></div>
-      <div class="kpi" data-pct="${d30.margem != null ? Math.round(d30.margem * 100) : ''}"><span>Lucro (30 dias)</span><strong>${brl(d30.luc)}</strong><small>${d30.sem_custo ? `<span class="pill alerta">${n(d30.sem_custo)} pedido(s) sem custo</span>` : 'margem ' + (d30.margem == null ? '—' : pct(d30.margem))}</small></div>
-      <div class="kpi"><span>Cancelamentos (30 dias)</span><strong>${n(d30.cancelados)}</strong><small>${d30.taxa_cancel == null ? '—' : pct(d30.taxa_cancel)} dos pedidos</small></div>
+    const top = {}; for (const x of atual) if (x.status !== 'cancelled') for (const i of x.itens || []) { const t = top[i.id] || (top[i.id] = { t: i.titulo, v: 0, f: 0 }); t.v += Number(i.qtd || 1); t.f += Number(i.qtd || 1) * Number(i.unit || 0); }
+    const top5 = Object.values(top).sort((a, b) => b.f - a.f).slice(0, 5);
+    const rotPer = { 7: 'últimos 7 dias', 30: 'últimos 30 dias', 90: 'últimos 90 dias', 180: 'últimos 6 meses', 365: 'últimos 12 meses' }[per] || per + ' dias';
+    const cartao = (cls, ic, tit, val, sub, varx, serieV) => `<div class="pk ${cls}"><div class="pk-topo"><span class="pk-ic">${svgIc(ic)}</span><span class="pk-tit">${tit}</span>${varx || ''}</div><strong>${val}</strong><small>${sub}</small>${serieV ? sparkline(String(serieV).split(','), 'currentColor') : ''}</div>`;
+    const varia = (a, b, inverso) => (a === b ? '<span class="pk-var">= igual</span>' : b ? `<span class="pk-var ${(a >= b) !== !!inverso ? 'bom' : 'ruim'}">${a >= b ? '▲' : '▼'} ${pct(Math.abs(a - b) / b)}</span>` : '');
+    const mesNome = (m) => new Date(m + '-15').toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '');
+    const hojeSP = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' })), diaMes = hojeSP.getDate();
+    let mtdAnt = 0; for (const x of peds) { if (x.status === 'cancelled') continue; const c = new Date(new Date(x.criado).toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' })); if (c.toISOString().slice(0, 7) === meses[10] && c.getDate() <= diaMes) mtdAnt += x.total; }
+    const cresc = mtdAnt ? (vm[11] - mtdAnt) / mtdAnt : null;
+    return `<section class="hero">
+      <div class="hero-txt"><small>Painel · ${esc(lojaNome)}</small><h1>Como a loja está indo</h1>
+        <p>${esc(rotPer)}: <b>${brl(A.fat)}</b> em <b>${n(A.pedidos)}</b> pedidos ${B.fat ? (A.fat >= B.fat ? '— <b class="hero-sobe">acima</b> do período anterior' : '— <b class="hero-desce">abaixo</b> do período anterior') : ''}.</p>
+        <div class="hero-filtros">${[7, 30, 90, 180, 365].map((d) => `<button class="chip ${d === per ? 'on' : ''}" data-pf="${d}">${{ 7: '7 dias', 30: '30 dias', 90: '90 dias', 180: '6 meses', 365: '12 meses' }[d]}</button>`).join('')}</div></div>
+      ${ILUSTRA_PAINEL}
+    </section>
+    <div class="pk-grade">
+      ${cartao('azul', 'dinheiro', 'Faturamento', brl(A.fat), 'antes: ' + brl(B.fat), varia(A.fat, B.fat), sA.join(','))}
+      ${cartao('indigo', 'carrinho', 'Pedidos', n(A.pedidos), n(A.unidades) + ' unidades', varia(A.pedidos, B.pedidos))}
+      ${cartao('ciano', 'estrela', 'Ticket médio', brl(A.ticket), 'antes: ' + brl(B.ticket), varia(A.ticket, B.ticket))}
+      ${cartao('verde', 'grafico', 'Lucro', brl(A.luc), A.sem_custo ? n(A.sem_custo) + ' pedido(s) sem custo' : 'margem ' + (A.margem == null ? '—' : pct(A.margem)), varia(A.luc, B.luc))}
+      ${cartao('ambar', 'caminhao', 'Tarifas + frete', brl(A.tar + A.fre), A.fat ? pct((A.tar + A.fre) / A.fat) + ' do faturamento' : '—', varia(A.fat ? (A.tar + A.fre) / A.fat : 0, B.fat ? (B.tar + B.fre) / B.fat : 0, true))}
+      ${cartao('rosa', 'alerta', 'Cancelamentos', n(A.cancelados), A.taxa_cancel == null ? '—' : pct(A.taxa_cancel) + ' dos pedidos', varia(A.cancelados, B.cancelados, true))}
     </div>
-    <div class="bloco"><h2>Pendências</h2><div class="grade">
-      <a class="kpi" href="#expedicao"><span>A enviar</span><strong>${n(aEnviar.length)}</strong><small>${atrasados ? `<span class="pill erro">${n(atrasados)} há mais de 2 dias</span>` : 'nenhum atrasado'}</small></a>
-      <a class="kpi" href="#perguntas"><span>Perguntas sem resposta</span><strong>${n(pergAbertas)}</strong><small>responda rápido: conta para a reputação</small></a>
-      <a class="kpi" href="#reclamacoes"><span>Reclamações abertas</span><strong>${n(reclAbertas.length)}</strong><small>${reclAbertas.filter((c) => c.tipo === 'returns').length} devolução(ões)</small></a>
-      <a class="kpi" href="#fila"><span>Fila do ML</span><strong>${n(p.fila.pendentes)}</strong><small>${n(p.fila.bloqueados)} bloqueados · ${n(p.fila.erros)} erros</small></a>
-    </div></div>
-    <div class="bloco"><h2>Anúncios</h2><div class="grade">
-      <a class="kpi" href="#anuncios"><span>Anúncios</span><strong>${n(ads.length)}</strong><small>${n(ativos.length)} ativos · ${n(ads.filter((a) => a.status === 'paused').length)} pausados</small></a>
-      <div class="kpi"><span>Ativos sem estoque</span><strong>${n(semEstoque)}</strong><small>não aparecem para o comprador</small></div>
-      <div class="kpi"><span>Ativos sem venda em 60 dias</span><strong>${n(parados60)}</strong><small>de ${n(ativos.length)} ativos</small></div>
-      <div class="kpi"><span>Nunca venderam</span><strong>${n(nunca)}</strong><small>desde a criação do anúncio</small></div>
-      ${p.catalogo.codigos ? `<div class="kpi"><span>Códigos no catálogo</span><strong>${n(p.catalogo.codigos)}</strong><small>${n(p.catalogo.anuncios)} anúncios</small></div>` : ''}
-      ${p.etiquetas.gravadas || p.etiquetas.a_conferir ? `<a class="kpi" href="#etiquetas"><span>Etiquetas (bot)</span><strong>${n(p.etiquetas.gravadas)}</strong><small>${n(p.etiquetas.a_conferir)} a conferir · ${n(p.etiquetas.problema)} com problema</small></a>` : ''}
-    </div></div>
-    <div class="grade2">
-      <div class="bloco"><h2>Top 5 do mês (faturamento)</h2>${top5.length ? barrasH(top5.map((x) => ({ t: x.t + ' · ' + n(x.v) + ' unid.', v: x.f })), brl) : '<div class="vazio">Nenhuma venda nos últimos 30 dias.</div>'}</div>
-      <div class="bloco"><h2>Últimas vendas</h2><div class="tabela"><table class="sem-ordem"><thead><tr><th>Data</th><th>Itens</th><th>Total</th><th>Situação</th></tr></thead><tbody>
-        ${ult.map((x) => `<tr><td>${dt(x.criado)}</td><td>${(x.itens || []).map((i) => `${n(i.qtd)}× ${esc(i.titulo)}`).join('<br>')}</td><td>${brl(x.total)}</td><td><small>${esc(x.fase)}</small></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">—</td></tr>'}
-      </tbody></table></div><a href="#vendas">Ver todas as vendas →</a></div>
+    <div class="pg2">
+      <div class="pc larga"><div class="pc-cab"><h2>Faturamento por dia</h2><span class="leg"><i class="l1"></i>período <i class="l2"></i>anterior</span></div>${graficoArea(sA, sB)}</div>
+      <div class="pc"><div class="pc-cab"><h2>Situação dos pedidos</h2></div>${rosca(fases)}</div>
     </div>
-    ${graficosPainel(an, ads)}
-    <div class="bloco"><h2>Minhas lojas</h2><div class="tabela"><table class="sem-ordem"><thead><tr><th>Loja</th><th>Papel</th><th>Escrita no ML</th></tr></thead><tbody>
-      ${p.lojas.map((l) => `<tr><td>${esc(l.apelido)}</td><td>${esc(l.papel)}</td><td>${l.escrita_ativa ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada</span>'}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja liberada.</td></tr>'}
-    </tbody></table></div><small>Avisos do ML nas últimas 24 h: ${n(p.eventos.hoje)} (último ${dt(p.eventos.ultimo)}).</small></div>`;
+    <div class="pg2">
+      <div class="pc larga"><div class="pc-cab"><h2>Mês a mês</h2>${cresc == null ? '' : `<span class="pk-var ${cresc >= 0 ? 'bom' : 'ruim'}">${cresc >= 0 ? '▲' : '▼'} ${pct(Math.abs(cresc))} contra os mesmos ${diaMes} dias do mês passado</span>`}</div>
+        <div class="colunas">${vm.map((v, i) => `<div class="col${i === 11 ? ' atual' : ''}" title="${esc(meses[i])}: ${brl(v)}"><b style="height:${Math.round((v / Math.max(1, ...vm)) * 100)}%"></b><span>${mesNome(meses[i])}</span></div>`).join('')}</div></div>
+      <div class="pc"><div class="pc-cab"><h2>Pendências</h2></div><div class="pend">
+        <a href="#expedicao" class="pd ${atrasados ? 'ruim' : ''}">${svgIc('caixa')}<b>${n(aEnviar.length)}</b><span>pagos e ainda não entregues${atrasados ? ` · ${n(atrasados)} há mais de 10 dias` : ''}</span></a>
+        <a href="#perguntas" class="pd ${pergAbertas ? 'atencao' : ''}">${svgIc('olho')}<b>${n(pergAbertas)}</b><span>perguntas sem resposta</span></a>
+        <a href="#reclamacoes" class="pd ${reclAbertas.length ? 'ruim' : ''}">${svgIc('alerta')}<b>${n(reclAbertas.length)}</b><span>reclamações abertas</span></a>
+        <a href="#fila" class="pd ${p.fila.erros ? 'ruim' : ''}">${svgIc('fila')}<b>${n(p.fila.pendentes)}</b><span>na fila do ML${p.fila.erros ? ` · ${n(p.fila.erros)} erro(s)` : ''}</span></a>
+      </div></div>
+    </div>
+    <div class="pg2">
+      <div class="pc"><div class="pc-cab"><h2>Anúncios</h2><a href="#anuncios">ver todos →</a></div>${rosca(stAds.filter((x) => x.v))}
+        <div class="mini3"><div><b>${n(semEstoque)}</b><span>ativos sem estoque</span></div><div><b>${n(parados60)}</b><span>sem venda há 60 dias</span></div><div><b>${n(nunca)}</b><span>nunca venderam</span></div></div></div>
+      <div class="pc larga"><div class="pc-cab"><h2>Top 5 do período</h2><a href="#analise">ranking completo →</a></div>${top5.length ? barrasH(top5.map((x) => ({ t: x.t + ' · ' + n(x.v) + ' unid.', v: x.f, c: '#4F46E5' })), brl) : '<div class="vazio">Nenhuma venda no período.</div>'}</div>
+    </div>
+    <div class="pc"><div class="pc-cab"><h2>Curva A — quantos dias o estoque aguenta</h2><small>Anúncios que fazem 80% do faturamento dos últimos 30 dias, pelo ritmo de venda atual.</small></div>
+      <div class="tabela"><table><thead><tr><th>Anúncio</th><th>Vendas/dia</th><th>Estoque</th><th>Dura</th></tr></thead><tbody>
+      ${cobertura.slice(0, 15).map((c) => `<tr><td>${esc(c.titulo)}<br><small>${esc(c.id)}</small></td><td${dv(c.vdia)}>${c.vdia.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}</td><td>${n(c.estoque)}</td><td${dv(c.dias)}>${c.dias == null ? '—' : `<span class="pill ${c.dias < 7 ? 'erro' : c.dias < 20 ? 'alerta' : 'ok'}">${n(c.dias)} dias</span>`}</td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Sem vendas nos últimos 30 dias.</td></tr>'}
+      </tbody></table></div></div>
+    <div class="pc"><div class="pc-cab"><h2>Últimas vendas</h2><a href="#vendas">todas as vendas →</a></div><div class="tabela"><table class="sem-ordem"><thead><tr><th>Data</th><th>Itens</th><th>Total</th><th>Situação</th></tr></thead><tbody>
+      ${peds.slice(0, 8).map((x) => `<tr><td>${dt(x.criado)}</td><td>${(x.itens || []).map((i) => `${n(i.qtd)}× ${esc(i.titulo)}`).join('<br>')}</td><td>${brl(x.total)}</td><td><span class="pill ${{ 'a enviar': 'alerta', 'em andamento': 'alerta', entregue: 'ok', cancelada: 'erro' }[x.fase] || ''}">${esc(x.fase)}</span></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">—</td></tr>'}
+    </tbody></table></div></div>
+    <small class="rodape-painel">Dados já gravados no portal (abrir o painel não consulta o ML). Escrita no ML: ${p.escrita_global ? 'ligada' : 'desligada (trava geral)'} · avisos do ML nas últimas 24 h: ${n(p.eventos.hoje)}${p.etiquetas.gravadas ? ` · etiquetas do bot: ${n(p.etiquetas.gravadas)}` : ''}${p.catalogo.codigos ? ` · códigos no catálogo: ${n(p.catalogo.codigos)}` : ''}</small>`;
   },
   async etiquetas() {
     const l = await api('/api/etiquetas');
@@ -489,14 +556,14 @@ const TELAS = {
     const tipos = [...new Set(todos.flatMap((p) => p.tipos))];
     const sel = (k, ops) => `<select data-vf="${k}">${ops.map(([v, t]) => `<option value="${esc(v)}" ${String(f[k]) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
     const ativos = Object.entries(f).filter(([k, v]) => v !== '' && k !== 'dias' && v !== VF_PADRAO[k]).length;
-    const porFase = ['a enviar', 'enviada', 'entregue', 'cancelada'].map((x) => ({ t: x, v: l.filter((p) => p.fase === x).length, c: { 'a enviar': '#F59E0B', enviada: '#0EA5E9', entregue: '#16A34A', cancelada: '#DC2626' }[x] })).filter((x) => x.v);
+    const porFase = ['em andamento', 'a enviar', 'enviada', 'entregue', 'cancelada'].map((x) => ({ t: x, v: l.filter((p) => p.fase === x).length, c: { 'em andamento': '#6366F1', 'a enviar': '#F59E0B', enviada: '#0EA5E9', entregue: '#16A34A', cancelada: '#DC2626' }[x] })).filter((x) => x.v);
     const porTipo = tipos.map((t) => { const g = l.filter((p) => p.status !== 'cancelled' && p.tipos.includes(t)); return { t: `${t} · ${n(g.length)} pedidos`, v: g.reduce((a, p) => a + p.total, 0) }; }).filter((x) => x.v);
     const dd = (x) => (x == null ? '—' : pct(x));
     return `<div><h1>Vendas, envios e lucro</h1><div class="sub-titulo">Cada linha é um pedido. Lucro = total − tarifa do ML − frete pago pelo vendedor − custo do produto (custo do fornecedor ligado ao SKU). Clique no título de qualquer coluna para ordenar.</div></div>
     <div class="bloco filtros">
       <label>Período ${sel('dias', [['7', '7 dias'], ['15', '15 dias'], ['30', '30 dias'], ['60', '60 dias'], ['90', '90 dias'], ['180', '180 dias'], ['365', '12 meses']])}</label>
       <label>De <input type="date" data-vf="de" value="${esc(f.de)}"></label><label>Até <input type="date" data-vf="ate" value="${esc(f.ate)}"></label>
-      <label>Situação ${sel('fase', [['', 'todas'], ['a enviar', 'a enviar'], ['enviada', 'enviadas'], ['entregue', 'entregues'], ['cancelada', 'canceladas']])}</label>
+      <label>Situação ${sel('fase', [['', 'todas'], ['em andamento', 'em andamento'], ['a enviar', 'a enviar'], ['enviada', 'enviadas'], ['entregue', 'entregues'], ['cancelada', 'canceladas']])}</label>
       <label>Custo ${sel('custo', [['', 'todos'], ['com', 'com custo'], ['sem', 'sem custo']])}</label>
       <label>Frete ${sel('frete', [['', 'todos'], ['pago', 'vendedor pagou'], ['zero', 'sem frete para o vendedor'], ['pendente', 'ainda sem dado']])}</label>
       <label>Tipo de anúncio ${sel('tipo', [['', 'todos'], ...tipos.map((t) => [t, t])])}</label>
@@ -529,7 +596,7 @@ const TELAS = {
   },
   async analise() {
     const dias = window.__DIAS || 90, modo = window.__SIM || 'auto', topN = window.__TOPN ?? 0, stVenda = window.__STV || '', ordem = window.__ORDEM || 'faturamento', busca = (window.__BUSCA || '').toLowerCase();
-    const [ad, vd] = await Promise.all([api('/api/anuncios'), api('/api/vendas?dias=' + dias)]);
+    const [ad, vd, rcl] = await Promise.all([api('/api/anuncios'), api('/api/vendas?dias=' + dias), api('/api/reclamacoes').catch(() => [])]);
     const itensCad = ad.itens || [];
     const reais = (vd && vd.pedidos) || [];
     // automático: enquanto a loja não tem venda real no período, mostra a simulação (com aviso)
@@ -567,6 +634,23 @@ const TELAS = {
         <td${dv(x.participacao)}>${abc(x.abc)}<br><small>${String(x.participacao).replace('.', ',')}%</small></td><td>${n(x.qtd)}</td><td>${n(x.pedidos)}</td><td>${brl(x.faturamento)}</td><td${dv(x.lucro)}>${x.lucro == null ? '<span class="pill alerta">sem custo</span>' : brl(x.lucro)}</td><td${dv(x.margem_pct)}>${x.margem_pct == null ? '—' : String(x.margem_pct).replace('.', ',') + '%'}</td>
         <td>${x.vendidos_total == null ? '—' : n(x.vendidos_total)}</td><td>${dd(x.ultima)}</td><td>${n(x.dias_sem_vender)}</td><td${dv(x.intervalo_medio)}>${x.intervalo_medio == null ? '1 venda' : 'a cada ' + String(x.intervalo_medio).replace('.', ',') + ' dias'}</td><td>${String(x.por_mes).replace('.', ',')}</td></tr>`).join('') || `<tr><td colspan="13" class="vazio">Nenhuma venda no período. ${sim ? '' : 'Use “Dados: simulação” para ver um exemplo. ' + semDados()}</td></tr>`}
     </tbody></table></div></div>
+    ${(() => {
+      // taxas de problema por anúncio no período (cancelamento, reclamação, devolução) — só com o que já está no banco
+      const doPed = {}; for (const c of Array.isArray(rcl) ? rcl : []) if (c.pedido_id) (doPed[c.pedido_id] = doPed[c.pedido_id] || []).push(c);
+      const m = {};
+      for (const p of peds) for (const i of p.itens || []) {
+        const x = m[i.id] || (m[i.id] = { id: i.id, titulo: i.titulo, ped: 0, canc: 0, recl: 0, dev: 0, valor: 0 });
+        x.ped++; if (p.status === 'cancelled') x.canc++;
+        const cs = doPed[p.id] || []; if (cs.some((c) => c.tipo === 'returns')) { x.dev++; x.valor += Number(p.total || 0); } if (cs.some((c) => c.tipo !== 'returns')) x.recl++;
+      }
+      const l = Object.values(m).filter((x) => x.canc || x.recl || x.dev).map((x) => ({ ...x, taxa: (x.canc + x.recl + x.dev) / x.ped })).sort((a, b) => b.taxa - a.taxa || b.ped - a.ped);
+      const t = Object.values(m).reduce((a, x) => ({ ped: a.ped + x.ped, canc: a.canc + x.canc, recl: a.recl + x.recl, dev: a.dev + x.dev }), { ped: 0, canc: 0, recl: 0, dev: 0 });
+      const tx = (a, b) => (b ? pct(a / b) : '—');
+      return `<div class="bloco"><h2>Problemas por anúncio</h2><div class="sub-titulo">No período: ${tx(t.canc, t.ped)} de cancelamento, ${tx(t.recl, t.ped)} de reclamação e ${tx(t.dev, t.ped)} de devolução. Abaixo, os anúncios com algum problema, os piores primeiro.</div>
+        <div class="tabela"><table><thead><tr><th>Anúncio</th><th>Pedidos</th><th>Cancelados</th><th>Reclamações</th><th>Devoluções</th><th>Valor devolvido</th><th>Taxa de problema</th></tr></thead><tbody>
+        ${l.slice(0, 100).map((x) => `<tr><td>${esc(x.titulo)}<br><small>${esc(x.id)}</small></td><td>${n(x.ped)}</td><td>${n(x.canc)}</td><td>${n(x.recl)}</td><td>${n(x.dev)}</td><td>${brl(x.valor)}</td><td${dv(x.taxa)}><span class="pill ${x.taxa >= 0.2 ? 'erro' : x.taxa >= 0.08 ? 'alerta' : ''}">${pct(x.taxa)}</span></td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Nenhum anúncio com cancelamento, reclamação ou devolução no período.</td></tr>'}
+        </tbody></table></div></div>`;
+    })()}
     <div class="bloco"><h2>Ranking por produto</h2><div class="sub-titulo">Soma todos os anúncios da mesma peça (Clássico, Premium e variações), pelo código do fornecedor; sem código, pelo SKU; sem SKU, pelo MLB.</div><div class="tabela"><table><thead><tr><th>#</th><th>Produto</th><th>Anúncios</th><th>Unid.</th><th>Pedidos</th><th>Faturamento</th><th>Lucro</th><th>Última venda</th></tr></thead><tbody>
       ${(topN ? filtra(r.porProduto).slice(0, topN) : filtra(r.porProduto)).map((p, k) => `<tr><td>${k + 1}</td><td>${esc(p.chave)} <small>(${esc(p.tipo_chave)})</small><br><small>${esc(p.exemplo)}</small></td><td>${n(p.anuncios)}</td><td>${n(p.qtd)}</td><td>${n(p.pedidos)}</td><td>${brl(p.faturamento)}</td><td${dv(p.lucro)}>${p.lucro == null ? '<span class="pill alerta">sem custo</span>' : brl(p.lucro)}</td><td>${dd(p.ultima)}</td></tr>`).join('') || '<tr><td colspan="8" class="vazio">—</td></tr>'}
     </tbody></table></div></div>
@@ -574,7 +658,7 @@ const TELAS = {
       const cad = {}; for (const i of itensCad) cad[i.id] = i;
       const linhas = [];
       for (const p of [...peds].sort((a, b) => String(b.criado).localeCompare(String(a.criado)))) {
-        const fase = p.status === 'cancelled' ? 'cancelada' : p.envio_status === 'delivered' || (p.tags || []).includes('delivered') ? 'entregue' : p.envio_status === 'shipped' ? 'enviada' : 'a enviar';
+        const fase = faseEnvio(p);
         if (stVenda && fase !== stVenda) continue;
         const tot = (p.itens || []).reduce((a, i) => a + Number(i.qtd || 1) * Number(i.unit || 0), 0) || 1;
         for (const i of p.itens || []) {
@@ -586,8 +670,8 @@ const TELAS = {
         }
       }
       window.__AN_LINHAS = linhas;
-      const cor = { cancelada: 'erro', entregue: 'ok', enviada: '', 'a enviar': 'alerta' };
-      return `<div class="bloco"><h2>Todas as vendas</h2><div class="filtros"><label>Situação <select id="sel-stv">${[['', 'todas'], ['a enviar', 'a enviar'], ['enviada', 'enviadas'], ['entregue', 'entregues'], ['cancelada', 'canceladas']].map(([v, t]) => `<option value="${v}" ${v === stVenda ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      const cor = { cancelada: 'erro', entregue: 'ok', enviada: '', 'a enviar': 'alerta', 'em andamento': 'alerta' };
+      return `<div class="bloco"><h2>Todas as vendas</h2><div class="filtros"><label>Situação <select id="sel-stv">${[['', 'todas'], ['em andamento', 'em andamento'], ['a enviar', 'a enviar'], ['enviada', 'enviadas'], ['entregue', 'entregues'], ['cancelada', 'canceladas']].map(([v, t]) => `<option value="${v}" ${v === stVenda ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         <button class="btn" data-acao="csv-vendas">Baixar planilha (CSV)</button><small>${n(linhas.length)} linha(s) de venda</small></div>
         <div class="tabela"><table><thead><tr><th>Data</th><th>Pedido</th><th>Anúncio</th><th>Qtd</th><th>Valor</th><th>Tarifa</th><th>Frete</th><th>Custo</th><th>Lucro</th><th>Situação</th></tr></thead><tbody>
         ${linhas.slice(0, 500).map((l) => `<tr><td>${dt(l.data)}</td><td>${esc(l.pedido)}</td><td>${esc(l.titulo)}<br><small>${esc(l.anuncio)} · ${esc(l.sku || 'sem SKU')}</small></td><td>${n(l.qtd)}</td><td>${brl(l.valor)}</td><td>${brl(l.tarifa)}</td><td>${brl(l.frete)}</td><td${dv(l.custo)}>${l.custo == null ? '<span class="pill alerta">sem custo</span>' : brl(l.custo)}</td><td${dv(l.lucro)}><strong>${brl(l.lucro)}</strong></td><td><span class="pill ${cor[l.situacao]}">${l.situacao}</span></td></tr>`).join('') || '<tr><td colspan="10" class="vazio">Nenhuma venda.</td></tr>'}
@@ -607,7 +691,7 @@ const TELAS = {
   },
   async frete() {
     const dias = window.__DIAS || 30, so = window.__FRS || '';
-    const [ad, vd] = await Promise.all([api('/api/anuncios'), api('/api/vendas?dias=' + dias)]);
+    const [ad, vd, rcl] = await Promise.all([api('/api/anuncios'), api('/api/vendas?dias=' + dias), api('/api/reclamacoes').catch(() => [])]);
     const R = ad.regras || {}, cad = {}; for (const i of ad.itens || []) cad[i.id] = i;
     const r2 = (x) => Math.round(x * 100) / 100;
     const linhas = (vd.pedidos || []).filter((p) => p.status !== 'cancelled' && p.envio_id).map((p) => {
