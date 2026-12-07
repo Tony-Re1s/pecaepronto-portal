@@ -251,7 +251,7 @@ const PARAMS = {
   fila_escrita_ativa: { nome: 'Trava geral de escrita no Mercado Livre', tipo: 'simnao', padrao: 'nao', ajuda: '"sim" libera a fila a alterar anúncios no ML. Deixe "não" até aprovar.' },
   fila_lote_por_minuto: { nome: 'Chamadas ao ML por minuto (fila)', tipo: 'numero', min: 1, max: 120, padrao: '30', ajuda: 'Ritmo da fila de chamadas à API do ML.' },
   estoque_minimo_ativar: { nome: 'Estoque mínimo para ativar anúncio', tipo: 'numero', min: 0, max: 1000, padrao: '5', ajuda: 'Abaixo disso o anúncio fica pausado.' },
-  checagem_estoque_horas: { nome: 'Intervalo da checagem de estoque (horas)', tipo: 'numero', min: 1, max: 48, padrao: '2', ajuda: 'De quanto em quanto tempo o estoque da CenterParts é conferido.' },
+  checagem_estoque_horas: { nome: 'Intervalo da checagem de estoque (horas)', tipo: 'numero', min: 1, max: 48, padrao: '2', ajuda: 'De quanto em quanto tempo o estoque dos fornecedores é conferido.' },
 };
 
 
@@ -1116,7 +1116,7 @@ Responda só com o texto da resposta.`;
     }
     const lanc = await q(`select id::text id, data, categoria, descricao, valor, rateio, referencia from custos where dono_id = any($1::bigint[]) and data >= $2::date and data < $3::date order by data, id`, [donos, ini, fim]);
     const porCat = {}; for (const c of lanc) porCat[c.categoria] = (porCat[c.categoria] || 0) + Number(c.valor);
-    // custo dos produtos no cartão = à vista + acréscimo do cartão da CenterParts; o frete da CenterParts é rateado pelo custo vendido
+    // custo dos produtos no cartão = à vista + acréscimo do cartão do fornecedor; o frete da compra é rateado pelo custo vendido
     const cmvCartao = cmv * (1 + par.acrescimo_cartao / 100);
     const freteCompra = porCat.frete_compra || 0, compras = porCat.compra_mercadoria || 0;
     const rateioFrete = compras > 0 ? freteCompra * Math.min(1, cmv / compras) : freteCompra;
@@ -1128,7 +1128,7 @@ Responda só com o texto da resposta.`;
       ['(−) Frete estimado (vendas ainda sem custo do ML)', -r2(freteEstimado)],
       ['(=) Receita líquida', r2(bruta - tarifas - frete - freteEstimado)],
       [`(−) Custo dos produtos vendidos (${par.forma_pagamento === 'cartao' ? 'no cartão' : 'à vista'})`, -r2(par.forma_pagamento === 'cartao' ? cmvCartao : cmv)],
-      ['(−) Frete da compra (CenterParts) rateado', -r2(rateioFrete)],
+      ['(−) Frete da compra (fornecedores) rateado', -r2(rateioFrete)],
       ['(=) Lucro bruto', r2(bruta - tarifas - frete - freteEstimado - (par.forma_pagamento === 'cartao' ? cmvCartao : cmv) - rateioFrete)],
       ['(−) Taxas bancárias e de cartão', -r2((porCat.taxa_banco || 0) + (porCat.taxa_cartao || 0))],
       ['(−) Impostos', -r2(porCat.imposto || 0)],

@@ -250,13 +250,13 @@ const TELAS = {
     const dias = window.__DIAS || 30;
     const r = await api('/api/vendas?dias=' + dias);
     const s = r.resumo;
-    return `<div><h1>Vendas, envios e lucro</h1><div class="sub-titulo">Lucro por venda = total − tarifa do ML − frete pago pelo vendedor − custo do produto (código CenterParts ligado ao SKU).</div></div>
+    return `<div><h1>Vendas, envios e lucro</h1><div class="sub-titulo">Lucro por venda = total − tarifa do ML − frete pago pelo vendedor − custo do produto (código do fornecedor ligado ao SKU).</div></div>
     ${filtroDias(dias)}
     <div class="grade">
       <div class="kpi"><span>Vendas</span><strong>${n(s.qtd)}</strong><small>${n(s.cancelados)} canceladas</small></div>
       <div class="kpi"><span>Faturamento</span><strong>${brl(s.faturamento)}</strong><small>tarifas ${brl(s.tarifas)}</small></div>
       <div class="kpi"><span>Frete pago</span><strong>${brl(s.frete)}</strong><small>média usada p/ estimar: ${brl(r.frete_estimado)}</small></div>
-      <div class="kpi"><span>Custo dos produtos</span><strong>${brl(s.custo)}</strong><small>à vista CenterParts</small></div>
+      <div class="kpi"><span>Custo dos produtos</span><strong>${brl(s.custo)}</strong><small>pelo custo do fornecedor</small></div>
       <div class="kpi"><span>Lucro</span><strong>${brl(s.lucro)}</strong><small>${s.faturamento ? pct(s.lucro / s.faturamento) : '—'} do faturamento</small></div>
     </div>
     <div class="bloco"><div class="tabela"><table><thead><tr><th>Data</th><th>Pedido</th><th>Itens</th><th>Total</th><th>Tarifa</th><th>Frete</th><th>Custo</th><th>Lucro</th><th>Status</th></tr></thead><tbody>
@@ -436,15 +436,15 @@ const TELAS = {
     const mes = window.__MES || new Date().toISOString().slice(0, 7);
     const r = await api('/api/dre?mes=' + mes);
     const p = r.parametros, inf = r.info;
-    const CATS = { compra_mercadoria: 'Compra de mercadoria (nota CenterParts)', frete_compra: 'Frete da compra (CenterParts)', taxa_banco: 'Tarifa bancária', taxa_cartao: 'Taxa de cartão / juros', imposto: 'Imposto', embalagem: 'Embalagem', publicidade: 'Publicidade (Ads)', outros: 'Outros' };
-    return `<div><h1>Financeiro e DRE</h1><div class="sub-titulo">Resultado do mês com tarifas e frete do ML, custo dos produtos (à vista ou no cartão CenterParts) e frete da compra rateado pelo que foi vendido.</div></div>
+    const CATS = { compra_mercadoria: 'Compra de mercadoria (nota do fornecedor)', frete_compra: 'Frete da compra (fornecedor)', taxa_banco: 'Tarifa bancária', taxa_cartao: 'Taxa de cartão / juros', imposto: 'Imposto', embalagem: 'Embalagem', publicidade: 'Publicidade (Ads)', outros: 'Outros' };
+    return `<div><h1>Financeiro e DRE</h1><div class="sub-titulo">Resultado do mês com tarifas e frete do ML, custo dos produtos (à vista ou no cartão) e frete da compra rateado pelo que foi vendido.</div></div>
     <div class="bloco filtros"><label>Mês <input type="month" id="sel-mes" value="${esc(r.mes)}"></label></div>
     <div class="grade2"><div class="bloco"><h2>DRE — ${esc(r.mes)}</h2><div class="tabela"><table class="dre"><tbody>
       ${r.linhas.map(([nome, v]) => `<tr class="${nome.startsWith('(=)') ? 'total' : ''}"><td>${esc(nome)}</td><td class="num ${v < 0 ? 'neg' : ''}">${brl(v)}</td></tr>`).join('')}
     </tbody></table></div>
       <small>${n(inf.pedidos)} pedidos · ${n(inf.unidades)} unidades${inf.unidades_sem_custo ? ` · <strong>${n(inf.unidades_sem_custo)} sem custo cadastrado</strong>` : ''} · custo à vista ${brl(inf.cmv_avista)} / no cartão ${brl(inf.cmv_cartao)} · compras do mês ${brl(inf.compras_mes)}, frete da compra ${brl(inf.frete_compra_mes)}</small></div>
     <div class="bloco"><h2>Parâmetros</h2><form id="fdrepar" class="form-cert">
-      <label>Pagamento à CenterParts<select name="forma_pagamento"><option value="avista" ${p.forma_pagamento === 'avista' ? 'selected' : ''}>à vista</option><option value="cartao" ${p.forma_pagamento === 'cartao' ? 'selected' : ''}>cartão</option></select></label>
+      <label>Pagamento ao fornecedor<select name="forma_pagamento"><option value="avista" ${p.forma_pagamento === 'avista' ? 'selected' : ''}>à vista</option><option value="cartao" ${p.forma_pagamento === 'cartao' ? 'selected' : ''}>cartão</option></select></label>
       <label>Acréscimo do cartão (%)<input name="acrescimo_cartao" value="${esc(p.acrescimo_cartao)}" inputmode="decimal"></label>
       <label>Frete estimado por venda ≥ R$ 79 (R$)<input name="frete_estimado" value="${esc(p.frete_estimado)}" inputmode="decimal"></label>
       <button class="btn">Salvar</button><div id="mdrepar"></div></form>
@@ -502,7 +502,7 @@ const TELAS = {
     const faq = [
       ['Por que nada muda no ML quando eu edito aqui?', 'Toda escrita passa pela fila e pela trava de escrita (Admin). Enquanto a trava estiver desligada, os pedidos ficam “bloqueados” na fila e nada é enviado.'],
       ['De onde vêm os números?', 'De uma cópia dos dados do ML guardada no banco, atualizada pela fila: avisos do ML (anúncio, venda, pergunta) e uma revisão a cada 6 horas.'],
-      ['Como o lucro é calculado?', 'Total da venda − tarifa do ML − frete pago pelo vendedor − custo do produto. O custo vem do código CenterParts ligado ao SKU (PP-BP-xxxx).'],
+      ['Como o lucro é calculado?', 'Total da venda − tarifa do ML − frete pago pelo vendedor − custo do produto. O custo vem do código do fornecedor ligado ao SKU (PP-BP-xxxx).'],
       ['Uma venda aparece “sem custo”', 'O SKU do anúncio não está ligado a um código de produto. Cadastre o custo em “Produtos e fornecedores”.'],
       ['Quem vê os meus dados?', 'Só quem tem acesso à sua loja, conforme o nível dado em “Acessos e convites”. O admin do sistema não vê dados de lojas de outros donos.'],
     ];
