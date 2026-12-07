@@ -297,7 +297,7 @@ async function tratarUpdate(u) {
     const m = texto.match(/^\/start\s+(\S+)/);
     if (m && m[1].toUpperCase() === (await cfg('bot_convite'))) {
       await q(`insert into bot_usuarios(chat_id,nome,usuario) values($1,$2,$3) on conflict (chat_id) do update set ativo=true`, [chat, usuario, msg.from?.username]);
-      return enviar(chat, `Olá, ${esc(usuario)}! Acesso liberado.\n\nÉ só mandar a <b>foto de cada etiqueta</b>, de frente e nítida (uma foto por etiqueta). Eu leio, mostro o que entendi e você confirma.\n\n/resumo mostra quantas já foram gravadas.`);
+      return enviar(chat, `Olá, ${esc(usuario)}! Acesso liberado.\n\nÉ só mandar a <b>foto de cada etiqueta</b>, de frente e nítida (uma foto por etiqueta). Eu leio, mostro o que entendi e você confirma.\n\n/resumo mostra quantas já foram gravadas.\n/reprocessar lê de novo as fotos que deram erro.`);
     }
     return enviar(chat, 'Este é o bot interno da Peça & Pronto. Para usar, mande /start seguido do código de convite.');
   }
@@ -315,8 +315,9 @@ async function tratarUpdate(u) {
     return enviar(chat, `Anotei a correção na etiqueta #${id}. Obrigado!`);
   }
   if (texto.startsWith('/reprocessar')) {
-    const adm = (await q(`select 1 from bot_usuarios where chat_id=$1 and papel='admin'`, [chat])).length;
-    if (!adm) return enviar(chat, 'Só o administrador pode usar esse comando.');
+    // liberado para qualquer usuário ativo do bot (pedido do Tony, 07/12/2026)
+    const ok = (await q(`select 1 from bot_usuarios where chat_id=$1 and ativo`, [chat])).length;
+    if (!ok) return enviar(chat, 'Para usar esse comando, entre no bot com /start e o código de convite.');
     const r = await reprocessar();
     return enviar(chat, `Reprocessadas: ${r.lidas} de ${r.pendentes} fotos pendentes.`);
   }
@@ -325,7 +326,7 @@ async function tratarUpdate(u) {
       count(*) filter (where status in ('corrigir','erro')) prob, count(distinct codigo) filter (where status in ('confirmada','corrigida')) codigos from etiquetas`);
     return enviar(chat, `<b>Resumo das etiquetas</b>\nGravadas: ${r.ok} (${r.codigos} códigos diferentes)\nAguardando confirmação: ${r.pend}\nCom problema: ${r.prob}`);
   }
-  return enviar(chat, 'Manda a foto da etiqueta 📷 (ou /resumo).');
+  return enviar(chat, 'Manda a foto da etiqueta 📷 (ou /resumo, ou /reprocessar para ler de novo as que deram erro).');
 }
 
 export default {
