@@ -1134,7 +1134,7 @@ const TELAS = {
         <div class="tabela"><table class="sem-ordem" id="nf-itens"><thead><tr><th>SKU</th><th>Código</th><th>Descrição</th><th>NCM</th><th>CFOP</th><th>Origem</th><th>Qtd</th><th>Valor unit.</th><th>Total</th><th></th></tr></thead><tbody></tbody></table></div>
         <button class="btn" type="button" data-acao="nf-item-mais">+ Item</button>
         <div class="filtros-linha"><label data-nf="venda devolucao avulsa">Frete (R$)<input name="frete" inputmode="decimal" value="0"></label><label data-nf="venda devolucao avulsa">Desconto (R$)<input name="desconto" inputmode="decimal" value="0"></label>
-          <label class="largo">Informações complementares<input name="infCpl" maxlength="500"></label><label><input type="checkbox" name="mexer_estoque" checked> Mexer no estoque</label></div>
+          <label class="largo">Informações complementares<input name="infCpl" maxlength="500"></label><label><input type="checkbox" name="mexer_estoque" checked> Mexer no estoque (só em produção)</label></div>
         <p id="nf-total"></p>
         <button class="btn primario" type="submit">Conferir e emitir</button><div id="mnota"></div>
       </form></div>` : ''}
@@ -1164,10 +1164,7 @@ const TELAS = {
           <label>Uso<select name="uso">${opt([['todas', 'todas as notas'], ['venda', 'só venda'], ['devolucao', 'só devolução'], ['avulsa', 'só avulsa']])}</select></label>
           <label>Origem<select name="origem"><option value="portal">nova, só do portal</option><option value="outro_emissor">continua a série de outro emissor</option></select></label>
           <label><input type="checkbox" name="ativa" checked> Ativa</label><button class="btn primario" type="submit">Salvar série</button><div id="mserie"></div></form>` : ''}</div>
-      <div class="bloco"><h2>Inutilizar numeração</h2><div class="sub-titulo">Quando um número da sequência foi pulado sem nota (ex.: rejeição que não foi reenviada), a SEFAZ pede a inutilização. Número já usado em nota não pode ser inutilizado.</div>
-        ${emps.length ? `<form id="finut" class="form-cert"><label>Empresa<select name="empresa">${empOpts}</select></label><label>Ambiente<select name="ambiente">${ambOpts}</select></label>
-          <label>Série<input name="serie" inputmode="numeric" required value="1"></label><label>Do número<input name="de" inputmode="numeric" required></label><label>Até o número<input name="ate" inputmode="numeric"></label>
-          <label class="largo">Justificativa (mín. 15 letras)<input name="justificativa" minlength="15" maxlength="255" required></label><button class="btn" type="submit">Inutilizar</button><div id="minut"></div></form>` : ''}
+      <div class="bloco"><h2>Números pulados</h2><div class="sub-titulo">Desde novembro de 2026 a SEFAZ-SP não aceita mais inutilização de numeração (Ajustes SINIEF 38/2026 e 40/2026). Se um número ficar sem nota, não é preciso fazer nada. Nota rejeitada não gasta o número: o portal usa o mesmo número no próximo envio.</div>
         <div class="tabela"><table class="sem-ordem"><thead><tr><th>Quando</th><th>Série</th><th>Faixa</th><th>Ambiente</th><th>Resultado</th></tr></thead><tbody>
         ${inut.map((i) => `<tr><td>${dt(i.criado_em)}</td><td>${i.serie}</td><td>${i.de}${i.ate !== i.de ? ' a ' + i.ate : ''}</td><td>${i.ambiente == 1 ? 'produção' : 'homologação'}</td><td><span class="pill ${i.status === 'ok' ? 'ok' : 'erro'}">${esc(i.status)}</span> <small>${esc(i.xmotivo || '')}</small></td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma inutilização.</td></tr>'}
         </tbody></table></div></div></div>`;

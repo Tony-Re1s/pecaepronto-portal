@@ -384,8 +384,10 @@ function montarNota(e, nota, numero, serie, amb) {
   const UFd = (nota.dest?.end?.UF || 'SP').toUpperCase(), idDest = UFd === 'SP' ? 1 : 2;
   const end = (p, uf) => t('xLgr', semAcento(p.xLgr, 60)) + t('nro', semAcento(p.nro || 'SN', 60)) + t('xCpl', semAcento(p.xCpl, 60)) + t('xBairro', semAcento(p.xBairro, 60)) + t('cMun', p.cMun) + t('xMun', semAcento(p.xMun, 60)) + t('UF', uf) + t('CEP', soDig(p.CEP, 8)) + t('cPais', '1058') + t('xPais', 'BRASIL') + t('fone', soDig(p.fone, 14));
   const intermed = nota.intermed && nota.tpNF === 1;
+  const docD = soDig(nota.dest?.doc, 14), contribD = docD.length === 14 && soDig(nota.dest?.ie, 14).length >= 2;
+  const indFinal = contribD ? (nota.indFinal ?? 1) : 1; // não contribuinte é sempre consumidor final (rejeição 696)
   const ref = nota.refNFe ? `<NFref>${t('refNFe', nota.refNFe)}</NFref>` : '';
-  const ide = `<ide>${t('cUF', 35)}${t('cNF', cNF)}${t('natOp', semAcento(nota.natOp, 60))}${t('mod', 55)}${t('serie', serie)}${t('nNF', numero)}${t('dhEmi', dh)}${t('dhSaiEnt', dh)}${t('tpNF', nota.tpNF)}${t('idDest', idDest)}${t('cMunFG', e.cMun)}${t('tpImp', 1)}${t('tpEmis', 1)}${t('cDV', cDV)}${t('tpAmb', amb)}${t('finNFe', nota.finNFe)}${t('indFinal', nota.indFinal ?? 1)}${t('indPres', nota.indPres ?? (intermed ? 2 : 9))}${t('indIntermed', intermed ? 1 : 0)}${t('procEmi', 0)}${t('verProc', 'PecaEPronto 2.0')}${ref}</ide>`;
+  const ide = `<ide>${t('cUF', 35)}${t('cNF', cNF)}${t('natOp', semAcento(nota.natOp, 60))}${t('mod', 55)}${t('serie', serie)}${t('nNF', numero)}${t('dhEmi', dh)}${t('dhSaiEnt', dh)}${t('tpNF', nota.tpNF)}${t('idDest', idDest)}${t('cMunFG', e.cMun)}${t('tpImp', 1)}${t('tpEmis', 1)}${t('cDV', cDV)}${t('tpAmb', amb)}${t('finNFe', nota.finNFe)}${t('indFinal', indFinal)}${t('indPres', nota.indPres ?? (intermed ? 2 : 9))}${t('indIntermed', intermed ? 1 : 0)}${t('procEmi', 0)}${t('verProc', 'PecaEPronto 2.0')}${ref}</ide>`;
   const crt = REGIMES[regimeDe(e)].crt;
   const emit = `<emit>${t('CNPJ', e.cnpj)}${t('xNome', semAcento(e.xNome, 60))}${t('xFant', semAcento(e.xFant, 60))}<enderEmit>${end(e, 'SP')}</enderEmit>${t('IE', e.ie)}${t('CRT', crt)}</emit>`;
   const d = nota.dest, doc = soDig(d.doc, 14);
@@ -449,7 +451,7 @@ const tagXml = (txt, nm) => ((txt || '').match(new RegExp(`<${nm}>([^<]*)</${nm}
 // próxima numeração: maior entre a série cadastrada (última nota informada) e as notas já registradas no portal
 async function proximoNumero(empresaId, amb, serie) {
   const [r] = await q(`select greatest(coalesce((select ultimo_numero from nfe_series where empresa_id=$1 and ambiente=$2 and serie=$3),0),
-      coalesce((select max(numero) from nfe where empresa_id=$1 and ambiente=$2 and serie=$3),0),
+      coalesce((select max(numero) from nfe where empresa_id=$1 and ambiente=$2 and serie=$3 and not (status='rejeitada' and coalesce(cstat,'') not in ('204','539'))),0),
       coalesce((select max(ate) from nfe_inutil where empresa_id=$1 and ambiente=$2 and serie=$3 and status='ok'),0)) + 1 n`, [empresaId, amb, serie]);
   return Number(r.n);
 }
@@ -989,6 +991,17 @@ const ROTAS = {
       const [orig] = await q('select chave, empresa_id::text empresa, status from nfe where chave=$1', [soDig(b.ref_chave, 44)]);
       if (!orig || orig.empresa !== String(emp.id) || orig.status !== 'autorizada') return { erro: 'A devolução precisa da nota de venda autorizada desta empresa.' };
       refNFe = orig.chave; finNFe = 4; tpNF = 0; natOp = natOp || 'DEVOLUCAO DE VENDA'; modFrete = 9;
+      const [ov] = await q('select itens from nfe where chave=$1', [orig.chave]);
+      const prev = await q(`select itens from nfe where ref_chave=$1 and tipo='devolucao' and status in ('autorizada','enviando')`, [orig.chave]);
+      const vendido = {}, devolvido = {};
+      for (const i of ov?.itens || []) vendido[i.cProd] = (vendido[i.cProd] || 0) + Number(i.qtd || 0);
+      for (const d of prev) for (const i of d.itens || []) devolvido[i.cProd] = (devolvido[i.cProd] || 0) + Number(i.qtd || 0);
+      const pedido = {}; for (const i of itens) pedido[i.cProd] = (pedido[i.cProd] || 0) + i.qtd;
+      for (const [c, qd] of Object.entries(pedido)) {
+        if (!(c in vendido)) return { erro: `O item ${c} não está na nota de venda.` };
+        const livre = Math.round((vendido[c] - (devolvido[c] || 0)) * 10000) / 10000;
+        if (qd > livre + 1e-9) return { erro: `Item ${c}: só ${livre} pode ser devolvido (vendido ${vendido[c]}, já devolvido ${devolvido[c] || 0}).` };
+      }
       itens.forEach((i) => { i.cfop = '1202'; });
     } else if (tipo === 'devolucao_fornecedor') {
       refNFe = compra.chave; finNFe = 4; tpNF = 1; natOp = natOp || 'DEVOLUCAO DE COMPRA PARA COMERCIALIZACAO'; modFrete = Number.isInteger(+b.modFrete) ? +b.modFrete : 9;
@@ -1034,7 +1047,7 @@ const ROTAS = {
     }
     // estoque: venda autorizada dá saída; devolução autorizada dá entrada (no estoque da loja ligada)
     let estoque = null;
-    if (status === 'autorizada' && b.mexer_estoque !== false) {
+    if (status === 'autorizada' && b.mexer_estoque !== false && amb === 1) {
       const [l] = b.loja ? await q('select estoque_id::text e from lojas where ml_user_id=$1', [b.loja]) : [null];
       const eid = compra?.estoque || l?.e || (await q('select l.estoque_id::text e from lojas l where l.empresa_id=$1 and l.estoque_id is not null limit 1', [emp.id]))[0]?.e;
       if (eid) {
@@ -1079,6 +1092,8 @@ const ROTAS = {
   },
   async 'POST /api/nfe/inutilizar'(u, url, req) {
     const b = await req.json();
+    // SP encerrou o serviço de inutilização (Ajustes SINIEF 38/2026 e 40/2026; NT 2023.002 v1.02): a SEFAZ responde 998
+    if (!b.forcar_teste) return { erro: 'São Paulo não aceita mais inutilização de numeração desde novembro de 2026 (a SEFAZ responde 998 – Serviço Desativado). Número pulado não precisa ser inutilizado.' };
     if (!(await empresaDo(u.uid, b.empresa))) return { erro: 'Só o dono ou um sócio da empresa inutiliza numeração.' };
     const amb = Number(b.ambiente) === 1 ? 1 : 2;
     if (amb === 1 && !(await liberadoNf('nfe_producao_liberada'))) return { erro: 'Produção travada no Admin.' };
