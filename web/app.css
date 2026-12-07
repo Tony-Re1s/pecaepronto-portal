@@ -242,3 +242,43 @@ svg.area .ant{fill:none;stroke:#CBD5E1;stroke-width:2;stroke-dasharray:5 4;vecto
 .mini3 div{background:#F8FAFC;border-radius:12px;padding:10px;display:flex;flex-direction:column}
 .mini3 b{font-size:18px}.mini3 span{font-size:12px;color:var(--suave)}
 .rodape-painel{color:var(--suave);text-align:center}
+/* ===== grades sem buraco: colunas pelo número de cartões (até 6 por linha) ===== */
+main .grade,main .pk-grade{grid-template-columns:repeat(var(--cols,4),minmax(0,1fr))}
+main .grade>.kpi,main .pk-grade>.pk{height:100%}
+@media (max-width:1100px){main .grade,main .pk-grade{grid-template-columns:repeat(min(var(--cols,4),3),minmax(0,1fr))}}
+@media (max-width:720px){main .grade,main .pk-grade{grid-template-columns:repeat(2,minmax(0,1fr))}main .grade.impar>:last-child,main .pk-grade.impar>:last-child{grid-column:1/-1}}
+.grade2{align-items:stretch}
+.grade2>.bloco,.pg2>.pc{height:100%}
+.bloco>.barrash,.pc>.barrash{flex:1;display:flex;flex-direction:column;justify-content:space-around;gap:10px}
+/* ===== filtros numa linha, compactos, ações à direita com ícone ===== */
+.bloco.filtros{flex-wrap:wrap;align-items:flex-end;gap:10px 12px;padding:12px 14px}
+.bloco.filtros>label{flex:1 1 120px;min-width:110px;max-width:240px;font-size:11px;letter-spacing:.02em;text-transform:uppercase;color:#64748B}
+.bloco.filtros>label select,.bloco.filtros>label input{width:100%;height:36px;border:1px solid #D7DDE6;border-radius:9px;padding:0 10px;font-size:13px;background:#fff;text-transform:none}
+.bloco.filtros>label input[type=number]{width:100%!important}
+.f-acoes{display:flex;align-items:center;gap:8px;margin-left:auto}
+.f-acoes small{color:var(--suave);white-space:nowrap}
+.btn-ic{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 12px;border-radius:9px;border:1px solid #D7DDE6;background:#fff;font-size:13px;font-weight:600;color:var(--texto)}
+.btn-ic svg{width:18px;height:18px;flex:none}
+.btn-ic:hover{background:#F8FAFC;border-color:#CBD5E1}
+.btn-ic .badge{display:inline-block;min-width:18px;padding:0 5px;border-radius:99px;background:#4F46E5;color:#fff;font-size:11px;line-height:18px;text-align:center}
+.grade3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:stretch}
+.grade3>.bloco{height:100%}
+@media (max-width:1000px){.grade3{grid-template-columns:1fr}}
+table.compacta td{padding:6px 8px}
+.bloco>.rosca{flex:1;justify-content:center}
+.grade3 .rosca,.grade2 .rosca{flex-direction:column;justify-content:center;gap:14px}
+.grade3 .rosca svg,.grade2 .rosca svg{width:170px;height:170px}
+.grade3 .rosca ul,.grade2 .rosca ul{width:100%;max-width:340px}
+a.btn-ic{text-decoration:none;white-space:nowrap}
+.bloco.filtros>label{flex:1 1 0;min-width:96px;max-width:none}
+.bloco.filtros>label.par{flex:2 1 0;min-width:190px}
+.bloco.filtros>label.largo{flex:2 1 0;min-width:160px}
+.bloco.filtros>label.par>span{display:flex;gap:6px}
+.bloco.filtros>label.par>span>input{flex:1 1 0;min-width:0}
+.bloco.filtros .f-acoes{margin-left:auto;flex:none}
+.bloco.filtros>label{min-width:86px}
+.bloco.filtros>label.par{min-width:176px}
+.bloco.filtros>label.largo{min-width:140px}
+.f-acoes .btn-ic{padding:0 10px}
+.f-acoes .btn-ic span{display:none}
+@media (min-width:1500px){.f-acoes .btn-ic span{display:inline}}

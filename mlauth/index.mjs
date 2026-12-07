@@ -137,11 +137,13 @@ async function gravarPedidos(ml, lista) {
   await q(`insert into ml_pedidos(id,ml_user_id,criado,fechado,status,total,pago,tarifa,itens,envio_id,comprador_id,pack_id,tags,sincronizado_em,dados)
     select r.id,$2::bigint,r.criado,r.fechado,r.status,r.total,r.pago,r.tarifa,r.itens,r.envio_id,r.comprador_id,r.pack_id,r.tags,now(),r.dados
     from jsonb_to_recordset($1::jsonb) r(id bigint,criado timestamptz,fechado timestamptz,status text,total numeric,pago numeric,tarifa numeric,itens jsonb,envio_id bigint,comprador_id bigint,pack_id bigint,tags jsonb,dados jsonb)
-    on conflict(id) do update set fechado=excluded.fechado,status=excluded.status,total=excluded.total,pago=excluded.pago,tarifa=excluded.tarifa,itens=excluded.itens,envio_id=excluded.envio_id,pack_id=excluded.pack_id,tags=excluded.tags,sincronizado_em=now(),dados=excluded.dados`, [JSON.stringify(rows), String(ml)]);
+    on conflict(id) do update set fechado=excluded.fechado,status=excluded.status,total=excluded.total,pago=excluded.pago,tarifa=excluded.tarifa,itens=excluded.itens,envio_id=excluded.envio_id,pack_id=excluded.pack_id,tags=excluded.tags,sincronizado_em=now(),dados=case when ml_pedidos.dados ? 'envio' then excluded.dados || jsonb_build_object('envio', ml_pedidos.dados->'envio') else excluded.dados end`, [JSON.stringify(rows), String(ml)]);
   // custo do frete pago pelo vendedor (1 GET por envio, só os que ainda não têm)
   for (const r of rows) if (r.envio_id) {
     const [p] = await sql`select frete_vendedor from ml_pedidos where id=${r.id}`;
     if (p && p.frete_vendedor === null) await enfileirar('sync_envio', ml, '/shipments/' + r.envio_id + '/costs', String(r.id));
+    // pedido pago e ainda não entregue: busca prazo, modo, etiqueta e rastreio
+    if (r.status === 'paid' && !(r.tags || []).includes('delivered') && Date.now() - new Date(r.criado).getTime() < 45 * 864e5) await enfileirar('sync_envio_det', ml, '/shipments/' + r.envio_id, String(r.id));
   }
   return rows.length;
 }
@@ -249,6 +251,18 @@ async function posSync(j, d) {
     return 'pedidos ' + n + '/' + tot;
   }
   if (j.tipo === 'sync_pedido') { await avisosPedidos(ml, [d]); return 'pedidos ' + await gravarPedidos(ml, [d]); }
+  if (j.tipo === 'sync_envio_det') {
+    // detalhe do envio para a tela de Expedição: situação, prazo de despacho, modo, etiqueta e rastreio (só leitura)
+    const so = d.shipping_option || {}, lt = d.lead_time || {}, h = d.status_history || {};
+    const envio = { status: d.status || null, substatus: d.substatus || null, modo: d.logistic_type || d.mode || null, metodo: so.name || (lt.shipping_method || {}).name || null,
+      prazo_despacho: (so.estimated_handling_limit || {}).date || (lt.estimated_handling_limit || {}).date || null,
+      previsao_entrega: (so.estimated_delivery_time || {}).date || (so.estimated_delivery_final || {}).date || (lt.estimated_delivery_time || {}).date || null,
+      custo_lista: so.list_cost ?? lt.list_cost ?? null, custo_cliente: so.cost ?? lt.cost ?? null,
+      rastreio: d.tracking_number || null, transportadora: d.tracking_method || null, etiqueta_impressa: d.date_first_printed || null,
+      enviado_em: h.date_shipped || null, entregue_em: h.date_delivered || null, atualizado: new Date().toISOString() };
+    if (j.referencia) await q(`update ml_pedidos set envio_status=$1, envio_modo=coalesce($2, envio_modo), dados=coalesce(dados,'{}'::jsonb) || jsonb_build_object('envio', $3::jsonb) where id=$4::bigint`, [envio.status, envio.modo, JSON.stringify(envio), j.referencia]);
+    return 'envio ' + envio.status;
+  }
   if (j.tipo === 'sync_envio') {
     const custo = ((d.senders || [])[0] || {}).cost;
     if (custo !== undefined && j.referencia) await sql`update ml_pedidos set frete_vendedor=${custo}, envio_modo=coalesce(envio_modo, ${d.gross_amount !== undefined ? 'me2' : null}) where id=${j.referencia}::bigint`;
@@ -292,6 +306,9 @@ async function agendarSync() {
     await enfileirar('sync_pedidos', ml, `/orders/search?seller=${ml}&order.date_created.from=${encodeURIComponent(de)}&sort=date_desc&limit=50&offset=0`);
     await enfileirar('sync_perguntas', ml, `/questions/search?seller_id=${ml}&status=UNANSWERED&api_version=4&limit=50&offset=0`);
     await enfileirar('sync_reclamacoes', ml, `/post-purchase/v1/claims/search?player_role=respondent&player_user_id=${ml}&status=opened&limit=30&offset=0`);
+    // a cada 6 h: atualiza o envio dos pedidos pagos ainda não entregues (últimos 45 dias)
+    const pend = await sql`select id::text id, envio_id::text envio_id from ml_pedidos where ml_user_id=${ml} and status='paid' and not (tags ? 'delivered') and envio_id is not null and coalesce(envio_status,'') not in ('delivered','not_delivered','cancelled') and criado > now() - interval '45 days' limit 300`;
+    for (const x of pend) await enfileirar('sync_envio_det', ml, '/shipments/' + x.envio_id, x.id);
   }
 }
 
