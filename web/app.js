@@ -543,8 +543,12 @@ const TELAS = {
     const r = await api('/api/estoques');
     const ests = r.estoques;
     if (!ests.length) return `<div><h1>Estoque e compras</h1></div><div class="bloco"><h2>Criar meu estoque</h2><div class="sub-titulo">O estoque físico é a peça que existe de verdade com você. Um estoque pode servir a várias lojas suas.</div>
-      <form id="fnovoest" class="form-cert"><label>Nome<input name="nome" required value="Meu estoque"></label><button class="btn primario">Criar</button><div id="mnovoest"></div></form></div>`;
+      <form id="fnovoest" class="form-cert">${(() => { const lt = /^\d+$/.test(lojaSel()) ? (r.lojas || []).find((l) => l.id === lojaSel() && ['dono', 'socio'].includes(l.papel) && !l.estoque) : null; return lt ? `<input type="hidden" name="loja" value="${esc(lt.id)}"><label>Nome<input name="nome" required value="Estoque ${esc(lt.apelido)}"></label>` : '<label>Nome<input name="nome" required value="Meu estoque"></label>'; })()}<button class="btn primario">Criar</button><div id="mnovoest"></div></form></div>`;
+    // abre no estoque da loja escolhida no topo (se ela tiver); senão no último escolhido
+    const lojaTopo = /^\d+$/.test(lojaSel()) ? (r.lojas || []).find((l) => l.id === lojaSel()) : null;
+    if (lojaTopo?.estoque && window.__EST_LOJA !== lojaTopo.id && ests.some((e) => e.id === lojaTopo.estoque)) { window.__EST = lojaTopo.estoque; window.__EST_LOJA = lojaTopo.id; }
     const sel = window.__EST && ests.some((e) => e.id === window.__EST) ? window.__EST : ests[0].id;
+    const semEst = lojaTopo && !lojaTopo.estoque && ['dono', 'socio'].includes(lojaTopo.papel) ? lojaTopo : null;
     window.__EST = sel;
     const d = await api('/api/estoque?e=' + encodeURIComponent(sel));
     window.__ESTD = d;
@@ -559,6 +563,7 @@ const TELAS = {
     const opt = (l) => l.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
     const listaSku = `<datalist id="dl-sku">${itens.map((i) => `<option value="${esc(i.sku)}">${esc(i.descricao || '')}</option>`).join('')}</datalist>`;
     return `<div><h1>Estoque e compras</h1><div class="sub-titulo">Estoque físico (peça que existe de verdade), separado do estoque anunciado no ML. Todo lançamento fica no histórico com quem fez, quando, origem e documento; correções guardam o antes e o depois.</div></div>
+    ${semEst ? `<div class="aviso">A loja <b>${esc(semEst.apelido)}</b> ainda não tem estoque próprio. <form id="fnovoest" class="form-cert" style="margin-top:8px"><input type="hidden" name="loja" value="${esc(semEst.id)}"><label>Nome<input name="nome" required value="Estoque ${esc(semEst.apelido)}"></label><button class="btn primario">Criar estoque desta loja</button><div id="mnovoest"></div></form><small>Fica no nome do dono da loja e já é ligado a ela, sem misturar com outro estoque.</small></div>` : ''}
     <div class="bloco filtros"><label class="largo">Estoque <select id="selest">${ests.map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.nome)}${e.meu ? '' : ' — de ' + esc(e.dono_nome || e.dono_email)}${e.lojas ? ' · ' + esc(e.lojas) : ''}</option>`).join('')}</select></label></div>
     <div class="grade">
       <div class="kpi"><span>Itens</span><strong>${n(tot.itens)}</strong><small>${n(tot.unid)} unidades</small></div>
@@ -627,8 +632,8 @@ const TELAS = {
         <td>${esc([m.documento, m.fornecedor].filter(Boolean).join(' · '))}</td><td>${esc(m.referencia || '')}${m.obs ? `<br><small>${esc(m.obs)}</small>` : ''}</td><td>${esc(m.por || '')}</td>
         <td>${pode && !m.cancelado && !m.emprestimo ? `<button class="btn" data-acao="mov-editar" data-j="${esc(JSON.stringify({ id: m.id, qtd: Math.abs(m.qtd), custo: m.custo_unit ?? '', documento: m.documento || '', fornecedor: m.fornecedor || '', referencia: m.referencia || '' }))}">Corrigir</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="11" class="vazio">Sem movimentos.</td></tr>'}
       </tbody></table></div></div>
-    ${r.lojas_para_vincular.length ? `<div class="bloco"><h2>Qual estoque cada loja usa</h2><div class="sub-titulo">Só entre lojas da mesma pessoa. Para usar a peça de outra pessoa, faça um empréstimo.</div><div class="tabela"><table><thead><tr><th>Loja</th><th>Estoque</th></tr></thead><tbody>
-      ${r.lojas_para_vincular.map((l) => `<tr><td>${esc(l.apelido)}</td><td><select class="vincest" data-loja="${esc(l.id)}"><option value="">— nenhum —</option>${ests.filter((e) => e.meu).map((e) => `<option value="${e.id}" ${e.id === l.estoque ? 'selected' : ''}>${esc(e.nome)}</option>`).join('')}</select></td></tr>`).join('')}
+    ${r.lojas_para_vincular.length ? `<div class="bloco"><h2>Qual estoque cada loja usa</h2><div class="sub-titulo">Cada loja usa um estoque seu ou do dono dela. Para usar a peça de outra pessoa, faça um empréstimo.</div><div class="tabela"><table><thead><tr><th>Loja</th><th>Estoque</th></tr></thead><tbody>
+      ${r.lojas_para_vincular.map((l) => `<tr><td>${esc(l.apelido)}</td><td><select class="vincest" data-loja="${esc(l.id)}"><option value="">— nenhum —</option>${ests.filter((e) => e.meu || e.dono_id === l.dono_id).map((e) => `<option value="${e.id}" ${e.id === l.estoque ? 'selected' : ''}>${esc(e.nome)}</option>`).join('')}</select></td></tr>`).join('')}
     </tbody></table></div><form id="fnovoest" class="form-cert"><label>Novo estoque<input name="nome" required placeholder="Ex.: Estoque loja 2"></label><button class="btn">Criar estoque</button><div id="mnovoest"></div></form></div>` : ''}`;
   },
   async emprestimos() {
@@ -1240,12 +1245,23 @@ const TELAS = {
         </tbody></table></div></div></div>`;
   },
   async fiscal() {
-    const l = await api('/api/fiscal');
-    const sem = l.filter((p) => !p.ncm).length;
-    return `<div><h1>Fiscal (NCM)</h1><div class="sub-titulo">NCM, CFOP e origem de cada produto, usados na nota fiscal. ${sem ? `<strong>${n(sem)} sem NCM.</strong>` : 'Todos com NCM.'} Confirme a classificação com o contador.</div></div>
-    <div class="bloco"><form id="fncm" class="form-cert"><label>Aplicar NCM em todos sem NCM<input name="ncm" placeholder="0000.00.00" maxlength="10"></label><label>CFOP<input name="cfop" value="5102" maxlength="4"></label><label>Origem<select name="origem"><option value="0">0 – Nacional</option><option value="1">1 – Importação direta</option><option value="2">2 – Importado (mercado interno)</option></select></label><button class="btn primario">Aplicar</button><div id="mncm"></div></form>
+    const [l, rg] = await Promise.all([api('/api/fiscal'), api('/api/fiscal/regras')]);
+    const sem = l.filter((p) => !p.ncm).length, semCfop = l.filter((p) => !p.cfop).length;
+    const RG = (rg && rg.empresas) || [];
+    return `<div><h1>Fiscal (NCM e CFOP)</h1><div class="sub-titulo">NCM, CFOP de venda e origem de cada produto, e as regras de CFOP por operação usadas na nota fiscal. ${sem ? `<strong>${n(sem)} sem NCM.</strong>` : 'Todos com NCM.'} ${semCfop ? `<strong>${n(semCfop)} sem CFOP de venda</strong> (na nota sai o automático da regra).` : 'Todos com CFOP de venda.'} Confirme a classificação com o contador.</div></div>
+    ${RG.map((e) => `<div class="bloco"><h2>Regras fiscais — ${esc(e.nome || 'Empresa')} <small>${esc(e.regime)}</small></h2>
+      <div class="sub-titulo">O CFOP muda pela operação e pelo destino: o portal usa o "dentro do estado" e troca para o "fora do estado" quando o destinatário é de outra UF. O CFOP de venda do produto vale para ele; sem CFOP no produto, vale o da regra "Venda".${e.regime === 'mei' ? ` <b>MEI</b> só emite com ${esc((rg.cfop_mei || []).join(', '))} (NT 2024.001): produto com ST sai como 5102.` : ''}</div>
+      <div class="tabela"><table class="sem-ordem"><thead><tr><th>Operação</th><th>Dentro do estado</th><th>Fora do estado</th><th>Natureza da operação</th><th></th></tr></thead><tbody>
+      ${Object.entries(e.regras).map(([op, r]) => `<tr><td>${esc(r.nome)}${r.propria ? ' <span class="pill">da empresa</span>' : ''}</td>
+        <td><input class="rg-in" data-emp="${e.id}" data-op="${op}" data-c="cfop_dentro" value="${esc(r.dentro)}" size="5" inputmode="numeric"></td>
+        <td><input class="rg-in" data-emp="${e.id}" data-op="${op}" data-c="cfop_fora" value="${esc(r.fora)}" size="5" inputmode="numeric"></td>
+        <td><input class="rg-in" data-emp="${e.id}" data-op="${op}" data-c="natop" value="${esc(r.natop || '')}" size="34" maxlength="60"></td>
+        <td class="acoes"><button class="btn" data-acao="rg-salvar" data-emp="${e.id}" data-op="${op}">Salvar</button>${r.propria ? ` <button class="btn" data-acao="rg-padrao" data-emp="${e.id}" data-op="${op}">Voltar ao padrão</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div><div id="mrg-${e.id}"></div></div>`).join('')}
+    ${semCfop ? `<div class="bloco"><form id="fcfopauto" class="form-cert"><label>CFOP de venda automático para os ${n(semCfop)} produtos sem CFOP<input name="cfop" value="${esc(RG[0]?.regras?.venda?.dentro || '5102')}" maxlength="4" inputmode="numeric"></label><button class="btn primario">Aplicar</button><div id="mcfop"></div></form><small>Use 5405 só para produto com ICMS-ST já retido na compra (e empresa do Simples; no MEI sai 5102).</small></div>` : ''}
+    <div class="bloco"><form id="fncm" class="form-cert"><label>Aplicar NCM em todos sem NCM<input name="ncm" placeholder="0000.00.00" maxlength="10"></label><label>CFOP de venda<input name="cfop" value="5102" maxlength="4"></label><label>Origem<select name="origem"><option value="0">0 – Nacional</option><option value="1">1 – Importação direta</option><option value="2">2 – Importado (mercado interno)</option></select></label><button class="btn primario">Aplicar</button><div id="mncm"></div></form>
       <small>Borracha de vedação de porta costuma ser classificada em 4016.93.00 (juntas e gaxetas de borracha vulcanizada); só use após confirmar.</small></div>
-    <div class="bloco"><div class="tabela"><table><thead><tr><th>Código</th><th>Produto</th><th>NCM</th><th>CFOP</th><th>Origem</th><th>EAN</th></tr></thead><tbody>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Código</th><th>Produto</th><th>NCM</th><th>CFOP de venda</th><th>Origem</th><th>EAN</th></tr></thead><tbody>
       ${l.map((p) => `<tr><td>${esc(p.codigo)}</td><td>${esc(p.nome)}</td><td><input class="ed-fiscal" data-campo="ncm" data-cod="${esc(p.codigo)}" value="${esc(p.ncm || '')}" size="10"></td><td><input class="ed-fiscal" data-campo="cfop" data-cod="${esc(p.codigo)}" value="${esc(p.cfop || '')}" size="5"></td><td><input class="ed-fiscal" data-campo="origem" data-cod="${esc(p.codigo)}" value="${esc(p.origem ?? '')}" size="2"></td><td>${esc(p.ean)}</td></tr>`).join('')}
     </tbody></table></div><div id="mfiscal"></div></div>`;
   },
@@ -1441,6 +1457,15 @@ async function montarDanfe(id) {
 
 // ---------- ações das telas da fase 1 (sem onclick inline, por causa do CSP) ----------
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
+// ---------- regras fiscais por operação ----------
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-acao="rg-salvar"],[data-acao="rg-padrao"]'); if (!b) return;
+  const emp = b.dataset.emp, op = b.dataset.op;
+  const v = {}; document.querySelectorAll(`.rg-in[data-emp="${emp}"][data-op="${op}"]`).forEach((i) => { v[i.dataset.c] = i.value.trim(); });
+  if (b.dataset.acao === 'rg-padrao' && !confirm('Voltar esta operação para o CFOP padrão?')) return;
+  const r = await api('/api/fiscal/regras', { method: 'POST', body: JSON.stringify({ empresa: emp, operacao: op, ...v, padrao: b.dataset.acao === 'rg-padrao' }) });
+  if (r.erro) return msg('mrg-' + emp, r.erro); rotear();
+});
 // ---------- notas recebidas (Distribuição DF-e) ----------
 function filtrarDfe() {
   const b = (document.getElementById('dfe-busca')?.value || '').toLowerCase().trim(), m = document.getElementById('dfe-man')?.value || '', l = document.getElementById('dfe-lanc')?.value || '';
@@ -1485,7 +1510,7 @@ function nfLinhaCompra(i) {
 }
 function nfLinha(i = {}) {
   return `<tr><td><input data-c="sku" value="${esc(i.sku || '')}" size="10"></td><td><input data-c="cProd" value="${esc(i.cProd || '')}" size="10" required></td><td><input data-c="xProd" value="${esc(i.xProd || '')}" size="28" required></td>
-    <td><input data-c="ncm" value="${esc(i.ncm || '')}" size="8" inputmode="numeric" ${i.falta_ncm ? 'class="falta" title="Produto sem NCM no cadastro"' : ''}></td><td><input data-c="cfop" value="${esc(i.cfop || '5102')}" size="4" inputmode="numeric"></td>
+    <td><input data-c="ncm" value="${esc(i.ncm || '')}" size="8" inputmode="numeric" ${i.falta_ncm ? 'class="falta" title="Produto sem NCM no cadastro"' : ''}></td><td><input data-c="cfop" value="${esc(i.cfop || '5102')}" size="4" inputmode="numeric" ${i.falta_cfop ? 'class="falta" title="Produto sem CFOP de venda no cadastro: usando o da regra"' : ''}></td>
     <td><select data-c="orig">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<option ${Number(i.orig || 0) === o ? 'selected' : ''}>${o}</option>`).join('')}</select></td>
     <td><input data-c="qtd" value="${esc(i.qtd ?? 1)}" size="4" inputmode="decimal"></td><td><input data-c="vUn" value="${esc(i.vUn ?? '')}" size="8" inputmode="decimal"></td><td class="nf-tot"></td><td><button class="btn" type="button" data-acao="nf-item-menos" title="Tirar item">×</button></td></tr>`;
 }
@@ -1722,7 +1747,7 @@ document.addEventListener('click', async (ev) => {
     if (r0.ja_lancada && !confirm('Esta nota já foi lançada. Lançar de novo?')) return;
     b.disabled = true;
     const r = await api('/api/estoque/lote', { method: 'POST', body: JSON.stringify({ estoque: window.__EST, documento: r0.chave, fornecedor: r0.fornecedor, referencia: `NF ${r0.numero}/${r0.serie}`, forcar: r0.ja_lancada,
-      itens: r0.itens.map((i) => ({ sku: i.sku, descricao: i.descricao, qtd: i.qtd, custo: i.custo_unit })) }) });
+      itens: r0.itens.map((i) => ({ sku: i.sku, descricao: i.descricao, qtd: i.qtd, custo: i.custo_unit, ncm: i.ncm })) }) });
     b.disabled = false; if (r.erro) return msg('mxmll', r.erro); window.__XML = null; rotear(); }
   if (a === 'mov-editar') { const d = JSON.parse(b.dataset.j), f = document.getElementById('fedit'); document.getElementById('bedit').hidden = false;
     for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.motivo.value = ''; f.scrollIntoView({ behavior: 'smooth' }); }
@@ -1753,7 +1778,7 @@ document.addEventListener('submit', async (ev) => {
     const r = await api('/api/acessos', { method: 'POST', body: JSON.stringify({ loja: f.dataset.loja, email: f.email.value, papel: f.papel.value }) });
     if (r.erro) return msg(f.querySelector('.mconv'), r.erro); rotear(); }
   if (f.id === 'fnovoest') { ev.preventDefault();
-    const r = await api('/api/estoques', { method: 'POST', body: JSON.stringify({ nome: f.nome.value }) });
+    const r = await api('/api/estoques', { method: 'POST', body: JSON.stringify({ nome: f.nome.value, loja: f.loja?.value || undefined }) });
     if (r.erro) return msg('mnovoest', r.erro); window.__EST = r.id; rotear(); }
   if (f.id === 'femp') { ev.preventDefault(); }
 });
@@ -2073,6 +2098,12 @@ document.addEventListener('submit', async (ev) => {
   if (id === 'fkit') { ev.preventDefault(); await enviar('/api/kits', corpo(), 'mkit'); }
   if (id === 'fcusto') { ev.preventDefault(); await enviar('/api/custos', corpo(), 'mcusto'); }
   if (id === 'fdrepar') { ev.preventDefault(); await enviar('/api/dre/parametros', corpo(), 'mdrepar'); }
+  if (id === 'fcfopauto') { ev.preventDefault(); const cf = (corpo().cfop || '').replace(/\D/g, '');
+    if (!/^5\d{3}$/.test(cf)) return msg('mcfop', 'CFOP de venda dentro do estado: 4 dígitos começando com 5.');
+    const itens = [...document.querySelectorAll('.ed-fiscal[data-campo="cfop"]')].filter((i) => !i.value.trim()).map((i) => ({ codigo: i.dataset.cod, cfop: cf }));
+    if (!itens.length) return msg('mcfop', 'Nenhum produto sem CFOP.');
+    if (!confirm(`Aplicar CFOP de venda ${cf} em ${itens.length} produtos sem CFOP?`)) return;
+    await enviar('/api/produtos', { itens }, 'mcfop'); }
   if (id === 'fncm') { ev.preventDefault(); const d = corpo(); const ncm = d.ncm.replace(/\D/g, '');
     if (ncm.length !== 8) return msg('mncm', 'NCM tem 8 dígitos.');
     const itens = [...document.querySelectorAll('.ed-fiscal[data-campo="ncm"]')].filter((i) => !i.value.trim()).map((i) => ({ codigo: i.dataset.cod, ncm, cfop: d.cfop, origem: d.origem }));
