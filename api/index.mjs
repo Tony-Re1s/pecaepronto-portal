@@ -433,6 +433,25 @@ async function credEmpresa(id) {
   const icp = (await cfg('sefaz_ca_pem')) || '';
   return { key: (await decifrar(c.chave_cifrada)).toString('utf8'), cert: c.cadeia_pem, ca: icp ? [...tls.rootCertificates, icp] : undefined };
 }
+// consulta pública do cadastro de contribuintes do ICMS (NfeConsultaCadastro), com o certificado A1 de uma empresa nossa.
+// Gratuita. Só SP por enquanto (cada UF tem o próprio serviço). Resultado guardado 24 h para não repetir a consulta.
+const CAD_URL = { SP: 'https://nfe.fazenda.sp.gov.br/ws/cadconsultacadastro4.asmx' };
+async function sefazCadastro(cred, uf, campo, valor) {
+  const corpo = `<consCad xmlns="${NS}" versao="2.00"><infCons><xServ>CONS-CAD</xServ><UF>${uf}</UF><${campo}>${valor}</${campo}></infCons></consCad>`;
+  const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/CadConsultaCadastro4">${corpo}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
+  const r = await soap(CAD_URL[uf], env, cred, 'http://www.portalfiscal.inf.br/nfe/wsdl/CadConsultaCadastro4/consultaCadastro');
+  const ret = (r.corpo.match(/<retConsCad[\s\S]*?<\/retConsCad>/) || [r.corpo])[0];
+  const cads = [...ret.matchAll(/<infCad>([\s\S]*?)<\/infCad>/g)].map(([, c]) => {
+    const t = (n) => tagXml(c, n) || '';
+    const end = (c.match(/<ender>([\s\S]*?)<\/ender>/) || [, ''])[1];
+    const te = (n) => tagXml(end, n) || '';
+    return { ie: t('IE'), cnpj: t('CNPJ'), cpf: t('CPF'), uf: t('UF'), situacao: t('cSit') === '1' ? 'habilitado' : 'não habilitado', cSit: t('cSit'),
+      nfe: { 0: 'não credenciado', 1: 'credenciado', 2: 'credenciado com obrigatoriedade total', 3: 'credenciado com obrigatoriedade parcial', 4: 'credenciamento obrigatório' }[t('indCredNFe')] || t('indCredNFe'),
+      nome: t('xNome'), fantasia: t('xFant'), regime: t('xRegApur'), cnae: t('CNAE'), inicio: t('dIniAtiv'), ultima_situacao: t('dUltSit'), baixa: t('dBaixa'),
+      endereco: { xLgr: te('xLgr'), nro: te('nro'), xCpl: te('xCpl'), xBairro: te('xBairro'), cMun: te('cMun'), xMun: te('xMun'), CEP: te('CEP') } };
+  });
+  return { http: r.status, cStat: tagXml(ret, 'cStat'), xMotivo: tagXml(ret, 'xMotivo'), cadastros: cads };
+}
 async function dfeChamar(cred, cnpj, pedido) {
   const corpo = `<distDFeInt xmlns="${NS}" versao="1.01"><tpAmb>1</tpAmb><cUFAutor>35</cUFAutor><CNPJ>${cnpj}</CNPJ>${pedido}</distDFeInt>`;
   const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDistDFeInteresse xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe"><nfeDadosMsg>${corpo}</nfeDadosMsg></nfeDistDFeInteresse></soap12:Body></soap12:Envelope>`;
@@ -2425,6 +2444,29 @@ Responda só com o texto da resposta.`;
     return q(`select codigo, nome, ncm, cfop, origem, ean from produtos where dono_id = any($1::bigint[]) order by (ncm is null or ncm='') desc, (cfop is null or cfop='') desc, codigo`, [donos]);
   },
   // regras fiscais por operação de cada empresa (CFOP dentro/fora do estado)
+  // consulta de cadastro na SEFAZ (gratuita, com o certificado de uma empresa da pessoa)
+  async 'POST /api/fiscal/cadastro'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const uf = String(b.uf || 'SP').toUpperCase();
+    if (!CAD_URL[uf]) return { erro: `A consulta automática ainda é só para SP. Para ${uf}, consulte no Cadastro Centralizado de Contribuintes (CCC) da SEFAZ.` };
+    const dig = String(b.doc || '').replace(/\D/g, '');
+    const campo = dig.length === 14 ? 'CNPJ' : dig.length === 11 ? 'CPF' : (dig.length >= 8 && dig.length <= 14) ? 'IE' : null;
+    if (!campo) return { erro: 'Informe um CNPJ, CPF ou inscrição estadual.' };
+    const [cache] = await q(`select resultado, cstat, consultado_em from cad_consultas where uf=$1 and doc=$2 and consultado_em > now() - interval '24 hours' and cstat in ('111','112','259') order by id desc limit 1`, [uf, dig]);
+    if (cache && !b.atualizar) return { ...cache.resultado, cache: true, consultado_em: cache.consultado_em };
+    // limite simples: até 30 consultas por pessoa por hora
+    const [{ n: feitas }] = await q(`select count(*)::int n from cad_consultas where usuario_id=$1 and consultado_em > now() - interval '1 hour'`, [u.uid]);
+    if (feitas >= 30) return { erro: 'Muitas consultas na última hora. Tente daqui a pouco.' };
+    const emps = await q(`select e.id from empresas e join certificados c on c.empresa_id=e.id and c.ativo where ${EMP_VISIVEL(1)} order by (e.id::text = $2) desc, e.id limit 1`, [u.uid, String(b.empresa || '')]);
+    if (!emps.length) return { erro: 'Nenhuma empresa sua tem certificado A1 cadastrado no portal.' };
+    const cred = await credEmpresa(emps[0].id); if (!cred) return { erro: 'Certificado da empresa indisponível.' };
+    let r;
+    try { r = await sefazCadastro(cred, uf, campo, dig); } catch (e) { return { erro: 'A SEFAZ não respondeu agora (' + e.message + '). Esse serviço tem instabilidade; tente de novo ou informe a IE à mão.' }; }
+    if (!r.cStat) return { erro: `A SEFAZ não respondeu agora (HTTP ${r.http}). Tente de novo ou informe a IE à mão.` };
+    const res = { uf, doc: dig, cStat: r.cStat, xMotivo: r.xMotivo, cadastros: r.cadastros };
+    await q('insert into cad_consultas (uf, doc, resultado, cstat, empresa_id, usuario_id) values ($1,$2,$3,$4,$5,$6)', [uf, dig, JSON.stringify(res), r.cStat, emps[0].id, u.uid]);
+    return res;
+  },
   async 'GET /api/fiscal/regras'(u) {
     const emps = await q(`select e.id::text id, e.dados from empresas e where ${EMP_VISIVEL(1)} and coalesce(e.dados->>'tipo','cnpj') <> 'cpf' order by e.id`, [u.uid]);
     const out = [];
