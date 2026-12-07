@@ -1221,12 +1221,23 @@ const TELAS = {
         </tbody></table></div></div></div>`;
   },
   async fiscal() {
-    const l = await api('/api/fiscal');
-    const sem = l.filter((p) => !p.ncm).length;
-    return `<div><h1>Fiscal (NCM)</h1><div class="sub-titulo">NCM, CFOP e origem de cada produto, usados na nota fiscal. ${sem ? `<strong>${n(sem)} sem NCM.</strong>` : 'Todos com NCM.'} Confirme a classificação com o contador.</div></div>
-    <div class="bloco"><form id="fncm" class="form-cert"><label>Aplicar NCM em todos sem NCM<input name="ncm" placeholder="0000.00.00" maxlength="10"></label><label>CFOP<input name="cfop" value="5102" maxlength="4"></label><label>Origem<select name="origem"><option value="0">0 – Nacional</option><option value="1">1 – Importação direta</option><option value="2">2 – Importado (mercado interno)</option></select></label><button class="btn primario">Aplicar</button><div id="mncm"></div></form>
+    const [l, rg] = await Promise.all([api('/api/fiscal'), api('/api/fiscal/regras')]);
+    const sem = l.filter((p) => !p.ncm).length, semCfop = l.filter((p) => !p.cfop).length;
+    const RG = (rg && rg.empresas) || [];
+    return `<div><h1>Fiscal (NCM e CFOP)</h1><div class="sub-titulo">NCM, CFOP de venda e origem de cada produto, e as regras de CFOP por operação usadas na nota fiscal. ${sem ? `<strong>${n(sem)} sem NCM.</strong>` : 'Todos com NCM.'} ${semCfop ? `<strong>${n(semCfop)} sem CFOP de venda</strong> (na nota sai o automático da regra).` : 'Todos com CFOP de venda.'} Confirme a classificação com o contador.</div></div>
+    ${RG.map((e) => `<div class="bloco"><h2>Regras fiscais — ${esc(e.nome || 'Empresa')} <small>${esc(e.regime)}</small></h2>
+      <div class="sub-titulo">O CFOP muda pela operação e pelo destino: o portal usa o "dentro do estado" e troca para o "fora do estado" quando o destinatário é de outra UF. O CFOP de venda do produto vale para ele; sem CFOP no produto, vale o da regra "Venda".${e.regime === 'mei' ? ` <b>MEI</b> só emite com ${esc((rg.cfop_mei || []).join(', '))} (NT 2024.001): produto com ST sai como 5102.` : ''}</div>
+      <div class="tabela"><table class="sem-ordem"><thead><tr><th>Operação</th><th>Dentro do estado</th><th>Fora do estado</th><th>Natureza da operação</th><th></th></tr></thead><tbody>
+      ${Object.entries(e.regras).map(([op, r]) => `<tr><td>${esc(r.nome)}${r.propria ? ' <span class="pill">da empresa</span>' : ''}</td>
+        <td><input class="rg-in" data-emp="${e.id}" data-op="${op}" data-c="cfop_dentro" value="${esc(r.dentro)}" size="5" inputmode="numeric"></td>
+        <td><input class="rg-in" data-emp="${e.id}" data-op="${op}" data-c="cfop_fora" value="${esc(r.fora)}" size="5" inputmode="numeric"></td>
+        <td><input class="rg-in" data-emp="${e.id}" data-op="${op}" data-c="natop" value="${esc(r.natop || '')}" size="34" maxlength="60"></td>
+        <td class="acoes"><button class="btn" data-acao="rg-salvar" data-emp="${e.id}" data-op="${op}">Salvar</button>${r.propria ? ` <button class="btn" data-acao="rg-padrao" data-emp="${e.id}" data-op="${op}">Voltar ao padrão</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div><div id="mrg-${e.id}"></div></div>`).join('')}
+    ${semCfop ? `<div class="bloco"><form id="fcfopauto" class="form-cert"><label>CFOP de venda automático para os ${n(semCfop)} produtos sem CFOP<input name="cfop" value="${esc(RG[0]?.regras?.venda?.dentro || '5102')}" maxlength="4" inputmode="numeric"></label><button class="btn primario">Aplicar</button><div id="mcfop"></div></form><small>Use 5405 só para produto com ICMS-ST já retido na compra (e empresa do Simples; no MEI sai 5102).</small></div>` : ''}
+    <div class="bloco"><form id="fncm" class="form-cert"><label>Aplicar NCM em todos sem NCM<input name="ncm" placeholder="0000.00.00" maxlength="10"></label><label>CFOP de venda<input name="cfop" value="5102" maxlength="4"></label><label>Origem<select name="origem"><option value="0">0 – Nacional</option><option value="1">1 – Importação direta</option><option value="2">2 – Importado (mercado interno)</option></select></label><button class="btn primario">Aplicar</button><div id="mncm"></div></form>
       <small>Borracha de vedação de porta costuma ser classificada em 4016.93.00 (juntas e gaxetas de borracha vulcanizada); só use após confirmar.</small></div>
-    <div class="bloco"><div class="tabela"><table><thead><tr><th>Código</th><th>Produto</th><th>NCM</th><th>CFOP</th><th>Origem</th><th>EAN</th></tr></thead><tbody>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Código</th><th>Produto</th><th>NCM</th><th>CFOP de venda</th><th>Origem</th><th>EAN</th></tr></thead><tbody>
       ${l.map((p) => `<tr><td>${esc(p.codigo)}</td><td>${esc(p.nome)}</td><td><input class="ed-fiscal" data-campo="ncm" data-cod="${esc(p.codigo)}" value="${esc(p.ncm || '')}" size="10"></td><td><input class="ed-fiscal" data-campo="cfop" data-cod="${esc(p.codigo)}" value="${esc(p.cfop || '')}" size="5"></td><td><input class="ed-fiscal" data-campo="origem" data-cod="${esc(p.codigo)}" value="${esc(p.origem ?? '')}" size="2"></td><td>${esc(p.ean)}</td></tr>`).join('')}
     </tbody></table></div><div id="mfiscal"></div></div>`;
   },
@@ -1422,6 +1433,15 @@ async function montarDanfe(id) {
 
 // ---------- ações das telas da fase 1 (sem onclick inline, por causa do CSP) ----------
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
+// ---------- regras fiscais por operação ----------
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-acao="rg-salvar"],[data-acao="rg-padrao"]'); if (!b) return;
+  const emp = b.dataset.emp, op = b.dataset.op;
+  const v = {}; document.querySelectorAll(`.rg-in[data-emp="${emp}"][data-op="${op}"]`).forEach((i) => { v[i.dataset.c] = i.value.trim(); });
+  if (b.dataset.acao === 'rg-padrao' && !confirm('Voltar esta operação para o CFOP padrão?')) return;
+  const r = await api('/api/fiscal/regras', { method: 'POST', body: JSON.stringify({ empresa: emp, operacao: op, ...v, padrao: b.dataset.acao === 'rg-padrao' }) });
+  if (r.erro) return msg('mrg-' + emp, r.erro); rotear();
+});
 // ---------- notas recebidas (Distribuição DF-e) ----------
 function filtrarDfe() {
   const b = (document.getElementById('dfe-busca')?.value || '').toLowerCase().trim(), m = document.getElementById('dfe-man')?.value || '', l = document.getElementById('dfe-lanc')?.value || '';
@@ -1466,7 +1486,7 @@ function nfLinhaCompra(i) {
 }
 function nfLinha(i = {}) {
   return `<tr><td><input data-c="sku" value="${esc(i.sku || '')}" size="10"></td><td><input data-c="cProd" value="${esc(i.cProd || '')}" size="10" required></td><td><input data-c="xProd" value="${esc(i.xProd || '')}" size="28" required></td>
-    <td><input data-c="ncm" value="${esc(i.ncm || '')}" size="8" inputmode="numeric" ${i.falta_ncm ? 'class="falta" title="Produto sem NCM no cadastro"' : ''}></td><td><input data-c="cfop" value="${esc(i.cfop || '5102')}" size="4" inputmode="numeric"></td>
+    <td><input data-c="ncm" value="${esc(i.ncm || '')}" size="8" inputmode="numeric" ${i.falta_ncm ? 'class="falta" title="Produto sem NCM no cadastro"' : ''}></td><td><input data-c="cfop" value="${esc(i.cfop || '5102')}" size="4" inputmode="numeric" ${i.falta_cfop ? 'class="falta" title="Produto sem CFOP de venda no cadastro: usando o da regra"' : ''}></td>
     <td><select data-c="orig">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((o) => `<option ${Number(i.orig || 0) === o ? 'selected' : ''}>${o}</option>`).join('')}</select></td>
     <td><input data-c="qtd" value="${esc(i.qtd ?? 1)}" size="4" inputmode="decimal"></td><td><input data-c="vUn" value="${esc(i.vUn ?? '')}" size="8" inputmode="decimal"></td><td class="nf-tot"></td><td><button class="btn" type="button" data-acao="nf-item-menos" title="Tirar item">×</button></td></tr>`;
 }
@@ -2038,6 +2058,12 @@ document.addEventListener('submit', async (ev) => {
   if (id === 'fkit') { ev.preventDefault(); await enviar('/api/kits', corpo(), 'mkit'); }
   if (id === 'fcusto') { ev.preventDefault(); await enviar('/api/custos', corpo(), 'mcusto'); }
   if (id === 'fdrepar') { ev.preventDefault(); await enviar('/api/dre/parametros', corpo(), 'mdrepar'); }
+  if (id === 'fcfopauto') { ev.preventDefault(); const cf = (corpo().cfop || '').replace(/\D/g, '');
+    if (!/^5\d{3}$/.test(cf)) return msg('mcfop', 'CFOP de venda dentro do estado: 4 dígitos começando com 5.');
+    const itens = [...document.querySelectorAll('.ed-fiscal[data-campo="cfop"]')].filter((i) => !i.value.trim()).map((i) => ({ codigo: i.dataset.cod, cfop: cf }));
+    if (!itens.length) return msg('mcfop', 'Nenhum produto sem CFOP.');
+    if (!confirm(`Aplicar CFOP de venda ${cf} em ${itens.length} produtos sem CFOP?`)) return;
+    await enviar('/api/produtos', { itens }, 'mcfop'); }
   if (id === 'fncm') { ev.preventDefault(); const d = corpo(); const ncm = d.ncm.replace(/\D/g, '');
     if (ncm.length !== 8) return msg('mncm', 'NCM tem 8 dígitos.');
     const itens = [...document.querySelectorAll('.ed-fiscal[data-campo="ncm"]')].filter((i) => !i.value.trim()).map((i) => ({ codigo: i.dataset.cod, ncm, cfop: d.cfop, origem: d.origem }));
