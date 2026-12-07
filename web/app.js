@@ -93,7 +93,7 @@ const GRUPOS = [
   ['Comunicação', [['Perguntas (IA)', 'perguntas'], ['Respostas e automações', 'respostas'], ['Mensagens e reclamações', 'reclamacoes']]],
   ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Notas recebidas (compras)', 'compras'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
   ['Anúncios', [['Anúncios', 'anuncios'], ['Cadastro via API', 'cadastro'], ['Edição em massa', 'massa'], ['Compatibilidade', 'compat'], ['Multicontas e cópia', 'multicontas'], ['Promoções e Ads', 'promocoes'], ['Infrações e qualidade', 'qualidade']]],
-  ['Financeiro', [['Financeiro e DRE', 'dre'], ['Notas fiscais', 'notas'], ['Fiscal (NCM)', 'fiscal'], ['Certificado digital (A1)', 'certificado']]],
+  ['Financeiro', [['Financeiro (contas a pagar e receber)', 'financeiro'], ['DRE', 'dre'], ['Notas fiscais', 'notas'], ['Fiscal (NCM)', 'fiscal'], ['Certificado digital (A1)', 'certificado']]],
   ['Métricas', [['Raio-X do anúncio', 'raiox'], ['Concorrência e mercado', 'concorrencia'], ['Relatórios', 'relatorios']]],
   ['Conta', [['Empresas e lojas', 'empresas'], ['Fila e histórico', 'fila'], ['Domínios', 'dominios'], ['Acessos e convites', 'acessos'], ['Admin (parâmetros)', 'admin'], ['FAQ e links oficiais', 'faq']]],
 ];
@@ -105,7 +105,7 @@ const MIN_TELA = {
   'Expedição': 2, 'Devoluções': 2, 'Fotos e capas': 2,
   'Perguntas (IA)': 3, 'Respostas e automações': 3, 'Mensagens e reclamações': 3, 'Produtos e fornecedores': 3, 'Kits': 3,
   'Cadastro via API': 3, 'Edição em massa': 3, 'Compatibilidade': 3, 'Multicontas e cópia': 3, 'Promoções e Ads': 3, 'Infrações e qualidade': 3,
-  'Financeiro e DRE': 3, 'Notas fiscais': 3, 'Notas recebidas (compras)': 3, 'Fiscal (NCM)': 3,
+  'Financeiro e DRE': 3, 'DRE': 3, 'Financeiro (contas a pagar e receber)': 3, 'Notas fiscais': 3, 'Notas recebidas (compras)': 3, 'Fiscal (NCM)': 3,
   'Domínios': 9, 'Admin (parâmetros)': 9,
 };
 function meuNivel() {
@@ -1194,6 +1194,89 @@ const TELAS = {
             <button class="btn" data-acao="dfe-man" data-tipo="desconhecimento" data-id="${d.id}">Desconhecer</button></details>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota ainda. Clique em "Buscar notas emitidas para mim".</td></tr>'}
       </tbody></table></div></div>`;
   },
+  async financeiro() {
+    const r = await api('/api/financeiro');
+    window.__FIN = r;
+    const f = { emp: '', aba: 'receber', st: 'aberto', per: '90', busca: '', cat: '', ...(window.__FINF || {}) };
+    const emps = r.empresas || [], contas = r.contas || [], cats = r.categorias || [];
+    const nomeEmp = (id) => (emps.find((e) => e.id === id) || {}).nome || '';
+    const nomeConta = (id) => { const c = contas.find((x) => x.id === id); return c ? c.nome + (emps.length > 1 ? ' · ' + nomeEmp(c.empresa) : '') : '—'; };
+    const nomeCat = (id) => (cats.find((c) => c.id === id) || {}).nome || '';
+    const hoje = new Date().toISOString().slice(0, 10), d = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+    const daEmp = (l) => !f.emp || l.empresa === f.emp || (l.conta_destino && (contas.find((c) => c.id === l.conta_destino) || {}).empresa === f.emp);
+    const L = (r.lancamentos || []).filter(daEmp), C = contas.filter((c) => !f.emp || c.empresa === f.emp);
+    const soma = (a, k = 'valor') => a.reduce((s, x) => s + Number(x[k] || 0), 0);
+    const abertos = (t) => L.filter((l) => l.tipo === t && ['aberto', 'retido'].includes(l.status));
+    const k = { saldo: soma(C.filter((c) => c.ativo), 'saldo'), rec30: soma(abertos('receber').filter((l) => l.vencimento <= d(30))), pag30: soma(abertos('pagar').filter((l) => l.vencimento <= d(30))),
+      venc: abertos('pagar').filter((l) => l.vencimento < hoje), retido: soma(L.filter((l) => l.status === 'retido')) };
+    // fluxo de caixa: próximas 8 semanas (previsto) a partir do saldo atual
+    let saldo = k.saldo; const sem = [];
+    for (let i = 0; i < 8; i++) { const de = i === 0 ? '0000-01-01' : d(i * 7), ate = d(i * 7 + 6);
+      const ent = soma(abertos('receber').filter((l) => l.vencimento >= de && l.vencimento <= ate)), sai = soma(abertos('pagar').filter((l) => l.vencimento >= de && l.vencimento <= ate)); saldo += ent - sai;
+      sem.push({ rot: i === 0 ? 'até ' + dt(ate).slice(0, 5) + ' (inclui vencidos)' : dt(de).slice(0, 5) + ' a ' + dt(ate).slice(0, 5), ent, sai, saldo }); }
+    const desde = f.per === 'tudo' ? '0000' : d(-Number(f.per)), ate = f.per === 'tudo' ? '9999' : d(Number(f.per)), b = f.busca.toLowerCase();
+    const lista = L.filter((l) => (f.aba === 'todos' || l.tipo === f.aba) && (!f.st || (f.st === 'vencido' ? ['aberto', 'retido'].includes(l.status) && l.vencimento < hoje : l.status === f.st))
+      && l.vencimento >= desde && l.vencimento <= ate && (!f.cat || l.categoria === f.cat) && (!b || [l.descricao, l.pessoa, l.documento, l.origem_ref].join(' ').toLowerCase().includes(b)));
+    const ST = { aberto: ['em aberto', 'alerta'], pago: ['pago / recebido', 'ok'], retido: ['retido (reclamação)', 'erro'], cancelado: ['cancelado', ''] };
+    const ORIG = { manual: 'manual', ml_venda: 'venda ML', nfe_compra: 'nota de compra', extrato: 'extrato' };
+    const opt = (a, sel) => a.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(sel) ? 'selected' : ''}>${esc(t)}</option>`).join('');
+    const empOpts = opt(emps.filter((e) => e.pode).map((e) => [e.id, e.nome]));
+    const contaOpts = (vazio = true) => (vazio ? '<option value="">— sem conta —</option>' : '') + opt(contas.filter((c) => c.ativo).map((c) => [c.id, nomeConta(c.id)]));
+    const catOpts = (tipo) => '<option value="">— sem categoria —</option>' + opt(cats.filter((c) => c.ativo && (!tipo || c.tipo === tipo)).map((c) => [c.id, c.nome]));
+    return `<div><h1>Financeiro</h1><div class="sub-titulo">Contas a pagar e a receber, contas (Mercado Pago, bancos, caixa), transferências entre contas e empresas, conciliação com o extrato e fluxo de caixa. As vendas do Mercado Livre entram sozinhas no "a receber" e as notas de compra no "a pagar"; tudo pode ser alterado ou excluído, com histórico.</div></div>
+    <div class="bloco filtros"><label>Empresa <select id="fin-emp"><option value="">todas (${emps.length})</option>${opt(emps.map((e) => [e.id, e.nome]), f.emp)}</select></label></div>
+    <div class="grade">
+      <div class="kpi"><span>Saldo nas contas</span><strong>${brl(k.saldo)}</strong><small>${C.length} conta(s)</small></div>
+      <div class="kpi"><span>A receber (30 dias)</span><strong>${brl(k.rec30)}</strong><small>${brl(k.retido)} retido em reclamação</small></div>
+      <div class="kpi"><span>A pagar (30 dias)</span><strong>${brl(k.pag30)}</strong><small>${k.venc.length ? `<b>${k.venc.length} vencida(s): ${brl(soma(k.venc))}</b>` : 'nada vencido'}</small></div>
+      <div class="kpi"><span>Saldo previsto em 8 semanas</span><strong>${brl(sem[7].saldo)}</strong><small>${sem.some((s) => s.saldo < 0) ? '<b>fica negativo no período</b>' : 'sem saldo negativo'}</small></div>
+    </div>
+    <div class="grade2"><div class="bloco"><h2>Fluxo de caixa (previsto)</h2><div class="tabela"><table class="sem-ordem"><thead><tr><th>Semana</th><th>Entradas</th><th>Saídas</th><th>Saldo</th></tr></thead><tbody>
+      ${sem.map((s) => `<tr><td>${esc(s.rot)}</td><td>${brl(s.ent)}</td><td>${brl(s.sai)}</td><td class="${s.saldo < 0 ? 'neg' : ''}">${brl(s.saldo)}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="bloco"><h2>Contas</h2><div class="tabela"><table class="sem-ordem"><thead><tr><th>Conta</th><th>Saldo</th><th>Extrato</th><th></th></tr></thead><tbody>
+      ${C.map((c) => `<tr><td>${esc(c.nome)}<br><small>${esc({ mercadopago: 'Mercado Pago', banco: 'banco', caixa: 'caixa', cartao: 'cartão' }[c.tipo] || c.tipo)}${emps.length > 1 ? ' · ' + esc(nomeEmp(c.empresa)) : ''}${c.ativo ? '' : ' · inativa'}</small></td><td class="${c.saldo < 0 ? 'neg' : ''}">${brl(c.saldo)}</td>
+        <td>${c.extrato_ate ? `até ${dt(c.extrato_ate).slice(0, 10)}` : '—'}${c.extrato_pendente ? `<br><span class="pill alerta">${c.extrato_pendente} a conciliar</span>` : ''}</td>
+        <td class="acoes"><button class="btn" data-acao="fin-extrato" data-id="${c.id}">Conciliar</button> <button class="btn" data-acao="fin-conta-editar" data-j="${esc(JSON.stringify(c))}">Editar</button></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Nenhuma conta. Crie a do Mercado Pago e as dos bancos.</td></tr>'}
+      <tr><td><b>Total</b></td><td><b>${brl(k.saldo)}</b></td><td></td><td></td></tr></tbody></table></div>
+      ${emps.some((e) => e.pode) ? `<details class="mais"><summary>Nova conta</summary><form id="fconta" class="form-cert"><input type="hidden" name="id"><label>Empresa<select name="empresa">${empOpts}</select></label><label>Nome<input name="nome" required placeholder="Ex.: Mercado Pago, Itaú, Caixa da loja"></label>
+        <label>Tipo<select name="tipo">${opt([['mercadopago', 'Mercado Pago'], ['banco', 'Banco'], ['caixa', 'Caixa (dinheiro)'], ['cartao', 'Cartão']])}</select></label><label>Saldo em<input name="saldo_inicial_em" type="date" value="${hoje}"></label><label>Saldo nesse dia (R$)<input name="saldo_inicial" inputmode="decimal" value="0"></label>
+        <button class="btn primario">Salvar conta</button><div id="mconta"></div></form></details>` : ''}</div></div>
+    <div id="fin-conc"></div>
+    ${emps.some((e) => e.pode) ? `<div class="bloco"><h2 id="fin-form-tit">Novo lançamento</h2><form id="flanc" class="form-cert"><input type="hidden" name="id">
+      <label>Tipo<select name="tipo" id="fin-tipo">${opt([['pagar', 'A pagar (despesa)'], ['receber', 'A receber (receita)'], ['transferencia', 'Transferência entre contas']])}</select></label>
+      <label>Empresa<select name="empresa">${empOpts}</select></label><label class="largo">Descrição<input name="descricao" required maxlength="200" placeholder="Ex.: Conta de luz, Embalagens, Transferência"></label>
+      <label>Valor (R$)<input name="valor" inputmode="decimal" required></label><label>Vencimento / data<input name="vencimento" type="date" required value="${hoje}"></label>
+      <label data-fin="pagar receber">Categoria<select name="categoria">${catOpts()}</select></label>
+      <label>Conta${'<span data-fin="transferencia"> de origem</span>'}<select name="conta">${contaOpts()}</select></label>
+      <label data-fin="transferencia">Conta de destino (qualquer empresa)<select name="conta_destino">${contaOpts(false)}</select></label>
+      <label data-fin="pagar receber">Fornecedor / cliente<input name="pessoa" maxlength="120"></label><label data-fin="pagar receber">Documento<input name="documento" maxlength="80" placeholder="NF, boleto…"></label>
+      <label data-fin="pagar receber novo">Repetir<select name="repetir">${opt([[1, 'não repete'], ...[2, 3, 6, 12, 24].map((x) => [x, x + ' vezes'])])}</select></label>
+      <label data-fin="pagar receber novo">Frequência<select name="frequencia">${opt([['mensal', 'mensal'], ['semanal', 'semanal'], ['anual', 'anual']])}</select></label>
+      <label data-fin="pagar receber novo"><input type="checkbox" name="pago"> Já pago / recebido</label>
+      <label class="largo">Link do boleto ou comprovante<input name="anexo_url" maxlength="500" placeholder="https://…"></label><label class="largo">Observação<input name="obs" maxlength="500"></label>
+      <button class="btn primario">Salvar</button> <button class="btn" type="button" data-acao="fin-cancelar-edicao" hidden>Cancelar edição</button><div id="mlanc"></div></form></div>` : ''}
+    <div class="bloco"><div class="fin-abas">${[['receber', 'A receber'], ['pagar', 'A pagar'], ['transferencia', 'Transferências'], ['todos', 'Todos']].map(([v, t]) => `<button class="btn fin-aba ${f.aba === v ? 'ativa' : ''}" data-acao="fin-aba" data-v="${v}">${t}</button>`).join('')}</div>
+      <div class="filtros-linha"><label class="largo">Buscar <input id="fin-busca" value="${esc(f.busca)}" placeholder="descrição, fornecedor, pedido…"></label>
+        <label>Situação <select id="fin-st">${opt([['', 'todas'], ['aberto', 'em aberto'], ['vencido', 'vencidas'], ['retido', 'retidas'], ['pago', 'pagas / recebidas'], ['cancelado', 'canceladas']], f.st)}</select></label>
+        <label>Período <select id="fin-per">${opt([['30', '± 30 dias'], ['90', '± 90 dias'], ['365', '± 1 ano'], ['tudo', 'tudo']], f.per)}</select></label>
+        <label>Categoria <select id="fin-cat"><option value="">todas</option>${opt(cats.map((c) => [c.id, c.nome]), f.cat)}</select></label></div>
+      <p><small>${lista.length} lançamento(s) · total ${brl(soma(lista))}</small></p>
+      <div class="tabela"><table id="tab-fin"><thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Valor</th><th>Situação</th><th>Conta</th><th>Origem</th><th></th></tr></thead><tbody>
+      ${lista.slice(0, 800).map((l) => { const venc = ['aberto', 'retido'].includes(l.status) && l.vencimento < hoje; const dtl = l.detalhe || {};
+        return `<tr class="${l.status === 'cancelado' ? 'cancelado' : ''}"><td data-v="${esc(l.vencimento)}">${dt(l.vencimento).slice(0, 10)}${venc ? '<br><span class="pill erro">vencido</span>' : ''}${dtl.liberacao_estimada && l.status !== 'pago' ? '<br><small>liberação estimada</small>' : ''}</td>
+        <td>${esc(l.descricao)}${l.pessoa ? `<br><small>${esc(l.pessoa)}</small>` : ''}${emps.length > 1 ? `<br><small>${esc(nomeEmp(l.empresa))}</small>` : ''}${l.tipo === 'transferencia' ? `<br><small>${esc(nomeConta(l.conta))} → ${esc(nomeConta(l.conta_destino))}</small>` : ''}</td>
+        <td><small>${esc(nomeCat(l.categoria))}</small></td>
+        <td data-v="${l.valor}" class="${l.tipo === 'pagar' ? 'neg' : ''}">${l.tipo === 'pagar' ? '−' : ''}${brl(l.valor)}${dtl.bruto ? `<br><small>bruto ${brl(dtl.bruto)} · tarifa ${brl(dtl.tarifa)} · frete ${brl(dtl.frete)}${dtl.reembolsado ? ' · reembolso ' + brl(dtl.reembolsado) : ''}</small>` : ''}</td>
+        <td><span class="pill ${(ST[l.status] || [])[1] || ''}">${esc((ST[l.status] || [l.status])[0])}</span>${l.pago_em ? `<br><small>${dt(l.pago_em).slice(0, 10)}${dtl.baixa_automatica ? ' · automática' : ''}</small>` : ''}</td>
+        <td><small>${esc(l.conta ? nomeConta(l.conta) : '—')}</small></td><td><small>${esc(ORIG[l.origem] || l.origem)}${l.parcelas ? ` · ${l.parcela}/${l.parcelas}` : ''}${l.editado_manual && l.origem !== 'manual' ? ' · editado' : ''}</small></td>
+        <td class="acoes">${['aberto', 'retido'].includes(l.status) ? `<button class="btn" data-acao="fin-baixar" data-id="${l.id}">${l.tipo === 'receber' ? 'Receber' : 'Pagar'}</button>` : ''}${l.status === 'pago' && l.tipo !== 'transferencia' ? `<button class="btn" data-acao="fin-acao" data-a="estornar" data-id="${l.id}">Estornar</button>` : ''}
+          <details class="mais"><summary>Mais</summary><button class="btn" data-acao="fin-editar" data-id="${l.id}">Editar</button> <button class="btn" data-acao="fin-acao" data-a="excluir" data-id="${l.id}" data-grupo="${l.grupo ? 1 : ''}">Excluir</button> <button class="btn" data-acao="fin-hist" data-id="${l.id}">Histórico</button>${l.anexo_url ? ` <a class="btn" href="${esc(l.anexo_url)}" target="_blank" rel="noopener">Anexo</a>` : ''}</details></td></tr>
+        <tr class="fin-hist" id="fin-hist-${l.id}" hidden><td colspan="8"></td></tr>`; }).join('') || '<tr><td colspan="8" class="vazio">Nada neste filtro.</td></tr>'}
+      </tbody></table></div>${lista.length > 800 ? '<small>Mostrando 800; use os filtros.</small>' : ''}</div>
+    <div class="bloco"><details class="mais"><summary>Categorias (${cats.length})</summary><div class="tabela"><table class="sem-ordem"><tbody>${cats.map((c) => `<tr><td>${esc(c.nome)}</td><td>${c.tipo}</td><td><small>${esc(c.linha_dre || '')}${c.empresa ? '' : ' · padrão'}</small></td></tr>`).join('')}</tbody></table></div>
+      ${emps.some((e) => e.pode) ? `<form id="fcat" class="form-cert"><label>Empresa<select name="empresa">${empOpts}</select></label><label>Nova categoria<input name="nome" required maxlength="80"></label><label>Tipo<select name="tipo">${opt([['despesa', 'despesa'], ['receita', 'receita']])}</select></label>
+        <label>Linha da DRE<select name="linha_dre">${opt([['despesa_fixa', 'despesa fixa'], ['outras_despesas', 'outras despesas'], ['marketing', 'marketing'], ['embalagem', 'embalagem'], ['frete_venda', 'frete de venda'], ['frete_compra', 'frete de compra'], ['cmv', 'compra de mercadoria'], ['impostos', 'impostos'], ['retiradas', 'retiradas'], ['outras_receitas', 'outras receitas']])}</select></label><button class="btn">Criar</button><div id="mcat"></div></form>` : ''}</details></div>`;
+  },
   async notas() {
     const [l, cfgN, inut, compras] = await Promise.all([api('/api/nfe/painel'), api('/api/nfe/config'), api('/api/nfe/inutilizacoes'), api('/api/nfe/compras').catch(() => [])]);
     window.__NFCFG = cfgN; window.__NFL = l;
@@ -1490,6 +1573,85 @@ async function montarDanfe(id) {
 
 // ---------- ações das telas da fase 1 (sem onclick inline, por causa do CSP) ----------
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
+// ---------- financeiro: filtros, formulário, baixa, edição, exclusão, histórico e conciliação ----------
+function finFiltro(p) { window.__FINF = { ...(window.__FINF || {}), ...p }; rotear(); }
+function finAjustarForm() {
+  const f = document.getElementById('flanc'); if (!f) return;
+  const t = f.tipo.value, novo = !f.id.value;
+  f.querySelectorAll('[data-fin]').forEach((el) => { const tags = el.dataset.fin.split(' '); el.hidden = !(tags.includes(t) && (!tags.includes('novo') || novo)); });
+}
+document.addEventListener('change', (ev) => {
+  const el = ev.target;
+  if (el.id === 'fin-emp') finFiltro({ emp: el.value });
+  if (el.id === 'fin-st') finFiltro({ st: el.value });
+  if (el.id === 'fin-per') finFiltro({ per: el.value });
+  if (el.id === 'fin-cat') finFiltro({ cat: el.value });
+  if (el.id === 'fin-tipo') finAjustarForm();
+});
+document.addEventListener('keydown', (ev) => { if (ev.target.id === 'fin-busca' && ev.key === 'Enter') finFiltro({ busca: ev.target.value }); });
+document.addEventListener('submit', async (ev) => {
+  const f = ev.target;
+  if (f.id === 'flanc') { ev.preventDefault(); const v = Object.fromEntries(new FormData(f)); v.pago = !!f.pago?.checked;
+    if (v.id) { const r = await api('/api/financeiro/acao', { method: 'POST', body: JSON.stringify({ id: v.id, acao: 'editar', aplicar: window.__FIN_APLICAR || 'esta', campos: { descricao: v.descricao, valor: v.valor, vencimento: v.vencimento, categoria: v.categoria, conta: v.conta, pessoa: v.pessoa, documento: v.documento, anexo_url: v.anexo_url, obs: v.obs } }) });
+      if (r.erro) return msg('mlanc', r.erro); window.__FIN_APLICAR = null; return rotear(); }
+    const r = await api('/api/financeiro/lancamento', { method: 'POST', body: JSON.stringify(v) }); if (r.erro) return msg('mlanc', r.erro); rotear(); }
+  if (f.id === 'fconta') { ev.preventDefault(); const r = await api('/api/financeiro/conta', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(f))) }); if (r.erro) return msg('mconta', r.erro); rotear(); }
+  if (f.id === 'fcat') { ev.preventDefault(); const r = await api('/api/financeiro/categoria', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(f))) }); if (r.erro) return msg('mcat', r.erro); rotear(); }
+  if (f.id === 'fextrato') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
+    const r = await api('/api/financeiro/extrato', { method: 'POST', body: JSON.stringify({ conta: f.conta.value, texto: await arq.text() }) });
+    if (r.erro) return msg('mextrato', r.erro); alert(`Extrato lido: ${r.lidos} linhas, ${r.novos} novas, ${r.conciliados} conciliadas automaticamente.`); finAbrirConc(f.conta.value); }
+});
+async function finAbrirConc(conta) {
+  const el = document.getElementById('fin-conc'); if (!el) return;
+  const r = await api('/api/financeiro/extrato?conta=' + conta); if (r.erro) return (el.innerHTML = `<div class="aviso">${esc(r.erro)}</div>`);
+  const c = (window.__FIN.contas || []).find((x) => x.id === conta) || {};
+  const sug = {}; (r.sugestoes || []).forEach((s) => { (sug[s.extrato] ||= []).push(s); });
+  const cats = (window.__FIN.categorias || []);
+  el.innerHTML = `<div class="bloco"><h2>Conciliação — ${esc(c.nome || '')}</h2><div class="sub-titulo">Envie o extrato do banco (OFX, ou CSV com data;descrição;valor). O portal casa sozinho o que tem um único lançamento com o mesmo valor e data próxima; o resto você confirma aqui. Saldo no portal: <b>${brl(c.saldo)}</b>.</div>
+    <form id="fextrato" class="form-cert"><input type="hidden" name="conta" value="${esc(conta)}"><label>Arquivo do extrato<input type="file" name="arq" accept=".ofx,.csv,.txt" required></label><button class="btn primario">Importar</button><div id="mextrato"></div></form>
+    <div class="tabela"><table class="sem-ordem"><thead><tr><th>Data</th><th>Descrição no banco</th><th>Valor</th><th>Situação</th><th></th></tr></thead><tbody>
+    ${(r.extrato || []).map((x) => `<tr><td>${dt(x.data).slice(0, 10)}</td><td>${esc(x.descricao || '')}</td><td class="${x.valor < 0 ? 'neg' : ''}">${brl(x.valor)}</td>
+      <td>${x.status === 'conciliado' ? `<span class="pill ok">conciliado</span><br><small>${esc(x.lanc_desc || '')}</small>` : x.status === 'ignorado' ? '<span class="pill">ignorado</span>' : '<span class="pill alerta">a conciliar</span>'}</td>
+      <td class="acoes">${x.status === 'pendente' ? `${(sug[x.id] || []).map((s) => `<button class="btn" data-acao="fin-conc" data-a="conciliar" data-x="${x.id}" data-l="${s.lancamento}" data-conta="${esc(conta)}">Casar com: ${esc(s.descricao.slice(0, 40))} (${dt(s.vencimento).slice(0, 5)})</button>`).join(' ')}
+        <button class="btn" data-acao="fin-conc" data-a="criar" data-x="${x.id}" data-conta="${esc(conta)}" data-desc="${esc(x.descricao || '')}">Criar lançamento</button> <button class="btn" data-acao="fin-conc" data-a="ignorar" data-x="${x.id}" data-conta="${esc(conta)}">Ignorar</button>`
+        : `<button class="btn" data-acao="fin-conc" data-a="desfazer" data-x="${x.id}" data-conta="${esc(conta)}">Desfazer</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhum extrato importado nesta conta.</td></tr>'}
+    </tbody></table></div><small>Categorias para "Criar lançamento": a escolha é perguntada na hora.</small></div>`;
+  window.__FIN_CATS = cats; el.scrollIntoView({ behavior: 'smooth' });
+}
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-acao]'); if (!b) return;
+  const a = b.dataset.acao, L = (window.__FIN?.lancamentos || []);
+  if (a === 'fin-aba') finFiltro({ aba: b.dataset.v });
+  if (a === 'fin-extrato') finAbrirConc(b.dataset.id);
+  if (a === 'fin-conta-editar') { const c = JSON.parse(b.dataset.j), f = document.getElementById('fconta'); if (!f) return; f.closest('details').open = true;
+    Object.entries({ id: c.id, empresa: c.empresa, nome: c.nome, tipo: c.tipo, saldo_inicial: c.saldo_inicial, saldo_inicial_em: String(c.saldo_inicial_em).slice(0, 10) }).forEach(([k, v]) => { if (f[k]) f[k].value = v; }); f.scrollIntoView({ behavior: 'smooth' }); }
+  if (a === 'fin-baixar') { const l = L.find((x) => x.id === b.dataset.id); if (!l) return;
+    const contas = (window.__FIN.contas || []).filter((c) => c.ativo && c.empresa === l.empresa);
+    if (!contas.length && !l.conta) return alert('Crie antes uma conta desta empresa (Mercado Pago, banco ou caixa).');
+    const escolha = l.conta || (contas.length === 1 ? contas[0].id : prompt('Em qual conta?\n' + contas.map((c, i) => `${i + 1} - ${c.nome}`).join('\n'), '1'));
+    const contaId = l.conta || (contas.length === 1 ? contas[0].id : contas[Number(escolha) - 1]?.id); if (!contaId) return;
+    const data = prompt('Data do pagamento/recebimento (AAAA-MM-DD):', new Date().toISOString().slice(0, 10)); if (!data) return;
+    const valor = prompt('Valor pago/recebido (R$):', String(l.valor).replace('.', ',')); if (!valor) return;
+    const r = await api('/api/financeiro/acao', { method: 'POST', body: JSON.stringify({ id: l.id, acao: 'baixar', conta: contaId, pago_em: data, valor_pago: valor }) }); if (r.erro) return alert(r.erro); rotear(); }
+  if (a === 'fin-acao') { const acao = b.dataset.a; let aplicar = 'esta';
+    if (acao === 'excluir') { if (b.dataset.grupo) { const resp = prompt('Este lançamento se repete. Excluir:\n1 - só este\n2 - este e os próximos', '1'); if (!resp) return; aplicar = resp.trim() === '2' ? 'proximas' : 'esta'; } else if (!confirm('Excluir este lançamento? Fica registrado no histórico.')) return; }
+    if (acao === 'estornar' && !confirm('Estornar o pagamento/recebimento? Ele volta a ficar em aberto.')) return;
+    const motivo = acao === 'excluir' ? prompt('Motivo (opcional):', '') : null;
+    const r = await api('/api/financeiro/acao', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, acao, aplicar, motivo }) }); if (r.erro) return alert(r.erro); rotear(); }
+  if (a === 'fin-editar') { const l = L.find((x) => x.id === b.dataset.id), f = document.getElementById('flanc'); if (!l || !f) return;
+    if (l.grupo) { const resp = prompt('Este lançamento se repete. Alterar:\n1 - só este\n2 - este e os próximos (valor, categoria e conta)', '1'); if (!resp) return; window.__FIN_APLICAR = resp.trim() === '2' ? 'proximas' : 'esta'; }
+    Object.entries({ id: l.id, tipo: l.tipo, empresa: l.empresa, descricao: l.descricao, valor: String(l.valor).replace('.', ','), vencimento: String(l.vencimento).slice(0, 10), categoria: l.categoria || '', conta: l.conta || '', pessoa: l.pessoa || '', documento: l.documento || '', anexo_url: l.anexo_url || '', obs: l.obs || '' }).forEach(([k, v]) => { if (f[k]) f[k].value = v; });
+    f.tipo.disabled = true; f.empresa.disabled = true; document.getElementById('fin-form-tit').textContent = 'Alterar lançamento'; f.querySelector('[data-acao="fin-cancelar-edicao"]').hidden = false; finAjustarForm(); f.scrollIntoView({ behavior: 'smooth' }); }
+  if (a === 'fin-cancelar-edicao') rotear();
+  if (a === 'fin-hist') { const tr = document.getElementById('fin-hist-' + b.dataset.id); if (!tr) return; if (!tr.hidden) { tr.hidden = true; return; }
+    const h = await api('/api/financeiro/historico?id=' + b.dataset.id); tr.hidden = false;
+    tr.firstElementChild.innerHTML = `<ul class="recl-hist">${(h || []).map((x) => `<li><small>${dt(x.em)}</small> · <b>${esc(x.acao)}</b> ${x.por ? '· ' + esc(x.por) : '· automático'}${x.motivo ? ' · ' + esc(x.motivo) : ''}${x.antes ? `<br><small>antes: ${esc(JSON.stringify(x.antes))}</small>` : ''}${x.depois ? `<br><small>depois: ${esc(JSON.stringify(x.depois))}</small>` : ''}</li>`).join('') || '<li>Sem histórico.</li>'}</ul>`; }
+  if (a === 'fin-conc') { const corpo = { extrato: b.dataset.x, acao: b.dataset.a, lancamento: b.dataset.l };
+    if (b.dataset.a === 'criar') { const cats = window.__FIN_CATS || []; const d = prompt('Descrição do lançamento:', b.dataset.desc || ''); if (d === null) return;
+      const c = prompt('Categoria (número, ou vazio):\n' + cats.map((x, i) => `${i + 1} - ${x.nome}`).join('\n'), ''); corpo.descricao = d; corpo.categoria = c ? cats[Number(c) - 1]?.id : null; }
+    const r = await api('/api/financeiro/conciliar', { method: 'POST', body: JSON.stringify(corpo) }); if (r.erro) return alert(r.erro);
+    const cnt = b.dataset.conta; await rotear(); finAbrirConc(cnt); }
+});
 // ---------- regras fiscais por operação ----------
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-acao="rg-salvar"],[data-acao="rg-padrao"]'); if (!b) return;
@@ -2298,6 +2460,7 @@ async function rotear() {
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();
     if (rota === 'notas') { nfAjustarForm(); const ch = sessionStorage.getItem('pp_dev_forn'); if (ch) { sessionStorage.removeItem('pp_dev_forn'); const f = document.getElementById('fnota'); if (f) { f.tipo.value = 'devolucao_fornecedor'; nfAjustarForm(); document.getElementById('nf-compra').value = ch; document.querySelector('[data-acao="nf-compra"]').click(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' }); } } }
+    if (rota === 'financeiro') finAjustarForm();
     if (rota === 'estoque') { const id = sessionStorage.getItem('pp_xml_pend'); if (id) { sessionStorage.removeItem('pp_xml_pend'); api('/api/dfe/xml?id=' + id).then((x) => (x.erro ? msg('mxml', x.erro) : abrirXmlEstoque(x.xml))); } }
   } catch (e) { if (e.message !== 'login') $app().insertAdjacentHTML('beforeend', '<main><div class="aviso">Não consegui carregar agora. Tente de novo.</div></main>'); }
 }
