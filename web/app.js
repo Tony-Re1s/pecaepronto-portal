@@ -1573,24 +1573,32 @@ document.addEventListener('submit', async (ev) => {
     document.getElementById('rmercado').innerHTML = `<div class="grade"><div class="kpi"><span>Resultados</span><strong>${n(d.paging?.total)}</strong></div><div class="kpi"><span>Menor preço</span><strong>${brl(pr[0])}</strong></div><div class="kpi"><span>Mediana</span><strong>${brl(med)}</strong></div><div class="kpi"><span>Maior</span><strong>${brl(pr[pr.length - 1])}</strong></div><div class="kpi"><span>Frete grátis</span><strong>${pct(res.filter((x) => x.shipping?.free_shipping).length / Math.max(1, res.length))}</strong></div></div>
       <div class="tabela"><table><thead><tr><th>Anúncio</th><th>Preço</th><th>Vendidos</th><th>Frete</th></tr></thead><tbody>${res.slice(0, 30).map((x) => `<tr><td><a href="${esc(x.permalink)}" target="_blank" rel="noopener">${esc(x.title)}</a></td><td>${brl(x.price)}</td><td>${esc(x.sold_quantity ?? '—')}</td><td>${x.shipping?.free_shipping ? 'grátis' : ''}</td></tr>`).join('')}</tbody></table></div>`; }
 });
-async function raioX(item) {
+async function raioX(item, forcar) {
   const alvo = document.getElementById('rraiox'); if (!alvo) return;
   alvo.innerHTML = '<div class="carregando">Buscando o anúncio…</div>';
   const local = await api('/api/raiox?item=' + encodeURIComponent(item));
-  const base = local.item ? { ...(local.item.dados || {}), id: local.item.id, title: local.item.titulo, price: local.item.preco, permalink: local.item.permalink,
-    thumbnail: local.item.thumb, listing_type_id: local.item.tipo_anuncio, status: local.item.status, available_quantity: local.item.estoque,
-    health: local.item.saude ?? local.item.dados?.health } : null;
-  // 1) mostra na hora o que já está no portal; 2) consulta item e visitas ao vivo, em paralelo, pela fila
+  const li = local.item, rx = li?.dados?.raiox || {};
+  const base = li ? { id: li.id, title: li.titulo, price: li.preco, permalink: li.permalink, thumbnail: li.thumb, listing_type_id: li.tipo_anuncio, status: li.status,
+    available_quantity: li.estoque, health: li.saude, sub_status: li.sub_status ? String(li.sub_status).split(',').filter(Boolean) : [],
+    attributes: (li.dados?.attributes || []).map((x) => ({ id: x.id, value_name: x.v ?? x.value_name })), pictures: Array(Number(li.dados?.fotos || 0)).fill({}),
+    shipping: { mode: 'me2' } } : null;
+  const quando = (t) => t ? new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  // Já consultado nas últimas 24 h: mostra o que ficou gravado no portal, sem chamar o Mercado Livre de novo
+  const recente = rx.visitas_em && Date.now() - new Date(rx.visitas_em).getTime() < 24 * 3600e3;
+  if (base && recente && !forcar) {
+    desenharRaioX(alvo, base, rx.visitas, local, `Dados gravados no portal (consulta de ${quando(rx.visitas_em)}).`, item);
+    return;
+  }
   if (base) desenharRaioX(alvo, base, null, local, 'Atualizando ao vivo pelo Mercado Livre (até 1 minuto)…');
   else alvo.innerHTML = '<div class="carregando">Anúncio ainda não sincronizado no portal. Consultando o Mercado Livre pela fila (até 1 minuto)…</div>';
-  const extra = { item, ...(local.item?.ml_user_id ? { loja: String(local.item.ml_user_id) } : {}) };
+  const extra = { item, ...(li?.ml_user_id ? { loja: String(li.ml_user_id) } : {}) };
   const [it, vis] = await Promise.all([consultar('item', extra, base ? null : 'rraiox'), consultar('visitas', extra, null)]);
   if (window.__RAIOX !== item || !document.getElementById('rraiox')) return;
   const visitas = Array.isArray(vis) ? vis[0]?.total_visits ?? vis[0]?.visits : vis?.[item] ?? vis?.total_visits;
   if (!it && !base) return;
-  desenharRaioX(alvo, it || base, visitas, local, it ? '' : 'Não deu para atualizar ao vivo agora; mostrando os dados do portal.');
+  desenharRaioX(alvo, it || base, visitas ?? rx.visitas, local, it ? 'Atualizado agora pelo Mercado Livre e gravado no portal.' : 'Não deu para atualizar ao vivo agora; mostrando os dados do portal.');
 }
-function desenharRaioX(alvo, it, visitas, local, aviso) {
+function desenharRaioX(alvo, it, visitas, local, aviso, refazer) {
   const at = Object.fromEntries((it.attributes || []).map((a) => [a.id, a.value_name]));
   const vendidos = local.vendas?.qtd ?? it.sold_quantity ?? 0;
   const fotos = (it.pictures || []).length;
@@ -1605,7 +1613,7 @@ function desenharRaioX(alvo, it, visitas, local, aviso) {
     [!(it.sub_status || []).length, (it.sub_status || []).length ? 'Pendência: ' + it.sub_status.join(', ') : 'Sem pendências'],
   ];
   const vis = visitas === null ? '<small>consultando…</small>' : visitas != null ? n(visitas) : '—';
-  alvo.innerHTML = `${aviso ? `<div class="carregando">${esc(aviso)}</div>` : ''}<div class="perg-topo">${it.thumbnail ? `<img src="${esc(https(it.thumbnail))}" alt="" width="72" height="72">` : ''}<div><strong><a href="${esc(it.permalink)}" target="_blank" rel="noopener">${esc(it.title)}</a></strong><br><small>${esc(it.id)} · ${brl(it.price)} · ${it.listing_type_id === 'gold_pro' ? 'Premium' : 'Clássico'}</small></div></div>
+  alvo.innerHTML = `${aviso ? `<div class="carregando">${esc(aviso)}${refazer ? ` <button class="btn" type="button" data-acao="raiox-atualizar" data-id="${esc(refazer)}">Atualizar agora</button>` : ''}</div>` : ''}<div class="perg-topo">${it.thumbnail ? `<img src="${esc(https(it.thumbnail))}" alt="" width="72" height="72">` : ''}<div><strong><a href="${esc(it.permalink)}" target="_blank" rel="noopener">${esc(it.title)}</a></strong><br><small>${esc(it.id)} · ${brl(it.price)} · ${it.listing_type_id === 'gold_pro' ? 'Premium' : 'Clássico'}</small></div></div>
     <div class="grade"><div class="kpi"><span>Visitas (total)</span><strong>${vis}</strong></div><div class="kpi"><span>Vendidos (12 meses)</span><strong>${n(vendidos)}</strong></div>
       <div class="kpi"><span>Conversão</span><strong>${visitas ? pct(vendidos / visitas) : '—'}</strong></div><div class="kpi"><span>Perguntas</span><strong>${n(local.perguntas?.total)}</strong><small>${n(local.perguntas?.abertas)} sem resposta</small></div>
       <div class="kpi"><span>Saúde</span><strong>${it.health != null ? Math.round(it.health * 100) + '%' : '—'}</strong></div></div>
@@ -1630,6 +1638,7 @@ document.addEventListener('click', async (ev) => {
     if (!confirm(`Enviar ${ids.length} anúncio(s) para a fila de criação? Cada um é criado e pausado em seguida.`)) return;
     const r = await api('/api/rascunhos/enviar', { method: 'POST', body: JSON.stringify({ ids, loja: document.getElementById('rasc-loja').value }) }); msg('mrasc', r.erro || `${r.enviados} na fila. ${r.aviso}`, !r.erro); }
   if (a === 'ir-raiox') { window.__RAIOX = b.dataset.id; }
+  if (a === 'raiox-atualizar') { window.__RAIOX = b.dataset.id; raioX(b.dataset.id, true); }
   if (a === 'consultar-promo') { const d = await consultar('promocoes', {}, 'rpromo'); if (!d) return; const l = d.results || d || [];
     document.getElementById('rpromo').innerHTML = Array.isArray(l) && l.length ? `<div class="tabela"><table><thead><tr><th>Promoção</th><th>Tipo</th><th>Status</th><th>Início</th><th>Fim</th></tr></thead><tbody>${l.map((p) => `<tr><td>${esc(p.name || p.id)}</td><td>${esc(p.type)}</td><td>${esc(p.status)}</td><td>${dt(p.start_date)}</td><td>${dt(p.finish_date)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="aviso">Nenhuma promoção disponível agora.</div>'; }
   if (a === 'xml') { baxarOuAvisar(b.dataset.id); }
