@@ -301,3 +301,6 @@ tr.cancelado td{color:#9CA3AF;text-decoration:line-through}
 #rxml input{height:34px;border:1px solid #D1D5DB;border-radius:6px;padding:0 8px;width:100%;min-width:70px}
 @media (max-width:720px){.filtros-linha label{width:100%}}
 main [hidden]{display:none!important}
+.bloco-interno{border:1px dashed #D1D5DB;border-radius:10px;padding:12px;margin:0 0 12px}
+.filtros-linha.massa{background:#FFF7E6;border-radius:10px;padding:10px}
+.massa-in{height:32px;border:1px solid #F59E0B;border-radius:6px;padding:0 8px;width:80px}
