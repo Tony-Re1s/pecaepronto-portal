@@ -1,0 +1,437 @@
+import crypto from 'node:crypto';
+const DB = process.env.DATABASE_URL;
+async function q(query, params = []) {
+  const host = new URL(DB.replace(/^postgres(ql)?:/, 'https:')).hostname;
+  const r = await fetch(`https://${host}/sql`, { method: 'POST', headers: { 'Neon-Connection-String': DB, 'content-type': 'application/json' }, body: JSON.stringify({ query, params }) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.message || 'erro sql'); return j.rows;
+}
+function sql(strings, ...vals) { let s = strings[0]; vals.forEach((v, i) => { s += '$' + (i + 1) + strings[i + 1]; }); return q(s, vals.map(v => v === null || v === undefined ? null : String(v))); }
+const cfg = async (k) => (await sql`select valor from app_config where chave=${k}`)[0]?.valor;
+const html = (t, s = 200) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body style="font-family:system-ui;padding:24px;max-width:560px"><h2>Peça &amp; Pronto · Integração ML</h2><p>${t}</p></body>`, { status: s, headers: { 'content-type': 'text/html; charset=utf-8' } });
+
+const jsonOuNulo = (x) => { try { return x ? JSON.stringify(JSON.parse(x)) : null; } catch { return null; } };
+const KEY = process.env.TOKEN_KEY; // chave de criptografia dos tokens (variável secreta da função)
+
+async function salvarTokens(userId, access, refresh, expiresIn, escopo) {
+  await sql`insert into ml_tokens(user_id,access_token,refresh_token,access_token_enc,refresh_token_enc,expira_em,escopo,atualizado_em)
+            values(${userId},null,null,pgp_sym_encrypt(${access},${KEY}),pgp_sym_encrypt(${refresh},${KEY}),now()+make_interval(secs=>${expiresIn}),${escopo},now())
+            on conflict (user_id) do update set access_token=null, refresh_token=null, access_token_enc=excluded.access_token_enc, refresh_token_enc=excluded.refresh_token_enc,
+              expira_em=excluded.expira_em, escopo=coalesce(excluded.escopo, ml_tokens.escopo), atualizado_em=now()`;
+}
+
+async function trocarCodigo(code, base) {
+  const clientId = await cfg('ml_client_id');
+  const secret = await cfg('ml_client_secret');
+  const redirect = (await cfg('ml_redirect_uri')) || `${base}/callback`;
+  if (!secret) return { erro: 'Secret Key ainda não cadastrada no banco (app_config.ml_client_secret).' };
+  const body = new URLSearchParams({ grant_type: 'authorization_code', client_id: clientId, client_secret: secret, code, redirect_uri: redirect });
+  const r = await fetch('https://api.mercadolibre.com/oauth/token', { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body });
+  const j = await r.json();
+  if (!r.ok) return { erro: `ML respondeu ${r.status}: ${j.message || j.error || 'erro'}` };
+  return { user_id: j.user_id, j };
+}
+
+const igual = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y); };
+const ehAdmin = async (req) => igual(req.headers.get('x-admin-key'), await cfg('admin_key'));
+
+async function tokenValido(userId, incluirDesconectada = false) {
+  // migra tokens antigos em texto para a forma criptografada
+  await sql`update ml_tokens set access_token_enc=pgp_sym_encrypt(access_token,${KEY}), refresh_token_enc=pgp_sym_encrypt(refresh_token,${KEY}), access_token=null, refresh_token=null where access_token is not null`;
+  const t = (await sql`select user_id, pgp_sym_decrypt(access_token_enc,${KEY}) access_token, pgp_sym_decrypt(refresh_token_enc,${KEY}) refresh_token,
+      (expira_em < now() + interval '10 minutes') as vence from ml_tokens where user_id in (select ml_user_id from lojas where desconectada_em is null or ${incluirDesconectada}::boolean) and (${userId}::bigint is null or user_id=${userId}::bigint) order by user_id limit 1`)[0];
+  if (!t) throw new Error('conta não conectada');
+  if (t.vence !== true && t.vence !== 't' && t.vence !== 'true') return t;
+  const body = new URLSearchParams({ grant_type: 'refresh_token', client_id: await cfg('ml_client_id'), client_secret: await cfg('ml_client_secret'), refresh_token: t.refresh_token });
+  const r = await fetch('https://api.mercadolibre.com/oauth/token', { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body });
+  const j = await r.json(); if (!r.ok) throw new Error('refresh falhou: ' + (j.message || r.status));
+  await salvarTokens(j.user_id, j.access_token, j.refresh_token, j.expires_in, null);
+  return { user_id: j.user_id, access_token: j.access_token };
+}
+
+// Fila de chamadas à API do ML: os jobs entram pelo banco (ml_jobs) e o /worker (cron a cada minuto) executa em ritmo controlado.
+// Desconectar loja: revoga a autorização no ML (DELETE /users/{id}/applications/{app}) e apaga os tokens.
+// Só roda se a loja continuar desconectada (se o dono reconectou antes, não revoga a conexão nova).
+async function revogar(j) {
+  const [l] = await sql`select 1 from lojas where ml_user_id=${j.ml_user_id} and desconectada_em is not null`;
+  if (!l) { await sql`update ml_jobs set status='cancelado', resposta='loja reconectada antes da revogação', concluido_em=now() where id=${j.id}`; return; }
+  let st = 0, txt = '';
+  try {
+    const t = await tokenValido(j.ml_user_id, true);
+    const r = await fetch('https://api.mercadolibre.com' + j.caminho, { method: 'DELETE', headers: { authorization: 'Bearer ' + t.access_token, 'content-type': 'application/json' } });
+    st = r.status; txt = await r.text();
+  } catch (e) { txt = String(e.message || e); }
+  await sql`delete from ml_tokens where user_id=${j.ml_user_id}`;
+  await sql`update ml_jobs set status=${st >= 200 && st < 300 ? 'ok' : 'erro'}, http_status=${st || null}, resposta=${('tokens apagados; ML: ' + txt).slice(0, 2000)}, concluido_em=now() where id=${j.id}`;
+}
+
+// Cria ou atualiza a empresa da loja com os dados do Mercado Livre (/users/me) e vincula à loja.
+// Campos que o ML informa são atualizados; número, complemento, regime (CRT), telefone e contato preenchidos à mão são mantidos.
+async function importarEmpresa(ml, me) {
+  const c = me.company || {}, idf = me.identification || {}, a = me.address || {};
+  const so = (v, n) => String(v || '').replace(/\D/g, '').slice(0, n), tx = (v, n) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, n);
+  const doc = so(c.identification || idf.number, 14);
+  const tipo = idf.type === 'CNPJ' || doc.length === 14 ? 'cnpj' : 'cpf';
+  const cep = so(a.zip_code, 8);
+  let via = {};
+  if (cep.length === 8) { try { via = await (await fetch(`https://viacep.com.br/ws/${cep}/json/`)).json(); } catch { via = {}; } }
+  const end = tx(a.address, 120), m = end.match(/^(.*?)[,\s]+(\d+[A-Za-z]?)\b\s*(.*)$/);
+  const novo = tipo === 'cpf'
+    ? { tipo: 'cpf', xNome: tx([me.first_name, me.last_name].filter(Boolean).join(' ') || me.nickname, 60) }
+    : { tipo: 'cnpj', cnpj: doc, xNome: tx(c.corporate_name, 60), xFant: tx(c.brand_name, 60), ie: so(c.state_tax_id, 14), im: so(c.city_tax_id, 15),
+        xLgr: tx(via.logradouro || (m ? m[1] : end), 60), nro: m ? tx(m[2], 60) : '', xCpl: m ? tx(m[3], 60) : '', xBairro: tx(via.bairro, 60),
+        cMun: so(via.ibge, 7), xMun: tx(via.localidade || a.city, 60), UF: tx(via.uf || String(a.state || '').replace(/^BR-/, ''), 2), CEP: cep };
+  const [loja] = await sql`select l.empresa_id, (select usuario_id from acessos where ml_user_id=l.ml_user_id and papel='dono' limit 1) dono from lojas l where l.ml_user_id=${ml}`;
+  if (!loja || !loja.dono) return;
+  let emp = loja.empresa_id ? (await sql`select id, dados from empresas where id=${loja.empresa_id}`)[0] : null;
+  if (!emp && tipo === 'cnpj' && doc) emp = (await sql`select id, dados from empresas where dono_id=${loja.dono} and dados->>'cnpj'=${doc} order by id limit 1`)[0];
+  const velho = emp ? (typeof emp.dados === 'string' ? JSON.parse(emp.dados) : emp.dados) || {} : {};
+  const manter = ['nro', 'xCpl', 'crt', 'fone', 'email', 'contato'];
+  const dados = { ...velho };
+  for (const [k, v] of Object.entries(novo)) if (v !== '' && v != null && !(manter.includes(k) && velho[k])) dados[k] = v;
+  if (dados.tipo === 'cnpj' && !dados.crt) dados.crt = 4;
+  dados.origem = 'mercadolivre'; dados.importado_em = new Date().toISOString();
+  if (emp) await sql`update empresas set dados=${JSON.stringify(dados)}::jsonb, atualizado_em=now() where id=${emp.id}`;
+  else emp = (await sql`insert into empresas(dono_id, dados) values (${loja.dono}, ${JSON.stringify(dados)}::jsonb) returning id`)[0];
+  await sql`update lojas set empresa_id=${emp.id} where ml_user_id=${ml}`;
+}
+
+
+// ===== Sincronização (somente leitura, GET pela fila; só lojas da lista app_config.sync_lojas) =====
+const ITEM_ATTR = 'id,title,price,status,sub_status,available_quantity,sold_quantity,listing_type_id,seller_custom_field,permalink,thumbnail,category_id,catalog_listing,health,shipping,user_product_id,date_created,last_updated,attributes,pictures,variations,tags';
+const ITEM_ATTR_BULK = ITEM_ATTR.split(',').map((a) => 'body.' + a).join(',');
+async function lojasSync() { return String((await cfg('sync_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); }
+async function enfileirar(tipo, ml, caminho, ref = null) {
+  // não duplica o mesmo GET pendente
+  await sql`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, referencia, status)
+    select ${tipo}, 'GET', ${caminho}, ${ml}, ${ref}, 'pendente'
+    where not exists (select 1 from ml_jobs where caminho=${caminho} and ml_user_id=${ml} and status in ('pendente','executando'))`;
+}
+const skuDe = (it) => it.seller_custom_field || ((it.attributes || []).find((a) => a.id === 'SELLER_SKU') || {}).value_name || null;
+async function gravarItens(ml, lista) {
+  const rows = lista.filter(Boolean).map((it) => ({
+    id: it.id, titulo: it.title, preco: it.price, status: it.status, sub_status: (it.sub_status || []).join(','), estoque: it.available_quantity,
+    vendidos: it.sold_quantity, tipo_anuncio: it.listing_type_id, sku: skuDe(it), permalink: it.permalink, thumb: it.thumbnail, categoria: it.category_id,
+    catalogo: !!it.catalog_listing, saude: it.health ?? null, frete_gratis: !!(it.shipping && it.shipping.free_shipping), user_product_id: it.user_product_id || null,
+    criado: it.date_created, atualizado: it.last_updated,
+    dados: { attributes: (it.attributes || []).map((a) => ({ id: a.id, v: a.value_name })), fotos: (it.pictures || []).length, variacoes: (it.variations || []).length, tags: it.tags || [], logistica: it.shipping && it.shipping.logistic_type },
+  }));
+  if (!rows.length) return 0;
+  await q(`insert into ml_itens(id,ml_user_id,titulo,preco,status,sub_status,estoque,vendidos,tipo_anuncio,sku,permalink,thumb,categoria,catalogo,saude,frete_gratis,user_product_id,criado,atualizado,sincronizado_em,dados)
+    select r.id,$2::bigint,r.titulo,r.preco,r.status,r.sub_status,r.estoque,r.vendidos,r.tipo_anuncio,r.sku,r.permalink,r.thumb,r.categoria,r.catalogo,r.saude,r.frete_gratis,r.user_product_id,r.criado,r.atualizado,now(),r.dados
+    from jsonb_to_recordset($1::jsonb) r(id text,titulo text,preco numeric,status text,sub_status text,estoque int,vendidos int,tipo_anuncio text,sku text,permalink text,thumb text,categoria text,catalogo boolean,saude numeric,frete_gratis boolean,user_product_id text,criado timestamptz,atualizado timestamptz,dados jsonb)
+    on conflict(id) do update set titulo=excluded.titulo,preco=excluded.preco,status=excluded.status,sub_status=excluded.sub_status,estoque=excluded.estoque,vendidos=excluded.vendidos,
+    tipo_anuncio=excluded.tipo_anuncio,sku=excluded.sku,permalink=excluded.permalink,thumb=excluded.thumb,categoria=excluded.categoria,catalogo=excluded.catalogo,saude=excluded.saude,
+    frete_gratis=excluded.frete_gratis,user_product_id=excluded.user_product_id,criado=excluded.criado,atualizado=excluded.atualizado,sincronizado_em=now(),dados=excluded.dados`, [JSON.stringify(rows), String(ml)]);
+  return rows.length;
+}
+async function gravarPedidos(ml, lista) {
+  // Sem dados pessoais: do comprador fica só o ID.
+  const rows = lista.map((o) => ({
+    id: o.id, criado: o.date_created, fechado: o.date_closed, status: o.status, total: o.total_amount, pago: o.paid_amount,
+    tarifa: (o.order_items || []).reduce((s, i) => s + Number(i.sale_fee || 0) * Number(i.quantity || 1), 0),
+    itens: (o.order_items || []).map((i) => ({ id: i.item && i.item.id, titulo: i.item && i.item.title, sku: i.item && i.item.seller_sku, qtd: i.quantity, unit: i.unit_price, tarifa: i.sale_fee, tipo: i.listing_type_id })),
+    envio_id: o.shipping && o.shipping.id || null, comprador_id: o.buyer && o.buyer.id || null, pack_id: o.pack_id || null, tags: o.tags || [],
+    dados: { cancelamento: o.cancel_detail ? { motivo: o.cancel_detail.description || o.cancel_detail.code } : null, mediacoes: (o.mediations || []).map((m) => m.id), pagamentos: (o.payments || []).map((p) => ({ status: p.status, metodo: p.payment_type, parcelas: p.installments, valor: p.transaction_amount, frete_pago: p.shipping_cost, reembolsado: p.transaction_amount_refunded })) },
+  }));
+  if (!rows.length) return 0;
+  await q(`insert into ml_pedidos(id,ml_user_id,criado,fechado,status,total,pago,tarifa,itens,envio_id,comprador_id,pack_id,tags,sincronizado_em,dados)
+    select r.id,$2::bigint,r.criado,r.fechado,r.status,r.total,r.pago,r.tarifa,r.itens,r.envio_id,r.comprador_id,r.pack_id,r.tags,now(),r.dados
+    from jsonb_to_recordset($1::jsonb) r(id bigint,criado timestamptz,fechado timestamptz,status text,total numeric,pago numeric,tarifa numeric,itens jsonb,envio_id bigint,comprador_id bigint,pack_id bigint,tags jsonb,dados jsonb)
+    on conflict(id) do update set fechado=excluded.fechado,status=excluded.status,total=excluded.total,pago=excluded.pago,tarifa=excluded.tarifa,itens=excluded.itens,envio_id=excluded.envio_id,pack_id=excluded.pack_id,tags=excluded.tags,sincronizado_em=now(),dados=excluded.dados`, [JSON.stringify(rows), String(ml)]);
+  // custo do frete pago pelo vendedor (1 GET por envio, só os que ainda não têm)
+  for (const r of rows) if (r.envio_id) {
+    const [p] = await sql`select frete_vendedor from ml_pedidos where id=${r.id}`;
+    if (p && p.frete_vendedor === null) await enfileirar('sync_envio', ml, '/shipments/' + r.envio_id + '/costs', String(r.id));
+  }
+  return rows.length;
+}
+async function gravarPerguntas(ml, lista) {
+  const rows = lista.map((x) => ({ id: x.id, item_id: x.item_id, texto: x.text, status: x.status, criada: x.date_created, resposta: x.answer && x.answer.text || null, respondida: x.answer && x.answer.date_created || null, comprador_id: x.from && x.from.id || null }));
+  if (!rows.length) return 0;
+  await q(`insert into ml_perguntas(id,ml_user_id,item_id,texto,status,criada,resposta,respondida,comprador_id,sincronizado_em)
+    select r.id,$2::bigint,r.item_id,r.texto,r.status,r.criada,r.resposta,r.respondida,r.comprador_id,now()
+    from jsonb_to_recordset($1::jsonb) r(id bigint,item_id text,texto text,status text,criada timestamptz,resposta text,respondida timestamptz,comprador_id bigint)
+    on conflict(id) do update set status=excluded.status,resposta=excluded.resposta,respondida=excluded.respondida,sincronizado_em=now()`, [JSON.stringify(rows), String(ml)]);
+  return rows.length;
+}
+async function gravarReclamacoes(ml, lista) {
+  const rows = lista.map((c) => ({ id: c.id, tipo: c.type, status: c.status, etapa: c.stage, motivo: c.reason_id, pedido_id: /^\d+$/.test(String(c.resource_id)) ? c.resource_id : null, criada: c.date_created, atualizada: c.last_updated, dados: { recurso: c.resource, acoes: ((c.players || []).find((p) => p.role === 'respondent') || {}).available_actions || [] } }));
+  if (!rows.length) return 0;
+  await q(`insert into ml_reclamacoes(id,ml_user_id,tipo,status,etapa,motivo,pedido_id,criada,atualizada,dados)
+    select r.id,$2::bigint,r.tipo,r.status,r.etapa,r.motivo,r.pedido_id,r.criada,r.atualizada,r.dados
+    from jsonb_to_recordset($1::jsonb) r(id bigint,tipo text,status text,etapa text,motivo text,pedido_id bigint,criada timestamptz,atualizada timestamptz,dados jsonb)
+    on conflict(id) do update set status=excluded.status,etapa=excluded.etapa,atualizada=excluded.atualizada,dados=excluded.dados`, [JSON.stringify(rows), String(ml)]);
+  return rows.length;
+}
+
+// ===== Avisos no Telegram (mesmo bot central; cada chat recebe só a loja ligada a ele) =====
+const escH = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
+async function aviso(ml, tipo, chave, texto, botoes = null) {
+  await sql`insert into avisos(ml_user_id, tipo, chave, texto, botoes) values(${ml}, ${tipo}, ${chave}, ${texto}, ${botoes ? JSON.stringify(botoes) : null}::jsonb) on conflict (chave) do nothing`;
+}
+async function enviarAvisos() {
+  const lista = await sql`select * from avisos where enviado_em is null and tentativas < 5 order by id limit 20`;
+  if (!lista.length) return 0;
+  const token = await cfg('telegram_bot_token');
+  if (!token) return 0;
+  let n = 0;
+  for (const a of lista) {
+    const chats = await sql`select chat_id from bot_usuarios where ativo and ml_user_id=${a.ml_user_id}`;
+    let ok = !chats.length; // sem ninguém ligado à loja: descarta
+    for (const c of chats) {
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ chat_id: c.chat_id, text: a.texto, parse_mode: 'HTML', disable_web_page_preview: true, ...(a.botoes ? { reply_markup: { inline_keyboard: a.botoes } } : {}) }) });
+      if (r.ok) ok = true; else console.error('telegram', r.status);
+    }
+    if (ok) { await sql`update avisos set enviado_em=now() where id=${a.id}`; n++; } else await sql`update avisos set tentativas=tentativas+1 where id=${a.id}`;
+  }
+  return n;
+}
+async function avisosPerguntas(ml, lista) {
+  for (const x of lista) if (x.status === 'UNANSWERED' && x.id) {
+    const [it] = await sql`select titulo from ml_itens where id=${x.item_id}`;
+    await aviso(ml, 'pergunta', 'pergunta:' + x.id, `❓ <b>Pergunta nova</b> #${x.id}\n${escH(it ? it.titulo : x.item_id)}\n\n“${escH(String(x.text || '').slice(0, 800))}”`,
+      [[{ text: '🤖 Sugerir com IA', callback_data: 'psug:' + x.id }, { text: '✍️ Responder', callback_data: 'presp:' + x.id }], [{ text: 'Ignorar', callback_data: 'pign:' + x.id }]]);
+  }
+}
+async function avisosPedidos(ml, lista) {
+  for (const o of lista) {
+    if (!o.id || o.status !== 'paid' || Date.now() - new Date(o.date_created).getTime() > 2 * 864e5) continue;
+    const itens = (o.order_items || []).map((i) => `${i.quantity}× ${escH(i.item && i.item.title)}${i.item && i.item.seller_sku ? ` <code>${escH(i.item.seller_sku)}</code>` : ''}`).join('\n');
+    const tarifa = (o.order_items || []).reduce((s, i) => s + Number(i.sale_fee || 0) * Number(i.quantity || 1), 0);
+    await aviso(ml, 'venda', 'venda:' + o.id, `💰 <b>Venda nova</b> — ${brl(o.total_amount)}\n${itens}\nTarifa ML: ${brl(tarifa)}\nPedido ${o.id}`);
+  }
+}
+async function avisosReclamacoes(ml, lista) {
+  for (const c of lista) if (c.id && c.status === 'opened')
+    await aviso(ml, 'reclamacao', 'reclamacao:' + c.id, `⚠️ <b>${c.type === 'returns' ? 'Devolução' : 'Reclamação'} aberta</b>\nPedido ${escH(c.resource_id)} · motivo ${escH(c.reason_id)}\nEtapa: ${escH(c.stage)}. Responda no Mercado Livre.`);
+}
+async function avisosItens(ml, lista) {
+  for (const it of lista) if (it && it.id && ['under_review', 'inactive'].includes(it.status))
+    await aviso(ml, 'anuncio', `anuncio:${it.id}:${it.status}:${(it.sub_status || []).join(',')}`, `🚩 <b>Anúncio ${it.status === 'under_review' ? 'em revisão' : 'inativo'}</b>\n${escH(it.title)}\n${it.id}${(it.sub_status || []).length ? ' · ' + escH(it.sub_status.join(', ')) : ''}`);
+}
+async function avisosRotina() {
+  const lojas = await lojasSync();
+  const agora = new Date(Date.now() - 3 * 3600e3); // horário de Brasília
+  const dia = agora.toISOString().slice(0, 10), hora = agora.getUTCHours();
+  for (const ml of lojas) {
+    // erros da fila: no máximo um aviso por hora
+    const [e] = await sql`select count(*)::int n from ml_jobs where ml_user_id=${ml} and status='erro' and concluido_em > now() - interval '1 hour'`;
+    if (e.n > 0) await aviso(ml, 'fila', `fila:${ml}:${dia}:${hora}`, `🛠 <b>Fila do ML</b>: ${e.n} chamada(s) com erro na última hora. Veja em Fila e histórico no portal.`);
+    // resumo do dia às 8h
+    if (hora >= 8) {
+      const [r] = await sql`select count(*) filter (where status<>'cancelled')::int vendas, coalesce(sum(total) filter (where status<>'cancelled'),0) fat,
+          (select count(*)::int from ml_perguntas where ml_user_id=${ml} and status='UNANSWERED') perg,
+          (select count(*)::int from ml_reclamacoes where ml_user_id=${ml} and status='opened') recl
+          from ml_pedidos where ml_user_id=${ml} and criado >= (${dia}::date - 1)::timestamp at time zone 'America/Sao_Paulo' and criado < ${dia}::date::timestamp at time zone 'America/Sao_Paulo'`;
+      await aviso(ml, 'resumo', `resumo:${ml}:${dia}`, `☀️ <b>Resumo de ontem</b>\nVendas: ${r.vendas} · ${brl(r.fat)}\nPerguntas sem resposta: ${r.perg}\nReclamações abertas: ${r.recl}`);
+    }
+  }
+}
+
+// Depois de um GET de sincronização: grava e, se houver, agenda a próxima página.
+async function posSync(j, d) {
+  const ml = j.ml_user_id, u = new URL('https://x' + j.caminho);
+  if (j.tipo === 'sync_itens_ids') {
+    const ids = d.results || [];
+    if (ids.length && d.scroll_id) { u.searchParams.set('scroll_id', d.scroll_id); await sql`insert into ml_jobs(tipo,metodo,caminho,ml_user_id,status) values('sync_itens_ids','GET',${u.pathname + u.search},${ml},'pendente')`; }
+    // multiget novo do ML: /items/bulk?ids= (até 20 por chamada; o limite conta chamadas, não o tamanho da resposta)
+    for (let i = 0; i < ids.length; i += 20) await enfileirar('sync_itens_det', ml, '/items/bulk?ids=' + ids.slice(i, i + 20).join(',') + '&attributes=' + ITEM_ATTR_BULK);
+    return 'ids ' + ids.length;
+  }
+  if (j.tipo === 'sync_itens_det') { const l = (Array.isArray(d) ? d : [d]).map((x) => (x && x.body) ? (x.code === undefined || x.code === 200 ? x.body : null) : x); await avisosItens(ml, l); return 'itens ' + await gravarItens(ml, l); }
+  if (j.tipo === 'sync_pedidos') {
+    const n = await gravarPedidos(ml, d.results || []);
+    await avisosPedidos(ml, d.results || []);
+    const off = Number(u.searchParams.get('offset') || 0), lim = Number(u.searchParams.get('limit') || 50), tot = (d.paging && d.paging.total) || 0;
+    if (off + lim < tot && off + lim < 5000) { u.searchParams.set('offset', off + lim); await enfileirar('sync_pedidos', ml, u.pathname + u.search); }
+    return 'pedidos ' + n + '/' + tot;
+  }
+  if (j.tipo === 'sync_pedido') { await avisosPedidos(ml, [d]); return 'pedidos ' + await gravarPedidos(ml, [d]); }
+  if (j.tipo === 'sync_envio') {
+    const custo = ((d.senders || [])[0] || {}).cost;
+    if (custo !== undefined && j.referencia) await sql`update ml_pedidos set frete_vendedor=${custo}, envio_modo=coalesce(envio_modo, ${d.gross_amount !== undefined ? 'me2' : null}) where id=${j.referencia}::bigint`;
+    return 'frete ' + custo;
+  }
+  if (j.tipo === 'sync_perguntas') {
+    const n = await gravarPerguntas(ml, d.questions || []);
+    await avisosPerguntas(ml, d.questions || []);
+    const off = Number(u.searchParams.get('offset') || 0), lim = Number(u.searchParams.get('limit') || 50), tot = d.total || 0;
+    if (off + lim < tot && off + lim < 1000) { u.searchParams.set('offset', off + lim); await enfileirar('sync_perguntas', ml, u.pathname + u.search); }
+    return 'perguntas ' + n + '/' + tot;
+  }
+  if (j.tipo === 'sync_pergunta') { await avisosPerguntas(ml, [d]); return 'perguntas ' + await gravarPerguntas(ml, [d]); }
+  if (j.tipo === 'sync_reclamacoes') {
+    const n = await gravarReclamacoes(ml, d.data || []);
+    await avisosReclamacoes(ml, d.data || []);
+    const off = Number(u.searchParams.get('offset') || 0), lim = Number(u.searchParams.get('limit') || 30), tot = (d.paging && d.paging.total) || 0;
+    if (off + lim < tot && off + lim < 600) { u.searchParams.set('offset', off + lim); await enfileirar('sync_reclamacoes', ml, u.pathname + u.search); }
+    return 'reclamacoes ' + n;
+  }
+  return '';
+}
+// Notificações recebidas viram GETs na fila (só lojas liberadas para sincronizar) + rotina periódica.
+async function agendarSync() {
+  const lojas = await lojasSync();
+  if (!lojas.length) return;
+  const ev = await q(`select id, topico, recurso, user_id from ml_eventos where not coalesce(processado,false) and user_id::text = any($1::text[]) order by id limit 200`, ['{' + lojas.join(',') + '}']);
+  for (const e of ev) {
+    const r = String(e.recurso || ''), ml = e.user_id;
+    let m;
+    if (e.topico === 'items' && (m = r.match(/^\/items\/(MLB\d+)$/))) await enfileirar('sync_itens_det', ml, '/items/' + m[1] + '?attributes=' + ITEM_ATTR);
+    else if (e.topico === 'orders_v2' && (m = r.match(/^\/orders\/(\d+)$/))) await enfileirar('sync_pedido', ml, '/orders/' + m[1]);
+    else if (e.topico === 'questions' && (m = r.match(/^\/questions\/(\d+)$/))) await enfileirar('sync_pergunta', ml, '/questions/' + m[1] + '?api_version=4');
+    await sql`update ml_eventos set processado=true where id=${e.id}`;
+  }
+  // a cada 6 h: vendas dos últimos 3 dias, perguntas sem resposta e reclamações abertas (pega o que a notificação perdeu)
+  for (const ml of lojas) {
+    const [rec] = await sql`select 1 from ml_jobs where ml_user_id=${ml} and tipo='sync_pedidos' and criado_em > now() - interval '6 hours' limit 1`;
+    if (rec) continue;
+    const de = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10) + 'T00:00:00.000-03:00';
+    await enfileirar('sync_pedidos', ml, `/orders/search?seller=${ml}&order.date_created.from=${encodeURIComponent(de)}&sort=date_desc&limit=50&offset=0`);
+    await enfileirar('sync_perguntas', ml, `/questions/search?seller_id=${ml}&status=UNANSWERED&api_version=4&limit=50&offset=0`);
+    await enfileirar('sync_reclamacoes', ml, `/post-purchase/v1/claims/search?player_role=respondent&player_user_id=${ml}&status=opened&limit=30&offset=0`);
+  }
+}
+
+async function worker() {
+  try { await agendarSync(); } catch (e) { console.error('agendarSync', e.message); }
+  try { await avisosRotina(); await enviarAvisos(); } catch (e) { console.error('avisos', e.message); }
+  const lote = Number((await cfg('fila_lote_por_minuto')) || 30);
+  await sql`update ml_jobs set status='pendente' where status='executando' and iniciado_em < now() - interval '10 minutes'`;
+  const jobs = await sql`update ml_jobs set status='executando', iniciado_em=now() where id in (
+      select id from ml_jobs where status='pendente' and (tentar_apos is null or tentar_apos<=now()) order by (tipo in ('consulta','responder')) desc, (tipo='sync_itens_ids') desc, id limit ${lote} for update skip locked) returning *`;
+  if (!jobs.length) return { executados: 0 };
+  const lojasLiberadas = new Set((await sql`select ml_user_id from lojas where escrita_ativa`).map((x) => String(x.ml_user_id)));
+  const tokens = {};
+  // Trava de segurança: escrita no ML só com app_config.fila_escrita_ativa = 'sim' (Admin)
+  const escritaLiberada = (await cfg('fila_escrita_ativa')) === 'sim';
+  let ok = 0, erro = 0;
+  const syncOk = await lojasSync();
+  for (const j of jobs) {
+    if (j.tipo === 'revogar') { await revogar(j); continue; }
+    const escrita = j.metodo !== 'GET';
+    if (escrita && (!escritaLiberada || !lojasLiberadas.has(String(j.ml_user_id)))) {
+      await sql`update ml_jobs set status='bloqueado', resposta=${!escritaLiberada ? 'escrita geral desligada no Admin' : 'escrita desta loja desligada'}, concluido_em=now() where id=${j.id}`;
+      continue;
+    }
+    if (j.tipo.startsWith('sync_') && !syncOk.includes(String(j.ml_user_id))) {
+      await sql`update ml_jobs set status='bloqueado', resposta='loja fora da lista de sincronização', concluido_em=now() where id=${j.id}`;
+      continue;
+    }
+    const t = tokens[j.ml_user_id] || (tokens[j.ml_user_id] = await tokenValido(j.ml_user_id));
+    // foto do "antes" para auditoria e desfazer
+    let antes = null;
+    const alvo = escrita ? (j.caminho.match(/^\/(items|user-products)\/[A-Z0-9]+/) || [])[0] : null;
+    if (alvo && j.metodo !== 'POST' || (alvo && /compatibilities/.test(j.caminho))) {
+      const g = await fetch('https://api.mercadolibre.com' + (/compatibilities/.test(j.caminho) ? alvo + '/compatibilities' : alvo), { headers: { authorization: 'Bearer ' + t.access_token } });
+      antes = g.ok ? await g.text() : null;
+    }
+    const init = { method: j.metodo, headers: { authorization: 'Bearer ' + t.access_token, 'content-type': 'application/json' } };
+    if (j.corpo && j.metodo !== 'GET') init.body = typeof j.corpo === 'string' ? j.corpo : JSON.stringify(j.corpo);
+    const r = await fetch('https://api.mercadolibre.com' + j.caminho, init);
+    const txt = await r.text();
+    if (r.status === 429) {
+      const n = Number(j.tentativas || 0) + 1;
+      await sql`update ml_jobs set status='pendente', tentativas=${n}, tentar_apos=now()+make_interval(secs=>${Math.min(3600, 30 * 2 ** n + Math.floor(Math.random() * 30))}), http_status=429 where id=${j.id}`;
+      erro++;
+      // devolve à fila os jobs do lote que ainda não rodaram
+      const resto = jobs.slice(jobs.indexOf(j) + 1).map((x) => x.id);
+      if (resto.length) await q(`update ml_jobs set status='pendente', iniciado_em=null where id = any($1::bigint[])`, ['{' + resto.join(',') + '}']);
+      break;
+    }
+    let extra = '';
+    // Anúncio novo nasce ativo no ML; o tipo 'criar_pausado' pausa na mesma hora, antes de qualquer outra coisa.
+    if (r.ok && j.tipo === 'criar_pausado') {
+      const novo = JSON.parse(txt);
+      const p = await fetch('https://api.mercadolibre.com/items/' + novo.id, { method: 'PUT', headers: init.headers, body: JSON.stringify({ status: 'paused' }) });
+      extra = '\n--PAUSA ' + p.status + ': ' + (await p.text()).slice(0, 2000);
+    }
+    if (r.ok && j.tipo.startsWith('sync_')) { try { extra = '\n--' + await posSync(j, JSON.parse(txt)); } catch (e) { console.error('sync', e.message); extra = '\n--falha ao gravar: ' + String(e.message).slice(0, 300); } }
+    if (r.ok && j.tipo === 'responder' && j.referencia) { await sql`update ml_perguntas set status='ANSWERED', respondida=now() where id=${j.referencia}::bigint`; await enfileirar('sync_pergunta', j.ml_user_id, '/questions/' + j.referencia + '?api_version=4'); }
+    if (r.ok && j.tipo === 'importar_empresa') { try { await importarEmpresa(j.ml_user_id, JSON.parse(txt)); extra = '\n--empresa importada'; } catch (e) { console.error('importar', e); extra = '\n--falha ao importar empresa'; } }
+    await sql`update ml_jobs set status=${r.ok ? 'ok' : 'erro'}, http_status=${r.status}, resposta=${(j.tipo.startsWith('sync_') && r.ok ? extra.trim() : txt + extra).slice(0, 200000)}, concluido_em=now() where id=${j.id}`;
+    if (escrita) await sql`insert into auditoria(ml_user_id,usuario_id,origem,job_id,metodo,caminho,antes,depois,corpo,http_status)
+        values(${j.ml_user_id},${j.usuario_id},${j.tipo},${j.id},${j.metodo},${j.caminho},${jsonOuNulo(antes)}::jsonb,${r.ok ? jsonOuNulo(txt) : null}::jsonb,${j.corpo ? JSON.stringify(j.corpo) : null}::jsonb,${r.status})`;
+    r.ok ? ok++ : erro++;
+    await new Promise((res) => setTimeout(res, 300));
+  }
+  try { await enviarAvisos(); } catch (e) { console.error('avisos', e.message); }
+  return { executados: jobs.length, ok, erro };
+}
+
+export default async function handler(req) {
+  const url = new URL(req.url);
+  const base = `${url.protocol}//${url.host}`;
+  try {
+    if (url.pathname === '/api') {
+      if (!(await ehAdmin(req))) return new Response('nao autorizado', { status: 401 });
+      const path = url.searchParams.get('path') || '/users/me';
+      const t = await tokenValido(url.searchParams.get('user'));
+      const init = { method: req.method === 'GET' ? 'GET' : req.method, headers: { authorization: 'Bearer ' + t.access_token, 'content-type': 'application/json' } };
+      if (req.method !== 'GET') init.body = await req.text();
+      const r = await fetch('https://api.mercadolibre.com' + path, init);
+      return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json' } });
+    }
+    if (req.method === 'GET' && url.pathname === '/callback') {
+      const code = url.searchParams.get('code');
+      const state = url.searchParams.get('state') || '';
+      if (!code) return html('Nenhum código recebido do Mercado Livre.', 400);
+      // Proteção contra falsificação: o pedido de conexão tem de ter saído do portal (state de uso único, válido por 10 minutos).
+      const [st] = await sql`delete from ml_oauth_state where state=${state} and criado_em > now() - interval '10 minutes' returning usuario_id`;
+      if (!st) return html('Pedido de conexão inválido ou expirado. Comece de novo pelo portal.', 403);
+      const r = await trocarCodigo(code, base);
+      if (r.erro) { console.error('callback', r.erro); return html('Não deu certo conectar a conta. Tente de novo pelo portal.', 500); }
+      const uid = st.usuario_id, ml = r.user_id;
+      const [loja] = await sql`select dono_id from lojas where ml_user_id=${ml}`;
+      if (loja) {
+        // loja já cadastrada: só quem é dono dela pode reconectar
+        const [ok] = await sql`select 1 from acessos where usuario_id=${uid} and ml_user_id=${ml} and papel in ('dono','socio')`;
+        if (!ok) return html('Esta conta do Mercado Livre já pertence a outra pessoa no portal.', 403);
+      } else {
+        // loja nova: quem conectou vira o dono
+        const [d] = await sql`insert into donos(nome) select coalesce(nome, email) from usuarios where id=${uid} returning id`;
+        await sql`insert into lojas(ml_user_id, dono_id) values(${ml}, ${d.id})`;
+        await sql`insert into acessos(usuario_id, ml_user_id, papel, concedido_por) values(${uid}, ${ml}, 'dono', ${uid})`;
+      }
+      await sql`update ml_jobs set status='cancelado', resposta='loja reconectada', concluido_em=now() where ml_user_id=${ml} and tipo='revogar' and status='pendente'`;
+      await sql`update lojas set desconectada_em=null where ml_user_id=${ml}`;
+      await salvarTokens(ml, r.j.access_token, r.j.refresh_token, r.j.expires_in, r.j.scope);
+      // nome da loja (apelido no ML) para aparecer no portal
+      try { const me = await (await fetch('https://api.mercadolibre.com/users/me', { headers: { authorization: 'Bearer ' + r.j.access_token } })).json();
+        if (me && me.nickname) await sql`update lojas set apelido=${String(me.nickname).slice(0, 80)} where ml_user_id=${ml}`;
+        if (me && me.id) await importarEmpresa(ml, me); } catch (e) { console.error('apelido/empresa', e); }
+      return html('Conta do Mercado Livre conectada com sucesso. Pode fechar esta página.');
+    }
+    if (url.pathname === '/worker') {
+      // Neon remove qualquer cabeçalho X-Neon-* vindo de fora: este só existe em chamada real do agendador.
+      if (!req.headers.get('x-neon-trigger-invocation-id') && !(await ehAdmin(req))) return new Response('nao autorizado', { status: 401 });
+      return Response.json(await worker());
+    }
+    if (req.method === 'POST') {
+      const bruto = await req.text();
+      if (bruto.length > 5000) return new Response('ok');
+      let p; try { p = JSON.parse(bruto); } catch { return new Response('ok'); }
+      // Só grava notificação do nosso aplicativo e de loja cadastrada (o ML exige resposta 200 mesmo assim).
+      if (!/^\d{1,20}$/.test(String(p.user_id)) || !/^\d{1,20}$/.test(String(p.application_id))) return new Response('ok');
+      const valida = (await sql`select 1 from lojas where ml_user_id=${p.user_id}::bigint and desconectada_em is null
+          and ${p.application_id} = (select valor from app_config where chave='ml_client_id')`.catch(() => [])).length > 0;
+      if (!valida) return new Response('ok');
+      // O ML exige HTTP 200 em até 500 ms: a gravação corre em paralelo e a resposta sai no máximo em 300 ms.
+      const grava = sql`insert into ml_eventos(topico,recurso,user_id,payload) values(${p.topic || null},${p.resource || null},${p.user_id || null},${JSON.stringify(p)})`.catch((e) => console.error('evento', e));
+      await Promise.race([grava, new Promise((r) => setTimeout(r, 300))]);
+      return new Response('ok');
+    }
+    if (url.pathname === '/status') {
+      if (!(await ehAdmin(req))) return new Response('nao autorizado', { status: 401 });
+      const t = await sql`select user_id, expira_em, atualizado_em from ml_tokens`;
+      const e = await sql`select count(*)::int n from ml_eventos`;
+      return Response.json({ conectado: t.length > 0, contas: t, eventos: e[0].n });
+    }
+    return html('Serviço ativo.');
+  } catch (e) {
+    console.error(e);
+    return html('Erro interno.', 500);
+  }
+}

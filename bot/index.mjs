@@ -1,0 +1,350 @@
+// Peça & Pronto Central — bot do Telegram: etiquetas e perguntas do ML (respostas vão para a fila, sob a trava de escrita)
+const DB = process.env.DATABASE_URL;
+const AI_URL = process.env.NEON_AI_GATEWAY_BASE_URL;
+const AI_TOKEN = process.env.NEON_AI_GATEWAY_TOKEN;
+const MODELO = 'claude-sonnet-5-5';
+
+async function q(query, params = []) {
+  const host = new URL(DB.replace(/^postgres(ql)?:/, 'https:')).hostname;
+  const r = await fetch(`https://${host}/sql`, {
+    method: 'POST',
+    headers: { 'Neon-Connection-String': DB, 'content-type': 'application/json' },
+    body: JSON.stringify({ query, params }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.message || 'erro sql');
+  return j.rows;
+}
+const cfg = async (k) => (await q('select valor from app_config where chave=$1', [k]))[0]?.valor;
+
+let TOKEN = null;
+async function tg(method, body) {
+  TOKEN = TOKEN || (await cfg('telegram_bot_token'));
+  const r = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  return r.json();
+}
+const enviar = (chat_id, text, extra = {}) => tg('sendMessage', { chat_id, text, parse_mode: 'HTML', ...extra });
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const PROMPT = `Você lê etiquetas de embalagem de peças CenterParts (guarnições/borrachas automotivas) a partir de uma foto.
+A etiqueta tem: logo CENTER, "Guarnicoes Linha Unificada", logo CENTERFLEX, uma linha de DESCRIÇÃO em maiúsculas abreviadas
+(ex.: "BORR PT PALIO 96/04 STRADA/SIENA 2/4P 3.8M GOTA PREMIUM"), o CÓDIGO de 7 dígitos logo abaixo (ex.: 8515550),
+um desenho do perfil, código de barras EAN-13 (ex.: 7 908428 402266) e "Data de Embalagem: dd/mm/aaaa".
+Abreviações: BORR PT = borracha de porta; PEST = pestana; CAN/CANAL = canaleta; 2/4P = 2 e 4 portas; DIANT = dianteira;
+TRAS = traseira; LD/LE = lado direito/esquerdo; C/ABA = com aba; S/ABA = sem aba; ORIG = original; anos "96/04" = 1996 a 2004;
+ano aberto "08/" = de 2008 em diante (ano_fim null); "/90" = até 1990. Linha: PREMIUM, MAX, RINO, ORIGINAL ou vazio.
+O ano escrito vale para o grupo de carros que vem depois dele, salvo carro com ano próprio.
+Se algum caractere estiver coberto ou borrado, deduza pelo contexto e marque confianca "media"; se não der para ler o código, "baixa".
+Se a imagem NÃO for uma etiqueta, responda {"eh_etiqueta": false}.
+Responda SOMENTE um JSON válido, sem texto extra, neste formato:
+{"eh_etiqueta":true,"codigo":"","ean":"","texto_original":"","tipo":"","montadora":"","veiculos":[{"modelo":"","ano_ini":null,"ano_fim":null}],
+"ano_ini":null,"ano_fim":null,"portas":"","comprimento_m":null,"perfil":"","linha":"","data_embalagem":"aaaa-mm-dd","confianca":"alta|media|baixa","obs":""}`;
+
+const hoje = () => `Data de hoje: ${new Date().toISOString().slice(0, 10)}. Datas de embalagem até hoje são normais.\n`;
+
+class ErroJSON extends Error {}
+const TENTATIVAS_LEITURA = 3;
+function extrairJSON(txt) {
+  const limpo = String(txt || '').replace(/```(?:json)?/gi, '');
+  const m = limpo.match(/\{[\s\S]*\}/);
+  if (!m) throw new ErroJSON('IA não devolveu JSON');
+  try { return JSON.parse(m[0]); } catch (_) {}
+  try { return JSON.parse(m[0].replace(/,\s*([}\]])/g, '$1')); } // vírgula sobrando antes de } ou ]
+  catch (err) { throw new ErroJSON('IA devolveu JSON quebrado: ' + err.message); }
+}
+const REFORCO_JSON = '\n\nATENÇÃO: a resposta anterior veio com JSON inválido. Responda APENAS o objeto JSON, completo e válido, começando em { e terminando em }, sem texto antes ou depois e sem crases.';
+
+// Lê a etiqueta e, se a IA devolver JSON quebrado, tenta de novo sozinha (até TENTATIVAS_LEITURA vezes).
+async function lerEtiquetaComRetentativa(b64, mime, aoRepetir) {
+  let ultimo;
+  for (let t = 1; t <= TENTATIVAS_LEITURA; t++) {
+    try { return await lerEtiqueta(b64, mime, t > 1 ? REFORCO_JSON : ''); }
+    catch (err) {
+      if (!(err instanceof ErroJSON)) throw err;
+      ultimo = err;
+      console.error(`leitura etiqueta: tentativa ${t} com JSON quebrado`, err.message);
+      if (t < TENTATIVAS_LEITURA && aoRepetir) { try { await aoRepetir(t + 1); } catch (_) {} }
+    }
+  }
+  ultimo.message = `${ultimo.message} (após ${TENTATIVAS_LEITURA} tentativas)`;
+  throw ultimo;
+}
+
+// Usa a chave própria que estiver no app_config (Anthropic, OpenAI ou Gemini); sem nenhuma, usa o AI Gateway do Neon.
+async function lerEtiqueta(b64, mime, reforco = '') {
+  const modelo = await cfg('ia_modelo');
+  const kA = await cfg('anthropic_api_key'), kO = await cfg('openai_api_key'), kG = await cfg('gemini_api_key');
+  if (kA || !(kO || kG)) {
+    const url = kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`;
+    const auth = kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` };
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: modelo || MODELO, max_tokens: 1500, messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: mime, data: b64 } }, { type: 'text', text: hoje() + PROMPT + reforco }] }] }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error('IA: ' + (j.error?.message || r.status));
+    return extrairJSON((j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(''));
+  }
+  if (kO) {
+    const r = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST', headers: { authorization: `Bearer ${kO}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: modelo || 'gpt-4.1-mini', response_format: { type: 'json_object' }, messages: [{ role: 'user', content: [
+        { type: 'text', text: hoje() + PROMPT + reforco }, { type: 'image_url', image_url: { url: `data:${mime};base64,${b64}` } }] }] }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error('IA: ' + (j.error?.message || r.status));
+    return extrairJSON(j.choices?.[0]?.message?.content);
+  }
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo || 'gemini-2.5-flash'}:generateContent`, {
+    method: 'POST', headers: { 'x-goog-api-key': kG, 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [{ inline_data: { mime_type: mime, data: b64 } }, { text: hoje() + PROMPT + reforco }] }],
+      generationConfig: { responseMimeType: 'application/json' } }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error('IA: ' + (j.error?.message || r.status));
+  return extrairJSON((j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join(''));
+}
+
+async function baixarFoto(file_id) {
+  const f = await tg('getFile', { file_id });
+  if (!f.ok) throw new Error('getFile falhou');
+  const r = await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.result.file_path}`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  const ext = (f.result.file_path.split('.').pop() || '').toLowerCase();
+  const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+  return { buf, mime };
+}
+
+function resumo(e, cat, dup) {
+  const anos = e.ano_ini ? `${e.ano_ini} a ${e.ano_fim ?? 'atual'}` : '—';
+  const veic = (e.veiculos || []).map((v) => v.modelo + (v.ano_ini && (v.ano_ini !== e.ano_ini || v.ano_fim !== e.ano_fim) ? ` (${v.ano_ini}-${v.ano_fim ?? ''})` : '')).join(', ');
+  let t = `<b>Etiqueta lida</b> (confiança: ${esc(e.confianca)})\n\n` +
+    `<b>Código:</b> ${esc(e.codigo)}\n<b>EAN:</b> ${esc(e.ean)}\n<b>Texto:</b> ${esc(e.texto_original)}\n\n` +
+    `<b>Tipo:</b> ${esc(e.tipo)}\n<b>Montadora:</b> ${esc(e.montadora)}\n<b>Veículos:</b> ${esc(veic)}\n<b>Anos:</b> ${anos}\n` +
+    `<b>Portas:</b> ${esc(e.portas)}\n<b>Comprimento:</b> ${e.comprimento_m ? String(e.comprimento_m).replace('.', ',') + ' m' : '—'}\n` +
+    `<b>Perfil:</b> ${esc(e.perfil)}\n<b>Linha:</b> ${esc(e.linha)}\n<b>Embalagem:</b> ${esc(e.data_embalagem)}`;
+  if (e.obs) t += `\n<i>${esc(e.obs)}</i>`;
+  t += cat ? `\n\n✅ Código conhecido: já temos ${cat.qtd_anuncios} anúncio(s) dessa peça.` : `\n\n🆕 Código ainda sem anúncio nosso.`;
+  if (dup) t += `\n⚠️ Esse código já foi enviado antes (registro #${dup}).`;
+  return t + `\n\nEstá certo?`;
+}
+
+async function tratarFoto(msg, usuario) {
+  const chat = msg.chat.id;
+  const file_id = msg.photo ? msg.photo[msg.photo.length - 1].file_id : msg.document.file_id;
+  await tg('sendChatAction', { chat_id: chat, action: 'typing' });
+  const { buf, mime } = await baixarFoto(file_id);
+  let e;
+  const aoRepetir = (t) => enviar(chat, `⚠️ A leitura dessa etiqueta veio com erro. Estou tentando de novo sozinho (tentativa ${t} de ${TENTATIVAS_LEITURA})…`, { reply_to_message_id: msg.message_id });
+  try { e = await lerEtiquetaComRetentativa(buf.toString('base64'), mime, aoRepetir); }
+  catch (err) {
+    const [r] = await q(`insert into etiquetas(chat_id,enviado_por,telegram_file_id,foto,status,extracao,msg_id) values($1,$2,$3,decode($4,'base64'),'erro',$5,$6) returning id`,
+      [chat, usuario, file_id, buf.toString('base64'), JSON.stringify({ erro: String(err.message), avisado: true }), msg.message_id]);
+    const txt = err instanceof ErroJSON
+      ? `❌ Não consegui ler essa etiqueta depois de ${TENTATIVAS_LEITURA} tentativas. Guardei a foto (#${r.id}) e ela entra na próxima releitura automática. Se puder, mande outra foto, de frente e bem nítida.`
+      : `📥 Foto recebida e guardada (#${r.id}). A leitura automática vai ser feita em seguida e eu te mostro o resultado aqui.`;
+    return enviar(chat, txt, { reply_to_message_id: msg.message_id });
+  }
+  return responderLeitura(chat, usuario, file_id, buf, e, msg.message_id, null);
+}
+
+const cap = (x) => (x ? String(x).trim().toLowerCase().replace(/^./, (c) => c.toUpperCase()) : x);
+function normalizar(e) {
+  e.tipo = cap(e.tipo); e.perfil = cap(e.perfil); e.montadora = cap(e.montadora);
+  e.linha = e.linha ? String(e.linha).trim().toUpperCase() : e.linha;
+  e.portas = e.portas ? String(e.portas).toUpperCase().replace(/\s|P$/g, '') : e.portas;
+  e.codigo = e.codigo ? String(e.codigo).replace(/\D/g, '') : e.codigo;
+  e.ean = e.ean ? String(e.ean).replace(/\D/g, '') : e.ean;
+  (e.veiculos || []).forEach((v) => { v.modelo = v.modelo ? String(v.modelo).trim().replace(/\b\w/g, (c) => c.toUpperCase()) : v.modelo; });
+  return e;
+}
+
+async function responderLeitura(chat, usuario, file_id, buf, e, msgId, idExistente) {
+  normalizar(e);
+  if (!e.eh_etiqueta) return enviar(chat, 'Essa foto não parece uma etiqueta CenterParts. Manda a foto da etiqueta, de frente e bem nítida.');
+  const cat = e.codigo ? (await q('select * from catalogo_anunciado where codigo=$1', [e.codigo]))[0] : null;
+  const dup = e.codigo ? (await q(`select min(id) id from etiquetas where codigo=$1 and status in ('lida','confirmada')`, [e.codigo]))[0]?.id : null;
+  const vals = [e.codigo, e.ean, e.texto_original, e.tipo, e.montadora, JSON.stringify(e.veiculos || []), e.ano_ini, e.ano_fim, e.portas, e.comprimento_m,
+    e.perfil, e.linha, /^\d{4}-\d{2}-\d{2}$/.test(e.data_embalagem || '') ? e.data_embalagem : null, e.confianca, JSON.stringify(e), dup];
+  let row;
+  if (idExistente) {
+    [row] = await q(`update etiquetas set codigo=$1,ean=$2,texto_original=$3,tipo=$4,montadora=$5,veiculos=$6::jsonb,ano_ini=$7::int,ano_fim=$8::int,portas=$9,
+      comprimento_m=$10::numeric,perfil=$11,linha=$12,data_embalagem=$13::date,confianca=$14,extracao=$15::jsonb,duplicada_de=$16::bigint,status='lida' where id=$17 returning id`,
+      [...vals, idExistente]);
+  } else {
+    [row] = await q(`insert into etiquetas(codigo,ean,texto_original,tipo,montadora,veiculos,ano_ini,ano_fim,portas,comprimento_m,perfil,linha,data_embalagem,confianca,extracao,duplicada_de,
+      chat_id,enviado_por,telegram_file_id,foto,msg_id)
+      values($1,$2,$3,$4,$5,$6::jsonb,$7::int,$8::int,$9,$10::numeric,$11,$12,$13::date,$14,$15::jsonb,$16::bigint,$17,$18,$19,decode($20,'base64'),$21::bigint) returning id`,
+      [...vals, chat, usuario, file_id, buf.toString('base64'), msgId]);
+  }
+  const extra = { reply_markup: { inline_keyboard: [[
+    { text: '✅ Certo', callback_data: `ok:${row.id}` }, { text: '✏️ Corrigir', callback_data: `fix:${row.id}` }]] } };
+  if (msgId) extra.reply_to_message_id = msgId;
+  return enviar(chat, resumo(e, cat, dup).replace('<b>Etiqueta lida</b>', `<b>Etiqueta #${row.id} lida</b>`), extra);
+}
+
+async function reprocessar() {
+  const pend = await q(`select id, chat_id, enviado_por, telegram_file_id, msg_id, extracao, translate(encode(foto,'base64'), E'\n', '') b64 from etiquetas where status='erro' order by id limit 20`);
+  let ok = 0;
+  for (const p of pend) {
+    try {
+      const e = await lerEtiquetaComRetentativa(p.b64, 'image/jpeg');
+      if (!e.eh_etiqueta) { await q(`update etiquetas set status='nao_etiqueta' where id=$1`, [p.id]); continue; }
+      await responderLeitura(p.chat_id, p.enviado_por, p.telegram_file_id, Buffer.from(p.b64, 'base64'), e, p.msg_id, p.id); ok++;
+    } catch (err) {
+      const jaAvisado = !!p.extracao?.avisado;
+      if (!jaAvisado && p.chat_id) {
+        try { await enviar(p.chat_id, `❌ Ainda não consegui ler a etiqueta #${p.id}. Se puder, mande outra foto, de frente e bem nítida.`, p.msg_id ? { reply_to_message_id: p.msg_id } : {}); } catch (_) {}
+      }
+      await q(`update etiquetas set extracao=$1 where id=$2`, [JSON.stringify({ erro: String(err.message), avisado: jaAvisado || !!p.chat_id }), p.id]);
+    }
+  }
+  return { pendentes: pend.length, lidas: ok };
+}
+
+
+// ===== Perguntas do ML pelo Telegram (avisos enviados pelo worker; aqui só os botões) =====
+async function iaTexto(prompt) {
+  const kA = await cfg('anthropic_api_key'), kO = await cfg('openai_api_key'), kG = await cfg('gemini_api_key');
+  if (kA || !(kO || kG)) {
+    const r = await fetch(kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`, { method: 'POST',
+      headers: { ...(kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` }), 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: (await cfg('ia_modelo_texto')) || 'claude-haiku-5-5', max_tokens: 600, messages: [{ role: 'user', content: prompt }] }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || r.status);
+    return (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+  }
+  if (kO) {
+    const r = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${kO}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-4.1-mini', messages: [{ role: 'user', content: prompt }] }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || r.status); return j.choices?.[0]?.message?.content || '';
+  }
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent', { method: 'POST', headers: { 'x-goog-api-key': kG, 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || r.status); return (j.candidates?.[0]?.content?.parts || []).map((x) => x.text || '').join('');
+}
+// pergunta da loja ligada a este chat (ninguém mexe em pergunta de outra loja)
+async function perguntaDoChat(chat, id) {
+  const [g] = await q(`select g.*, i.titulo, i.preco, i.estoque, i.dados, l.dono_id, b.papel from ml_perguntas g join bot_usuarios b on b.ml_user_id=g.ml_user_id and b.chat_id=$1 and b.ativo
+      join lojas l on l.ml_user_id=g.ml_user_id left join ml_itens i on i.id=g.item_id where g.id=$2::bigint`, [chat, id]);
+  return g;
+}
+async function responderPergunta(chat, g, texto) {
+  if (!['admin', 'dono', 'socio', 'gerente'].includes(g.papel)) return enviar(chat, 'Seu acesso no bot não permite responder perguntas.');
+  if (g.status !== 'UNANSWERED') return enviar(chat, `A pergunta #${g.id} já foi respondida.`);
+  texto = String(texto || '').trim().slice(0, 2000);
+  if (texto.length < 2) return enviar(chat, 'Resposta vazia.');
+  const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id) values('responder',$1,'POST','/answers',$2::jsonb,'pendente',$3) returning id`,
+    [String(g.id), JSON.stringify({ question_id: Number(g.id), text: texto }), g.ml_user_id]);
+  const trava = (await cfg('fila_escrita_ativa')) === 'sim';
+  return enviar(chat, `Resposta da pergunta #${g.id} na fila (item ${j.id}).${trava ? ' Vai ao Mercado Livre em até 1 minuto.' : '\n⚠️ A trava de escrita está desligada: só vai ao ML quando for liberada no Admin do portal.'}`);
+}
+async function sugerirPergunta(chat, g) {
+  const modelos = await q(`select titulo, texto from respostas_modelo where dono_id=$1 and ativo order by id limit 30`, [g.dono_id]);
+  const attrs = ((g.dados && g.dados.attributes) || []).filter((a) => a.v).slice(0, 40).map((a) => a.id + ': ' + a.v).join('; ');
+  const prompt = `Você responde perguntas de compradores no Mercado Livre para a loja Peça & Pronto (autopeças, borrachas de porta).
+Regras: português do Brasil, cordial e curto (até 350 caracteres), sem e-mail, telefone, link ou pedido para comprar fora do ML. Não invente: se a informação não estiver no anúncio, diga que vai confirmar ou peça o ano/modelo/versão do carro. Termine com "Equipe Peça & Pronto".
+Anúncio: ${g.titulo || g.item_id}. Preço: R$ ${g.preco ?? '?'}. Estoque: ${g.estoque ?? '?'}. Ficha técnica: ${attrs || '—'}.
+${modelos.length ? 'Respostas-modelo da loja (use quando servirem):\n' + modelos.map((m) => '- ' + m.titulo + ': ' + m.texto).join('\n') : ''}
+Pergunta do comprador: "${String(g.texto || '').slice(0, 1000)}"
+Responda só com o texto da resposta.`;
+  let txt;
+  try { txt = String(await iaTexto(prompt)).trim().slice(0, 2000); } catch (e) { return enviar(chat, 'A IA não respondeu agora. Tente de novo ou use ✍️ Responder.'); }
+  await q(`update ml_perguntas set sugestao=$1, sugestao_em=now() where id=$2`, [txt, g.id]);
+  return enviar(chat, `🤖 Sugestão para a pergunta #${g.id}:\n\n${esc(txt)}`, { reply_markup: { inline_keyboard: [[{ text: '✅ Enviar esta', callback_data: 'penv:' + g.id }, { text: '✍️ Editar', callback_data: 'presp:' + g.id }]] } });
+}
+
+async function tratarUpdate(u) {
+  if (u.callback_query) {
+    const cq = u.callback_query, chat = cq.message.chat.id;
+    const autorizado = (await q('select 1 from bot_usuarios where chat_id=$1 and ativo', [chat])).length;
+    if (!autorizado) return tg('answerCallbackQuery', { callback_query_id: cq.id });
+    const [acao, id] = cq.data.split(':');
+    if (acao === 'ok') {
+      await q(`update etiquetas set status='confirmada' where id=$1 and chat_id=$2`, [id, chat]);
+      await tg('editMessageReplyMarkup', { chat_id: chat, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } });
+      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Gravado ✅' });
+      return enviar(chat, `Etiqueta #${id} confirmada e gravada. Pode mandar a próxima.`);
+    }
+    if (acao === 'fix') {
+      await q(`update etiquetas set status='corrigir' where id=$1 and chat_id=$2`, [id, chat]);
+      await tg('answerCallbackQuery', { callback_query_id: cq.id });
+      return enviar(chat, `Escreve o que está errado na etiqueta #${id} (ex.: "código 8515550", "linha MAX"), respondendo a esta mensagem.`,
+        { reply_markup: { force_reply: true } });
+    }
+    if (['psug', 'presp', 'pign', 'penv'].includes(acao)) {
+      const g = await perguntaDoChat(chat, id);
+      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: g ? '' : 'Pergunta não encontrada' });
+      if (!g) return;
+      if (acao === 'pign') return tg('editMessageReplyMarkup', { chat_id: chat, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } });
+      if (acao === 'psug') return sugerirPergunta(chat, g);
+      if (acao === 'penv') { await tg('editMessageReplyMarkup', { chat_id: chat, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } }); return responderPergunta(chat, g, g.sugestao); }
+      return enviar(chat, `Escreva a resposta da pergunta #${g.id} respondendo a esta mensagem.\n\n“${esc(g.texto)}”`, { reply_markup: { force_reply: true } });
+    }
+    return;
+  }
+  const msg = u.message || u.edited_message;
+  if (!msg) return;
+  const chat = msg.chat.id;
+  const usuario = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || String(chat);
+  const texto = (msg.text || '').trim();
+  const autorizado = (await q('select 1 from bot_usuarios where chat_id=$1 and ativo', [chat])).length;
+
+  if (!autorizado) {
+    const m = texto.match(/^\/start\s+(\S+)/);
+    if (m && m[1].toUpperCase() === (await cfg('bot_convite'))) {
+      await q(`insert into bot_usuarios(chat_id,nome,usuario) values($1,$2,$3) on conflict (chat_id) do update set ativo=true`, [chat, usuario, msg.from?.username]);
+      return enviar(chat, `Olá, ${esc(usuario)}! Acesso liberado.\n\nÉ só mandar a <b>foto de cada etiqueta</b>, de frente e nítida (uma foto por etiqueta). Eu leio, mostro o que entendi e você confirma.\n\n/resumo mostra quantas já foram gravadas.`);
+    }
+    return enviar(chat, 'Este é o bot interno da Peça & Pronto. Para usar, mande /start seguido do código de convite.');
+  }
+
+  if (msg.photo || (msg.document && /^image\//.test(msg.document.mime_type || ''))) return tratarFoto(msg, usuario);
+
+  if (msg.reply_to_message && /pergunta #(\d+)/.test(msg.reply_to_message.text || '') && texto) {
+    const g = await perguntaDoChat(chat, msg.reply_to_message.text.match(/pergunta #(\d+)/)[1]);
+    if (!g) return enviar(chat, 'Pergunta não encontrada.');
+    return responderPergunta(chat, g, texto);
+  }
+  if (msg.reply_to_message && /etiqueta #(\d+)/.test(msg.reply_to_message.text || '') && texto) {
+    const id = msg.reply_to_message.text.match(/etiqueta #(\d+)/)[1];
+    await q(`update etiquetas set correcao=coalesce(correcao||E'\\n','')||$1, status='corrigida' where id=$2 and chat_id=$3`, [texto, id, chat]);
+    return enviar(chat, `Anotei a correção na etiqueta #${id}. Obrigado!`);
+  }
+  if (texto.startsWith('/reprocessar')) {
+    const adm = (await q(`select 1 from bot_usuarios where chat_id=$1 and papel='admin'`, [chat])).length;
+    if (!adm) return enviar(chat, 'Só o administrador pode usar esse comando.');
+    const r = await reprocessar();
+    return enviar(chat, `Reprocessadas: ${r.lidas} de ${r.pendentes} fotos pendentes.`);
+  }
+  if (texto.startsWith('/resumo')) {
+    const [r] = await q(`select count(*) filter (where status in ('confirmada','corrigida')) ok, count(*) filter (where status='lida') pend,
+      count(*) filter (where status in ('corrigir','erro')) prob, count(distinct codigo) filter (where status in ('confirmada','corrigida')) codigos from etiquetas`);
+    return enviar(chat, `<b>Resumo das etiquetas</b>\nGravadas: ${r.ok} (${r.codigos} códigos diferentes)\nAguardando confirmação: ${r.pend}\nCom problema: ${r.prob}`);
+  }
+  return enviar(chat, 'Manda a foto da etiqueta 📷 (ou /resumo).');
+}
+
+export default {
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/setup') {
+      const secret = await cfg('telegram_webhook_secret');
+      const r = await tg('setWebhook', { url: `${url.origin}/tg`, secret_token: secret, allowed_updates: ['message', 'edited_message', 'callback_query'] });
+      const me = await tg('getMe', {});
+      return Response.json({ webhook: r.ok, descricao: r.description, bot: me.result?.username });
+    }
+    if (url.pathname === '/tg' && req.method === 'POST') {
+      if (req.headers.get('x-telegram-bot-api-secret-token') !== (await cfg('telegram_webhook_secret'))) return new Response('no', { status: 401 });
+      const u = await req.json();
+      const novo = await q('insert into bot_updates(update_id) values($1) on conflict do nothing returning update_id', [u.update_id]);
+      if (!novo.length) return new Response('ok');
+      try { await tratarUpdate(u); } catch (e) { console.error(e); }
+      return new Response('ok');
+    }
+    return Response.json({ ok: true, servico: 'Peça & Pronto Central' });
+  },
+};
