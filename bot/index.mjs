@@ -238,7 +238,7 @@ async function baixarFoto(file_id) {
 
 function resumo(e, cat, dup) {
   const anos = e.ano_ini ? `${e.ano_ini} a ${e.ano_fim ?? 'atual'}` : '—';
-  const veic = (e.veiculos || []).map((v) => `\n• ${v.revisar ? '⚠️ ' : ''}${v.modelo}${v.ano_ini || v.ano_fim ? ` (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})` : ''}${v.regra ? ` — <i>${v.regra}</i>` : ''}`).join('');
+  const veic = (e.veiculos || []).map((v) => `\n• ${v.revisar ? '⚠️ ' : ''}${v.modelo}${v.ano_ini || v.ano_fim ? ` (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})` : ''}${(v.detalhes || []).length ? ` · ${v.detalhes.join('; ')}` : ''}${v.origem && v.origem !== 'título e etiqueta' ? ` [só ${v.origem}]` : ''}${v.regra ? ` — <i>${v.regra}</i>` : ''}`).join('');
   let t = `<b>Etiqueta lida</b> (confiança: ${esc(e.confianca)})\n\n` +
     `<b>Código:</b> ${esc(e.codigo)}\n<b>EAN:</b> ${esc(e.ean)}\n<b>Texto:</b> ${esc(e.texto_original)}\n\n` +
     `<b>Tipo:</b> ${esc(e.tipo)}\n<b>Montadora:</b> ${esc(e.montadora)}\n<b>Veículos:</b> ${esc(veic)}\n<b>Anos:</b> ${anos}\n` +
@@ -297,7 +297,34 @@ function normalizar(e) {
 // fabricados nesse período (FIPE, tabela fipe_modelos, com 1 ano de tolerância). Carro que não era fabricado nesse período não herda
 // o ano: vale o ano que a lista de aplicações da etiqueta traz para ele. Sem isso, o carro vai para "revisar" (não sobe).
 const chaveModelo = (m) => String(m || '').trim().split(/[\s/]+/)[0].toUpperCase().replace(/^S-?10$/, 'S10').replace(/^D-?20$/, 'D-20');
+// Título (azul) e lista de aplicações (verde) garantem a compatibilidade (regra do especialista, 07/12/2026):
+// carro só no título entra, carro só na lista entra, carro nos dois entra uma vez. Geração solta ("G-5") não é carro.
+const detalheAplicacao = (t) => {
+  const s = String(t || ''), d = [];
+  const pt = s.match(/\b(\d(?:\/\d)*)\s*P\b/i); if (pt) d.push(pt[1] + 'P');
+  const mm = s.match(/(\d[\d.]*)\s*mm/i); if (mm) d.push((Number(mm[1].replace(/\./g, '')) / 1000).toFixed(2).replace('.', ',') + ' m');
+  return d.join(' ');
+};
+function juntarTituloEtiqueta(e) {
+  const vs = Array.isArray(e.veiculos) ? e.veiculos : [];
+  const apl = Array.isArray(e.aplicacoes) ? e.aplicacoes : [];
+  vs.forEach((v) => { v.origem = 'título'; });
+  for (const a of apl) {
+    if (!a.modelo || /^G-?\d+$/i.test(String(a.modelo).trim())) continue;
+    const k = chaveModelo(a.modelo), det = detalheAplicacao(a.texto);
+    let v = vs.find((x) => chaveModelo(x.modelo) === k);
+    if (!v) {
+      v = { modelo: String(a.modelo).trim(), montadora: a.montadora || e.montadora || null, origem: 'etiqueta' };
+      if (a.ano_ini != null || a.ano_fim != null) { v.ano_ini = a.ano_ini ?? null; v.ano_fim = a.ano_fim ?? null; }
+      vs.push(v);
+    } else if (v.origem === 'título') v.origem = 'título e etiqueta';
+    if (det) v.detalhes = [...new Set([...(v.detalhes || []), det])];
+  }
+  e.veiculos = vs;
+  return e;
+}
 async function aplicarRegraAnos(e) {
+  juntarTituloEtiqueta(e);
   const vs = Array.isArray(e.veiculos) ? e.veiculos : [];
   if (!vs.length) return e;
   const fipe = {}; for (const r of await q('select modelo, ano_ini, ano_fim from fipe_modelos')) fipe[r.modelo] = r;
