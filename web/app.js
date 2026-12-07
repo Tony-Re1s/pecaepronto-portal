@@ -63,10 +63,34 @@ function topo(rota) {
 document.addEventListener('click', (e) => { if (document.body.classList.contains('menu-aberto')) return; document.querySelectorAll('nav.menu details[open]').forEach((d) => { if (!d.contains(e.target) || e.target.closest('.sub a')) d.open = false; }); });
 document.addEventListener('toggle', (e) => { if (e.target.matches?.('nav.menu details') && e.target.open && !document.body.classList.contains('menu-aberto')) document.querySelectorAll('nav.menu details[open]').forEach((d) => d !== e.target && (d.open = false)); }, true);
 
+
+// gráficos simples do painel (HTML/CSS puro, sem biblioteca)
+function barrasH(itens, fmt = n) {
+  const max = Math.max(1, ...itens.map((i) => Number(i.v) || 0));
+  return `<div class="barrash">${itens.map((i) => `<div class="bh"><span class="bh-n" title="${esc(i.t)}">${esc(i.t)}</span><span class="bh-b"><i style="width:${Math.max(2, Math.round(((Number(i.v) || 0) / max) * 100))}%;${i.c ? 'background:' + i.c : ''}"></i></span><span class="bh-v">${fmt(i.v)}</span></div>`).join('')}</div>`;
+}
+function graficosPainel(an, ads) {
+  const dias = (an && an.porDia) || [];
+  const max = Math.max(1, ...dias.map((d) => Number(d.faturamento)));
+  const fat = dias.reduce((s, d) => s + Number(d.faturamento || 0), 0), ped = dias.reduce((s, d) => s + Number(d.pedidos || 0), 0);
+  const ST = [['active', 'Ativos', '#16A34A'], ['paused', 'Pausados', '#F59E0B'], ['under_review', 'Em revisão', '#DC2626'], ['inactive', 'Inativos', '#991B1B'], ['closed', 'Finalizados', '#9CA3AF']];
+  const status = ST.map(([k, t, c]) => ({ t, v: ads.filter((a) => a.status === k).length, c })).filter((x) => x.v);
+  const top = [...ads].filter((a) => a.vendidos > 0).sort((a, b) => b.vendidos - a.vendidos).slice(0, 8).map((a) => ({ t: a.titulo, v: a.vendidos }));
+  const margens = ads.filter((a) => a.margem_pct != null);
+  const faixas = [['negativa', (m) => m < 0, '#DC2626'], ['0–10%', (m) => m >= 0 && m < 10, '#F59E0B'], ['10–20%', (m) => m >= 10 && m < 20, '#2563EB'], ['20% ou mais', (m) => m >= 20, '#16A34A']]
+    .map(([t, f, c]) => ({ t, v: margens.filter((a) => f(a.margem_pct)).length, c }));
+  return `<div class="grade2">
+    <div class="bloco"><h2>Faturamento — últimos 30 dias</h2>${dias.length ? `<div class="sub-titulo">${brl(fat)} em ${n(ped)} pedidos</div><div class="barras">${dias.map((d) => `<div class="barra" title="${esc(d.dia)}: ${brl(d.faturamento)} (${d.pedidos} pedidos)"><span style="height:${Math.round((Number(d.faturamento) / max) * 100)}%"></span></div>`).join('')}</div><div class="legenda"><span>${esc(dias[0].dia)}</span><span>${esc(dias[dias.length - 1].dia)}</span></div>` : '<div class="vazio">Nenhuma venda nos últimos 30 dias.</div>'}</div>
+    <div class="bloco"><h2>Situação dos anúncios</h2>${status.length ? barrasH(status) : '<div class="vazio">Sem anúncios sincronizados.</div>'}</div>
+    <div class="bloco"><h2>Mais vendidos (desde a criação)</h2>${top.length ? barrasH(top) : '<div class="vazio">Nenhum anúncio com venda ainda.</div>'}</div>
+    <div class="bloco"><h2>Margem estimada dos anúncios</h2>${margens.length ? barrasH(faixas) + `<small>${n(ads.length - margens.length)} anúncio(s) sem custo ligado ao SKU.</small>` : '<div class="vazio">Sem custo ligado aos anúncios.</div>'}</div>
+  </div>`;
+}
+
 // ---------- telas ----------
 const TELAS = {
   async painel() {
-    const p = await api('/api/painel');
+    const [p, an, ads] = await Promise.all([api('/api/painel'), api('/api/analise?dias=30').catch(() => null), api('/api/anuncios').catch(() => [])]);
     return `<div><h1>Painel</h1><div class="sub-titulo">Dados reais, somente leitura. Escrita no ML: ${p.escrita_global ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada (trava geral)</span>'}</div></div>
     <div class="grade">
       <div class="kpi"><span>Códigos no catálogo</span><strong>${n(p.catalogo.codigos)}</strong><small>${n(p.catalogo.anuncios)} anúncios</small></div>
@@ -78,6 +102,7 @@ const TELAS = {
     <div class="bloco"><h2>Minhas lojas</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Papel</th><th>Escrita no ML</th></tr></thead><tbody>
       ${p.lojas.map((l) => `<tr><td>${esc(l.apelido)}</td><td>${esc(l.papel)}</td><td>${l.escrita_ativa ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada</span>'}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja liberada.</td></tr>'}
     </tbody></table></div></div>
+    ${graficosPainel(an, Array.isArray(ads) ? ads : [])}
     <div class="aviso">Portal em teste. Os dados do ML chegam pela fila (só leitura); alterações no ML só com a trava de escrita liberada no Admin.</div>`;
   },
   async etiquetas() {

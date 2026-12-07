@@ -150,3 +150,10 @@ tr[hidden]{display:none}
   table.cartoes td input:not([type=checkbox]){max-width:60%;height:38px;font-size:16px}
   .vazio{text-align:center}
 }
+/* gráficos do painel */
+.barrash{display:flex;flex-direction:column;gap:8px}
+.bh{display:grid;grid-template-columns:minmax(0,40%) 1fr auto;gap:8px;align-items:center;font-size:13px}
+.bh-n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--suave)}
+.bh-b{background:#EEF1F5;border-radius:6px;height:14px;overflow:hidden}
+.bh-b i{display:block;height:100%;background:var(--marinho);border-radius:6px}
+.bh-v{font-weight:600;min-width:36px;text-align:right}
