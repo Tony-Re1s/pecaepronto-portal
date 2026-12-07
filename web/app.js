@@ -52,13 +52,16 @@ function topo(rota) {
   const ls = EU?.lojas || [], sel = lojaSel();
   const lojas = ls.length ? (ls.length > 1 ? `<option value="" ${sel ? '' : 'selected'}>Todas as lojas</option>` : '') + ls.map((l) => `<option value="${esc(l.id)}" ${l.id === sel ? 'selected' : ''}>${esc(l.apelido)} · ${esc(NOME_PAPEL[l.papel] || l.papel)}</option>`).join('') : '';
   return `<header class="topo"><a class="marca" href="#painel"><span class="selo">P&amp;</span>Peça &amp; Pronto</a>
-    <div class="usuario">${lojas ? `<select aria-label="Loja" id="sel-loja">${lojas}</select>` : ''}<span>${esc(EU?.nome || EU?.email || '')}</span><button class="btn" data-acao="sair">Sair</button></div></header>
+    <div class="usuario">${lojas ? `<select aria-label="Loja" id="sel-loja">${lojas}</select>` : ''}<span class="so-pc">${esc(EU?.nome || EU?.email || '')}</span><button class="btn so-pc" data-acao="sair">Sair</button></div>
+    <button class="btn-menu so-cel" data-acao="menu" aria-label="Abrir menu" aria-expanded="false">☰</button></header>
   <nav class="menu" aria-label="Menu principal"><a href="#painel" class="${rota === 'painel' ? 'ativo' : ''}">Painel</a>
-  ${GRUPOS.map(([g, todos]) => [g, todos.filter(([t]) => (MIN_TELA[t] || 1) <= meuNivel())]).filter(([, it]) => it.length).map(([g, it]) => `<details><summary class="${g === ag ? 'ativo' : ''}">${g} ▾</summary><div class="sub">
-    ${it.map(([t, r]) => (r ? `<a href="#${r}">${t}</a>` : `<a class="em-breve" href="#em-breve">${t} · em breve</a>`)).join('')}</div></details>`).join('')}</nav>`;
+  ${GRUPOS.map(([g, todos]) => [g, todos.filter(([t]) => (MIN_TELA[t] || 1) <= meuNivel())]).filter(([, it]) => it.length).map(([g, it]) => `<details${g === ag && matchMedia('(max-width:720px)').matches ? ' open' : ''}><summary class="${g === ag ? 'ativo' : ''}">${g} ▾</summary><div class="sub">
+    ${it.map(([t, r]) => (r ? `<a href="#${r}">${t}</a>` : `<a class="em-breve" href="#em-breve">${t} · em breve</a>`)).join('')}</div></details>`).join('')}
+  <div class="menu-rodape so-cel"><span>${esc(EU?.nome || EU?.email || '')}</span><button class="btn" data-acao="sair">Sair</button></div></nav>
+  <nav class="abas so-cel" aria-label="Atalhos">${[['painel', '⌂', 'Painel'], ['vendas', '$', 'Vendas'], ['perguntas', '?', 'Perguntas'], ['anuncios', '▤', 'Anúncios']].map(([r, i, t]) => `<a href="#${r}" class="${rota === r ? 'ativo' : ''}"><b>${i}</b>${t}</a>`).join('')}<a href="#" data-acao="menu"><b>☰</b>Menu</a></nav>`;
 }
-document.addEventListener('click', (e) => { document.querySelectorAll('nav.menu details[open]').forEach((d) => { if (!d.contains(e.target) || e.target.closest('.sub a')) d.open = false; }); });
-document.addEventListener('toggle', (e) => { if (e.target.matches?.('nav.menu details') && e.target.open) document.querySelectorAll('nav.menu details[open]').forEach((d) => d !== e.target && (d.open = false)); }, true);
+document.addEventListener('click', (e) => { if (document.body.classList.contains('menu-aberto')) return; document.querySelectorAll('nav.menu details[open]').forEach((d) => { if (!d.contains(e.target) || e.target.closest('.sub a')) d.open = false; }); });
+document.addEventListener('toggle', (e) => { if (e.target.matches?.('nav.menu details') && e.target.open && !document.body.classList.contains('menu-aberto')) document.querySelectorAll('nav.menu details[open]').forEach((d) => d !== e.target && (d.open = false)); }, true);
 
 // ---------- telas ----------
 const TELAS = {
@@ -935,10 +938,26 @@ async function rotear() {
     const tela = nomeTela && (MIN_TELA[nomeTela] || 1) > meuNivel() ? TELAS.painel : (TELAS[rota] || TELAS.painel);
     $app().innerHTML = topo(rota) + '<main><div class="carregando">Carregando…</div></main>';
     $app().querySelector('main').innerHTML = await tela();
+    rotularTabelas();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
   } catch (e) { if (e.message !== 'login') $app().insertAdjacentHTML('beforeend', '<main><div class="aviso">Não consegui carregar agora. Tente de novo.</div></main>'); }
 }
-window.addEventListener('hashchange', rotear);
+window.addEventListener('hashchange', () => { abrirMenu(false); rotear(); });
+// celular: gaveta do menu e tabelas em cartões
+function abrirMenu(abrir) { document.body.classList.toggle('menu-aberto', abrir); document.querySelectorAll('[data-acao="menu"]').forEach((b) => b.setAttribute('aria-expanded', String(abrir))); }
+document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-acao="menu"]'); if (!b) return; ev.preventDefault(); abrirMenu(!document.body.classList.contains('menu-aberto')); });
+function rotularTabelas() {
+  document.querySelectorAll('main table').forEach((t) => {
+    const cab = [...t.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    if (!cab.length) return;
+    t.classList.add('cartoes');
+    t.querySelectorAll('tbody tr').forEach((tr) => [...tr.children].forEach((td, i) => {
+      if (td.colSpan > 1) { td.classList.add('larga'); return; }
+      td.dataset.label = cab[i] || '';
+      if (!td.querySelector(':scope > .v')) { const v = document.createElement('span'); v.className = 'v'; while (td.firstChild) v.appendChild(td.firstChild); td.appendChild(v); }
+    }));
+  });
+}
 rotear();
 
 // troca de loja no topo
