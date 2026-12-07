@@ -35,11 +35,11 @@ um desenho do perfil, código de barras EAN-13 (ex.: 7 908428 402266) e "Data de
 Abreviações: BORR PT = borracha de porta; PEST = pestana; CAN/CANAL = canaleta; 2/4P = 2 e 4 portas; DIANT = dianteira;
 TRAS = traseira; LD/LE = lado direito/esquerdo; C/ABA = com aba; S/ABA = sem aba; ORIG = original; anos "96/04" = 1996 a 2004;
 ano aberto "08/" = de 2008 em diante (ano_fim null); "/90" = até 1990. Linha: PREMIUM, MAX, RINO, ORIGINAL ou vazio.
-O ano escrito vale para o grupo de carros que vem depois dele, salvo carro com ano próprio.\nA etiqueta pode trazer uma lista longa de aplicações por montadora (ex.: \"VW: Gol/Parati (95/...)\", \"GM: ...\", \"IMPORTADOS: ...\"): coloque cada carro como um item em veiculos, com a montadora; \"(95/...)\" = de 1995 em diante; \"(todos)\" ou sem ano = ano_ini e ano_fim null.
+O ano escrito vale para o grupo de carros que vem depois dele, salvo carro com ano próprio.\nA etiqueta pode trazer uma lista longa de aplicações por montadora (ex.: \"VW: Gol/Parati (95/...)\", \"GM: ...\", \"IMPORTADOS: ...\"): NÃO resuma essa lista em obs: coloque cada carro como um item em aplicacoes (montadora, modelo, anos e o texto como está impresso); em veiculos ficam só os carros da linha de DESCRIÇÃO; \"(95/...)\" = de 1995 em diante; \"(todos)\" ou sem ano = ano_ini e ano_fim null.
 Se algum caractere estiver coberto ou borrado, deduza pelo contexto e marque confianca "media"; se não der para ler o código, "baixa".
 Se a imagem NÃO for uma etiqueta, responda {"eh_etiqueta": false}.
 Responda SOMENTE um JSON válido, sem texto extra, neste formato:
-{"eh_etiqueta":true,"codigo":"","ean":"","texto_original":"","tipo":"","montadora":"","veiculos":[{"modelo":"","ano_ini":null,"ano_fim":null}],
+{"eh_etiqueta":true,"codigo":"","ean":"","texto_original":"","tipo":"","montadora":"","veiculos":[{"modelo":"","ano_ini":null,"ano_fim":null}],"aplicacoes":[{"montadora":"","modelo":"","ano_ini":null,"ano_fim":null,"texto":""}],
 "ano_ini":null,"ano_fim":null,"portas":"","comprimento_m":null,"perfil":"","linha":"","data_embalagem":"aaaa-mm-dd","confianca":"alta|media|baixa","obs":""}`;
 
 const hoje = () => `Data de hoje: ${new Date().toISOString().slice(0, 10)}. Datas de embalagem até hoje são normais.\n`;
@@ -54,6 +54,8 @@ const FERRAMENTA_ETIQUETA = {
       eh_etiqueta: { type: 'boolean' },
       codigo: { type: 'string' }, ean: { type: 'string' }, texto_original: { type: 'string' }, tipo: { type: 'string' }, montadora: { type: 'string' },
       veiculos: { type: 'array', items: { type: 'object', properties: { montadora: { type: 'string' }, modelo: { type: 'string' }, ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] } }, required: ['modelo'] } },
+      aplicacoes: { type: 'array', description: 'Lista COMPLETA de aplicações impressa no corpo da etiqueta (abaixo da descrição), um item por carro.',
+        items: { type: 'object', properties: { montadora: { type: 'string' }, modelo: { type: 'string' }, ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] }, texto: { type: 'string' } }, required: ['modelo'] } },
       ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] }, portas: { type: 'string' }, comprimento_m: { type: ['number', 'null'] },
       perfil: { type: 'string' }, linha: { type: 'string' }, data_embalagem: { type: 'string' }, confianca: { type: 'string', enum: ['alta', 'media', 'baixa'] }, obs: { type: 'string' },
     },
@@ -133,6 +135,90 @@ async function lerEtiqueta(b64, mime, reforco = '') {
   return extrairJSON((j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join(''));
 }
 
+// ===== Correção por texto ou áudio (pedido do Tony, 07/12/2026) =====
+// Quem conhece a peça manda um áudio (ou texto) dizendo o que serve. O que ele disser vale como verdade, mas SÓ para o que
+// ele citar: se falar só da Zafira, corrige só a Zafira; o resto da leitura fica como está.
+async function baixarArquivo(file_id) {
+  TOKEN = TOKEN || (await cfg('telegram_bot_token'));
+  const f = await tg('getFile', { file_id });
+  if (!f.ok) throw new Error('getFile falhou');
+  const r = await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.result.file_path}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+async function transcreverAudio(buf, mime) {
+  const kG = await cfg('gemini_api_key'), kO = await cfg('openai_api_key');
+  if (kG) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${(await cfg('ia_modelo_audio')) || 'gemini-2.5-flash'}:generateContent`, {
+      method: 'POST', headers: { 'x-goog-api-key': kG, 'content-type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts: [{ inline_data: { mime_type: mime, data: buf.toString('base64') } },
+        { text: 'Transcreva este áudio em português do Brasil, palavra por palavra, sem comentar. É sobre peças de carro (borrachas), modelos e anos de veículos.' }] }] }),
+    });
+    const j = await r.json(); if (!r.ok) throw new Error('transcrição: ' + (j.error?.message || r.status));
+    return (j.candidates?.[0]?.content?.parts || []).map((x) => x.text || '').join('').trim();
+  }
+  if (kO) {
+    const fd = new FormData();
+    fd.append('file', new Blob([buf], { type: mime }), 'audio.ogg'); fd.append('model', 'whisper-1'); fd.append('language', 'pt');
+    const r = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { authorization: `Bearer ${kO}` }, body: fd });
+    const j = await r.json(); if (!r.ok) throw new Error('transcrição: ' + (j.error?.message || r.status));
+    return String(j.text || '').trim();
+  }
+  return null; // sem serviço de transcrição configurado
+}
+const FERRAMENTA_CORRECAO = {
+  name: 'aplicar_correcao',
+  description: 'Converte a correção falada/escrita pelo especialista em alterações na leitura da etiqueta. Inclua SOMENTE o que ele citou.',
+  input_schema: { type: 'object', properties: {
+    veiculos: { type: 'array', items: { type: 'object', properties: { modelo: { type: 'string' }, montadora: { type: 'string' }, ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] },
+      acao: { type: 'string', enum: ['alterar', 'incluir', 'remover'] } }, required: ['modelo', 'acao'] } },
+    campos: { type: 'object', properties: { codigo: { type: 'string' }, linha: { type: 'string' }, portas: { type: 'string' }, comprimento_m: { type: ['number', 'null'] }, perfil: { type: 'string' }, tipo: { type: 'string' } } },
+    resumo: { type: 'string', description: 'Uma frase curta dizendo o que foi corrigido.' } }, required: ['veiculos', 'resumo'] },
+};
+async function interpretarCorrecao(et, fala) {
+  const kA = await cfg('anthropic_api_key');
+  const url = kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`;
+  const auth = kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` };
+  const atual = (et.veiculos || []).map((v) => `${v.modelo} (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})`).join('; ');
+  const prompt = `Etiqueta CenterParts lida: "${et.texto_original || ''}", código ${et.codigo || '?'}, linha ${et.linha || '—'}.
+Carros como estão hoje: ${atual || '—'}.
+Um especialista em peças corrigiu dizendo: "${fala}".
+Regras: o que ele disser é verdade. Altere SOMENTE os carros e campos que ele citou; não mexa no resto. "alterar" muda os anos de um carro que já está na lista,
+"incluir" adiciona um carro novo, "remover" tira um carro que ele disse que não serve. Anos com 4 dígitos ("97" = 1997, "2005" = 2005); "em diante" = ano_fim null.`;
+  const r = await fetch(url, { method: 'POST', headers: { ...auth, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: (await cfg('ia_modelo')) || MODELO, max_tokens: 1500, tools: [FERRAMENTA_CORRECAO], tool_choice: { type: 'tool', name: FERRAMENTA_CORRECAO.name },
+      messages: [{ role: 'user', content: prompt }] }) });
+  const j = await r.json(); if (!r.ok) throw new Error('IA: ' + (j.error?.message || r.status));
+  const uso = (j.content || []).find((c) => c.type === 'tool_use');
+  if (!uso) throw new Error('IA não devolveu a correção');
+  return uso.input;
+}
+async function aplicarCorrecao(chat, id, fala, origem) {
+  const [et] = await q(`select id, codigo, texto_original, linha, veiculos, extracao from etiquetas where id=$1`, [id]);
+  if (!et) return enviar(chat, `Não achei a etiqueta #${id}.`);
+  const reg = `[${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${origem}] ${fala}`;
+  let c;
+  try { c = await interpretarCorrecao(et, fala); }
+  catch (err) {
+    await q(`update etiquetas set correcao=coalesce(correcao||E'\\n','')||$1, status='corrigida' where id=$2`, [reg, id]);
+    return enviar(chat, `Anotei a correção na etiqueta #${id}, mas não consegui aplicar sozinho (${esc(String(err.message).slice(0, 80))}). Ela fica para conferência.`);
+  }
+  const vs = Array.isArray(et.veiculos) ? et.veiculos.map((v) => ({ ...v })) : [];
+  for (const m of c.veiculos || []) {
+    const k = chaveModelo(m.modelo), i = vs.findIndex((v) => chaveModelo(v.modelo) === k);
+    if (m.acao === 'remover') { if (i >= 0) vs.splice(i, 1); continue; }
+    const novo = { ...(i >= 0 ? vs[i] : {}), modelo: m.modelo, ...(m.montadora ? { montadora: m.montadora } : {}), ano_ini: m.ano_ini ?? null, ano_fim: m.ano_fim ?? null,
+      regra: 'correção do especialista', revisar: false };
+    if (i >= 0) vs[i] = novo; else vs.push(novo);
+  }
+  const f = c.campos || {};
+  const ext = { ...(et.extracao || {}), veiculos: vs, revisar: vs.filter((v) => v.revisar).map((v) => v.modelo), correcoes: [...((et.extracao || {}).correcoes || []), { em: new Date().toISOString(), origem, fala, resumo: c.resumo }] };
+  await q(`update etiquetas set veiculos=$1::jsonb, extracao=$2::jsonb, correcao=coalesce(correcao||E'\\n','')||$3, status='corrigida',
+      codigo=coalesce(nullif($4,''),codigo), linha=coalesce(nullif($5,''),linha), portas=coalesce(nullif($6,''),portas), perfil=coalesce(nullif($7,''),perfil),
+      comprimento_m=coalesce($8::numeric,comprimento_m), tipo=coalesce(nullif($9,''),tipo) where id=$10`,
+    [JSON.stringify(vs), JSON.stringify(ext), reg, f.codigo ? String(f.codigo).replace(/\D/g, '') : '', f.linha ? String(f.linha).toUpperCase() : '', f.portas || '', f.perfil || '', f.comprimento_m ?? null, f.tipo || '', id]);
+  const lista = vs.map((v) => `• ${v.modelo} (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})${v.regra === 'correção do especialista' ? ' ✏️' : ''}${v.revisar ? ' ⚠️' : ''}`).join('\n');
+  return enviar(chat, `✏️ <b>Etiqueta #${id} corrigida</b>${origem === 'áudio' ? ` (pelo áudio: <i>"${esc(fala.slice(0, 300))}"</i>)` : ''}\n${esc(c.resumo || '')}\n\n<b>Carros agora:</b>\n${esc(lista)}\n\n✏️ = corrigido por você. O resto ficou como estava.`);
+}
 async function baixarFoto(file_id) {
   const f = await tg('getFile', { file_id });
   if (!f.ok) throw new Error('getFile falhou');
@@ -145,12 +231,15 @@ async function baixarFoto(file_id) {
 
 function resumo(e, cat, dup) {
   const anos = e.ano_ini ? `${e.ano_ini} a ${e.ano_fim ?? 'atual'}` : '—';
-  const veic = (e.veiculos || []).map((v) => v.modelo + (v.ano_ini && (v.ano_ini !== e.ano_ini || v.ano_fim !== e.ano_fim) ? ` (${v.ano_ini}-${v.ano_fim ?? ''})` : '')).join(', ');
+  const veic = (e.veiculos || []).map((v) => `\n• ${v.revisar ? '⚠️ ' : ''}${v.modelo}${v.ano_ini || v.ano_fim ? ` (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})` : ''}${v.regra ? ` — <i>${v.regra}</i>` : ''}`).join('');
   let t = `<b>Etiqueta lida</b> (confiança: ${esc(e.confianca)})\n\n` +
     `<b>Código:</b> ${esc(e.codigo)}\n<b>EAN:</b> ${esc(e.ean)}\n<b>Texto:</b> ${esc(e.texto_original)}\n\n` +
     `<b>Tipo:</b> ${esc(e.tipo)}\n<b>Montadora:</b> ${esc(e.montadora)}\n<b>Veículos:</b> ${esc(veic)}\n<b>Anos:</b> ${anos}\n` +
     `<b>Portas:</b> ${esc(e.portas)}\n<b>Comprimento:</b> ${e.comprimento_m ? String(e.comprimento_m).replace('.', ',') + ' m' : '—'}\n` +
     `<b>Perfil:</b> ${esc(e.perfil)}\n<b>Linha:</b> ${esc(e.linha)}\n<b>Embalagem:</b> ${esc(e.data_embalagem)}`;
+  const apl = Array.isArray(e.aplicacoes) ? e.aplicacoes : [];
+  if (apl.length) t += `\n\n<b>Aplicações na etiqueta (${apl.length}):</b>\n` + apl.map((a) => `• ${esc([a.montadora, a.modelo].filter(Boolean).join(' '))}${a.ano_ini || a.ano_fim ? ` (${a.ano_ini ?? '…'}–${a.ano_fim ?? 'atual'})` : ''}`).join('\n');
+  if (Array.isArray(e.revisar) && e.revisar.length) t += `\n\n⚠️ <b>Revisar (não sobe sem conferir):</b> ${esc(e.revisar.join(', '))}`;
   if (e.obs) t += `\n<i>${esc(e.obs)}</i>`;
   t += cat ? `\n\n✅ Código conhecido: já temos ${cat.qtd_anuncios} anúncio(s) dessa peça.` : `\n\n🆕 Código ainda sem anúncio nosso.`;
   if (dup) t += `\n⚠️ Esse código já foi enviado antes (registro #${dup}).`;
@@ -187,22 +276,58 @@ function normalizar(e) {
   return e;
 }
 
+// Regra dos anos (combinada em 07/12/2026): o ano escrito na descrição vale para o grupo de carros do nome, mas só para os carros
+// fabricados nesse período (FIPE, tabela fipe_modelos, com 1 ano de tolerância). Carro que não era fabricado nesse período não herda
+// o ano: vale o ano que a lista de aplicações da etiqueta traz para ele. Sem isso, o carro vai para "revisar" (não sobe).
+const chaveModelo = (m) => String(m || '').trim().split(/[\s/]+/)[0].toUpperCase().replace(/^S-?10$/, 'S10').replace(/^D-?20$/, 'D-20');
+async function aplicarRegraAnos(e) {
+  const vs = Array.isArray(e.veiculos) ? e.veiculos : [];
+  if (!vs.length) return e;
+  const fipe = {}; for (const r of await q('select modelo, ano_ini, ano_fim from fipe_modelos')) fipe[r.modelo] = r;
+  const apl = Array.isArray(e.aplicacoes) ? e.aplicacoes : [];
+  const daEtiqueta = (m) => apl.find((a) => chaveModelo(a.modelo) === chaveModelo(m) || String(a.modelo || '').toUpperCase().split(/[\s/]+/).includes(chaveModelo(m)));
+  for (const v of vs) {
+    const f = fipe[chaveModelo(v.modelo)];
+    const ini = v.ano_ini ?? e.ano_ini ?? null, fim = v.ano_fim ?? e.ano_fim ?? null;
+    if (!f) { v.regra = 'modelo não encontrado na FIPE: conferir'; v.revisar = true; continue; }
+    const fIni = f.ano_ini <= 1985 ? -Infinity : f.ano_ini; // a FIPE não tem anos antes de 1985
+    const dentro = ini == null && fim == null ? true : (ini ?? -Infinity) <= f.ano_fim + 1 && (fim ?? Infinity) >= fIni - 1;
+    if (dentro) {
+      v.ano_ini = ini == null ? (fIni === -Infinity ? null : f.ano_ini) : (fIni === -Infinity ? ini : Math.max(ini, f.ano_ini));
+      v.ano_fim = fim == null ? f.ano_fim : Math.min(fim, f.ano_fim);
+      v.regra = ini == null && fim == null ? 'sem ano no nome: anos da FIPE' : 'ano do nome, dentro da fabricação (FIPE)';
+      continue;
+    }
+    const a = daEtiqueta(v.modelo);
+    const periodo = `${ini ?? '…'}–${fim ?? 'atual'}`;
+    if (a) {
+      v.ano_ini = a.ano_ini ?? f.ano_ini; v.ano_fim = a.ano_fim ?? f.ano_fim;
+      v.regra = `não era fabricado em ${periodo}: vale o ano da etiqueta${a.ano_ini == null && a.ano_fim == null ? ' (todos = anos da FIPE)' : ''}`;
+    } else {
+      v.ano_ini = null; v.ano_fim = null; v.revisar = true;
+      v.regra = `não era fabricado em ${periodo} e a etiqueta não traz ano para ele: revisar`;
+    }
+  }
+  e.revisar = vs.filter((v) => v.revisar).map((v) => v.modelo);
+  return e;
+}
 async function responderLeitura(chat, usuario, file_id, buf, e, msgId, idExistente) {
   normalizar(e);
   if (!e.eh_etiqueta) return enviar(chat, 'Essa foto não parece uma etiqueta CenterParts. Manda a foto da etiqueta, de frente e bem nítida.');
+  try { await aplicarRegraAnos(e); } catch (err) { console.error('regra dos anos', err.message); }
   const cat = e.codigo ? (await q('select * from catalogo_anunciado where codigo=$1', [e.codigo]))[0] : null;
   const dup = e.codigo ? (await q(`select min(id) id from etiquetas where codigo=$1 and status in ('lida','confirmada')`, [e.codigo]))[0]?.id : null;
   const vals = [e.codigo, e.ean, e.texto_original, e.tipo, e.montadora, JSON.stringify(e.veiculos || []), e.ano_ini, e.ano_fim, e.portas, e.comprimento_m,
-    e.perfil, e.linha, /^\d{4}-\d{2}-\d{2}$/.test(e.data_embalagem || '') ? e.data_embalagem : null, e.confianca, JSON.stringify(e), dup];
+    e.perfil, e.linha, /^\d{4}-\d{2}-\d{2}$/.test(e.data_embalagem || '') ? e.data_embalagem : null, e.confianca, JSON.stringify(e), dup, JSON.stringify(Array.isArray(e.aplicacoes) ? e.aplicacoes : [])];
   let row;
   if (idExistente) {
     [row] = await q(`update etiquetas set codigo=$1,ean=$2,texto_original=$3,tipo=$4,montadora=$5,veiculos=$6::jsonb,ano_ini=$7::int,ano_fim=$8::int,portas=$9,
-      comprimento_m=$10::numeric,perfil=$11,linha=$12,data_embalagem=$13::date,confianca=$14,extracao=$15::jsonb,duplicada_de=$16::bigint,status='lida' where id=$17 returning id`,
+      comprimento_m=$10::numeric,perfil=$11,linha=$12,data_embalagem=$13::date,confianca=$14,extracao=$15::jsonb,duplicada_de=$16::bigint,aplicacoes=$17::jsonb,status='lida' where id=$18 returning id`,
       [...vals, idExistente]);
   } else {
-    [row] = await q(`insert into etiquetas(codigo,ean,texto_original,tipo,montadora,veiculos,ano_ini,ano_fim,portas,comprimento_m,perfil,linha,data_embalagem,confianca,extracao,duplicada_de,
+    [row] = await q(`insert into etiquetas(codigo,ean,texto_original,tipo,montadora,veiculos,ano_ini,ano_fim,portas,comprimento_m,perfil,linha,data_embalagem,confianca,extracao,duplicada_de,aplicacoes,
       chat_id,enviado_por,telegram_file_id,foto,msg_id)
-      values($1,$2,$3,$4,$5,$6::jsonb,$7::int,$8::int,$9,$10::numeric,$11,$12,$13::date,$14,$15::jsonb,$16::bigint,$17,$18,$19,decode($20,'base64'),$21::bigint) returning id`,
+      values($1,$2,$3,$4,$5,$6::jsonb,$7::int,$8::int,$9,$10::numeric,$11,$12,$13::date,$14,$15::jsonb,$16::bigint,$17::jsonb,$18,$19,$20,decode($21,'base64'),$22::bigint) returning id`,
       [...vals, chat, usuario, file_id, buf.toString('base64'), msgId]);
   }
   const extra = { reply_markup: { inline_keyboard: [[
@@ -296,7 +421,7 @@ async function tratarUpdate(u) {
     if (acao === 'fix') {
       await q(`update etiquetas set status='corrigir' where id=$1 and chat_id=$2`, [id, chat]);
       await tg('answerCallbackQuery', { callback_query_id: cq.id });
-      return enviar(chat, `Escreve o que está errado na etiqueta #${id} (ex.: "código 8515550", "linha MAX"), respondendo a esta mensagem.`,
+      return enviar(chat, `Corrigir a etiqueta #${id}: responda a esta mensagem com um <b>áudio</b> 🎤 ou um texto dizendo o que serve (ex.: "a Zafira é de 2001 a 2012", "não serve na Spin", "linha MAX"). Só o que você citar é corrigido; o resto fica como está.`,
         { reply_markup: { force_reply: true } });
     }
     if (['psug', 'presp', 'pign', 'penv'].includes(acao)) {
@@ -333,11 +458,18 @@ async function tratarUpdate(u) {
     if (!g) return enviar(chat, 'Pergunta não encontrada.');
     return responderPergunta(chat, g, texto);
   }
-  if (msg.reply_to_message && /etiqueta #(\d+)/.test(msg.reply_to_message.text || '') && texto) {
-    const id = msg.reply_to_message.text.match(/etiqueta #(\d+)/)[1];
-    await q(`update etiquetas set correcao=coalesce(correcao||E'\\n','')||$1, status='corrigida' where id=$2 and chat_id=$3`, [texto, id, chat]);
-    return enviar(chat, `Anotei a correção na etiqueta #${id}. Obrigado!`);
+  // correção em resposta à etiqueta: texto ou áudio (voz do Telegram ou arquivo de áudio)
+  const refEt = msg.reply_to_message && /etiqueta #(\d+)/i.exec(msg.reply_to_message.text || msg.reply_to_message.caption || '');
+  if (refEt && (msg.voice || msg.audio)) {
+    const id = refEt[1], arq = msg.voice || msg.audio;
+    let fala;
+    try { fala = await transcreverAudio(await baixarArquivo(arq.file_id), arq.mime_type || 'audio/ogg'); }
+    catch (err) { return enviar(chat, `Não consegui ouvir o áudio agora (${esc(String(err.message).slice(0, 80))}). Pode escrever a correção?`); }
+    if (fala === null) return enviar(chat, 'Ainda não consigo ouvir áudio: falta ligar o serviço de transcrição. Por enquanto, escreva a correção respondendo à etiqueta.');
+    if (!fala) return enviar(chat, 'Não entendi nada no áudio. Pode mandar de novo ou escrever?');
+    return aplicarCorrecao(chat, id, fala, 'áudio');
   }
+  if (refEt && texto) return aplicarCorrecao(chat, refEt[1], texto, 'texto');
   if (texto.startsWith('/reprocessar')) {
     // liberado para qualquer usuário ativo do bot (pedido do Tony, 07/12/2026)
     const ok = (await q(`select 1 from bot_usuarios where chat_id=$1 and ativo`, [chat])).length;
