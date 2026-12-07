@@ -75,3 +75,29 @@ td{padding:9px 8px;border-bottom:1px solid #F3F4F6;vertical-align:top}
 .danfe .marca-dagua small{font-size:18px}
 @media (max-width:700px){.danfe .topo-d,.danfe .grid3,.danfe .grid5{grid-template-columns:1fr}.danfe .tit{border:0}}
 @media print{body{background:#fff}.danfe-barra{display:none}.danfe{border:1px solid #000;margin:0;max-width:none}}
+/* telas de operação */
+.filtros{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.filtro{height:40px;min-width:min(420px,100%);border:1px solid #D1D5DB;border-radius:8px;padding:0 12px;font-size:14px}
+.filtros select,.filtros input[type=month]{height:40px;border:1px solid #D1D5DB;border-radius:8px;padding:0 10px;font-size:14px;background:#fff}
+.neg{color:#B91C1C;font-weight:600}
+td.num{text-align:right;white-space:nowrap}
+table.dre tr.total td{font-weight:700;border-top:2px solid var(--borda)}
+.barras{display:flex;align-items:flex-end;gap:2px;height:140px;padding:8px 0}
+.barra{flex:1;height:100%;display:flex;align-items:flex-end;min-width:3px}
+.barra span{display:block;width:100%;background:var(--azul);border-radius:2px 2px 0 0;min-height:1px}
+.legenda{display:flex;justify-content:space-between;font-size:12px;color:var(--suave)}
+.pergunta .perg-topo,.perg-topo{display:flex;gap:12px;align-items:center}
+.perg-topo img{border-radius:8px;object-fit:cover;background:#fff}
+.perg-texto{font-size:15px;margin:10px 0}
+.pergunta textarea,.form-cert textarea{width:100%;border:1px solid #D1D5DB;border-radius:8px;padding:8px 10px;font:inherit}
+.acoes{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+.resposta{background:var(--fundo);border-radius:8px;padding:8px 10px}
+.form-cert label.largo{flex-basis:100%}
+.checklist{list-style:none;padding:0}
+.checklist li{padding:6px 0;border-bottom:1px solid var(--borda)}
+.checklist li.ok{color:#047857}
+.checklist li.falta{color:#B45309;font-weight:600}
+details.faq{border-bottom:1px solid var(--borda);padding:8px 0}
+details.faq summary{cursor:pointer;font-weight:600}
+td img{border-radius:6px;object-fit:cover;vertical-align:middle}
+tr[hidden]{display:none}

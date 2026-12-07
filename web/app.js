@@ -22,13 +22,13 @@ async function api(caminho, opts = {}) {
 
 // ---------- menu (mesma organização do mock) ----------
 const GRUPOS = [
-  ['Vendas', [['Vendas, envios e lucro'], ['Análise de vendas e frete'], ['Expedição'], ['Devoluções']]],
-  ['Comunicação', [['Perguntas (IA)'], ['Respostas e automações'], ['Mensagens e reclamações']]],
-  ['Produtos', [['Produtos e fornecedores'], ['Estoque e compras', 'estoque'], ['Empréstimos de estoque', 'emprestimos'], ['Kits'], ['Fotos e capas'], ['Etiquetas (bot)', 'etiquetas']]],
-  ['Anúncios', [['Anúncios'], ['Cadastro via API'], ['Edição em massa'], ['Compatibilidade'], ['Multicontas e cópia'], ['Promoções e Ads'], ['Infrações e qualidade']]],
-  ['Financeiro', [['Financeiro e DRE'], ['Notas fiscais'], ['Fiscal (NCM)'], ['Certificado digital (A1)', 'certificado']]],
-  ['Métricas', [['Raio-X do anúncio'], ['Concorrência e mercado'], ['Relatórios']]],
-  ['Conta', [['Empresas e lojas', 'empresas'], ['Fila e histórico', 'fila'], ['Domínios', 'dominios'], ['Acessos e convites', 'acessos'], ['Admin (parâmetros)', 'admin'], ['FAQ e links oficiais']]],
+  ['Vendas', [['Vendas, envios e lucro', 'vendas'], ['Análise de vendas e frete', 'analise'], ['Expedição', 'expedicao'], ['Devoluções', 'devolucoes']]],
+  ['Comunicação', [['Perguntas (IA)', 'perguntas'], ['Respostas e automações', 'respostas'], ['Mensagens e reclamações', 'reclamacoes']]],
+  ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
+  ['Anúncios', [['Anúncios', 'anuncios'], ['Cadastro via API', 'cadastro'], ['Edição em massa', 'massa'], ['Compatibilidade', 'compat'], ['Multicontas e cópia', 'multicontas'], ['Promoções e Ads', 'promocoes'], ['Infrações e qualidade', 'qualidade']]],
+  ['Financeiro', [['Financeiro e DRE', 'dre'], ['Notas fiscais', 'notas'], ['Fiscal (NCM)', 'fiscal'], ['Certificado digital (A1)', 'certificado']]],
+  ['Métricas', [['Raio-X do anúncio', 'raiox'], ['Concorrência e mercado', 'concorrencia'], ['Relatórios', 'relatorios']]],
+  ['Conta', [['Empresas e lojas', 'empresas'], ['Fila e histórico', 'fila'], ['Domínios', 'dominios'], ['Acessos e convites', 'acessos'], ['Admin (parâmetros)', 'admin'], ['FAQ e links oficiais', 'faq']]],
 ];
 // nível mínimo para ver cada tela (5 = dono/sócio, 3 = gerente, 2 = operador, 1 = leitura, 9 = só admin do sistema).
 // O servidor confere tudo de novo: esconder do menu é só conforto, não é a proteção.
@@ -75,7 +75,7 @@ const TELAS = {
     <div class="bloco"><h2>Minhas lojas</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Papel</th><th>Escrita no ML</th></tr></thead><tbody>
       ${p.lojas.map((l) => `<tr><td>${esc(l.apelido)}</td><td>${esc(l.papel)}</td><td>${l.escrita_ativa ? '<span class="pill ok">ligada</span>' : '<span class="pill">desligada</span>'}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja liberada.</td></tr>'}
     </tbody></table></div></div>
-    <div class="aviso">Portal em teste. As outras telas estão no mock e vão sendo ligadas aos dados aos poucos.</div>`;
+    <div class="aviso">Portal em teste. Os dados do ML chegam pela fila (só leitura); alterações no ML só com a trava de escrita liberada no Admin.</div>`;
   },
   async etiquetas() {
     const l = await api('/api/etiquetas');
@@ -244,6 +244,271 @@ const TELAS = {
     <div class="bloco"><h2>Usuários</h2><div class="tabela"><table><thead><tr><th>#</th><th>E-mail</th><th>Nome</th><th>Lojas</th><th>Admin</th><th>Desde</th></tr></thead><tbody>
       ${r.usuarios.map((x) => `<tr><td>${x.id}</td><td>${esc(x.email)}</td><td>${esc(x.nome)}</td><td>${x.lojas}</td><td>${x.admin_sistema ? 'sim' : ''}</td><td>${dt(x.criado_em)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
+  },
+  // ===================== telas de operação (dados sincronizados do ML) =====================
+  async vendas() {
+    const dias = window.__DIAS || 30;
+    const r = await api('/api/vendas?dias=' + dias);
+    const s = r.resumo;
+    return `<div><h1>Vendas, envios e lucro</h1><div class="sub-titulo">Lucro por venda = total − tarifa do ML − frete pago pelo vendedor − custo do produto (código CenterParts ligado ao SKU).</div></div>
+    ${filtroDias(dias)}
+    <div class="grade">
+      <div class="kpi"><span>Vendas</span><strong>${n(s.qtd)}</strong><small>${n(s.cancelados)} canceladas</small></div>
+      <div class="kpi"><span>Faturamento</span><strong>${brl(s.faturamento)}</strong><small>tarifas ${brl(s.tarifas)}</small></div>
+      <div class="kpi"><span>Frete pago</span><strong>${brl(s.frete)}</strong><small>média usada p/ estimar: ${brl(r.frete_estimado)}</small></div>
+      <div class="kpi"><span>Custo dos produtos</span><strong>${brl(s.custo)}</strong><small>à vista CenterParts</small></div>
+      <div class="kpi"><span>Lucro</span><strong>${brl(s.lucro)}</strong><small>${s.faturamento ? pct(s.lucro / s.faturamento) : '—'} do faturamento</small></div>
+    </div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Data</th><th>Pedido</th><th>Itens</th><th>Total</th><th>Tarifa</th><th>Frete</th><th>Custo</th><th>Lucro</th><th>Status</th></tr></thead><tbody>
+    ${r.pedidos.map((p) => `<tr><td>${dt(p.criado)}</td><td><a href="https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe" target="_blank" rel="noopener">${esc(p.id)}</a></td>
+      <td>${(p.itens || []).map((i) => `${n(i.qtd)}× ${esc(i.titulo)}<br><small>${esc(i.sku || 'sem SKU')}</small>`).join('<br>')}</td>
+      <td>${brl(p.total)}</td><td>${brl(p.tarifa)}</td><td>${p.frete_pendente ? '<small>buscando…</small>' : brl(p.frete_vendedor)}</td><td>${p.sem_custo ? '<span class="pill alerta">sem custo</span>' : brl(p.custo)}</td>
+      <td><strong>${brl(p.lucro)}</strong></td><td>${pillStatus(p.status)}</td></tr>`).join('') || `<tr><td colspan="9" class="vazio">Nenhuma venda no período. ${semDados()}</td></tr>`}
+    </tbody></table></div></div>`;
+  },
+  async analise() {
+    const dias = window.__DIAS || 90;
+    const r = await api('/api/analise?dias=' + dias);
+    const max = Math.max(1, ...r.porDia.map((d) => Number(d.faturamento)));
+    return `<div><h1>Análise de vendas e frete</h1><div class="sub-titulo">O que vende, quanto custa o frete e onde está o dinheiro.</div></div>
+    ${filtroDias(dias)}
+    <div class="bloco"><h2>Faturamento por dia</h2>${r.porDia.length ? `<div class="barras">${r.porDia.map((d) => `<div class="barra" title="${esc(d.dia)}: ${brl(d.faturamento)} (${d.pedidos} pedidos)"><span style="height:${Math.round((Number(d.faturamento) / max) * 100)}%"></span></div>`).join('')}</div>
+      <div class="legenda"><span>${esc(r.porDia[0].dia)}</span><span>${esc(r.porDia[r.porDia.length - 1].dia)}</span></div>` : `<div class="vazio">Sem vendas no período. ${semDados()}</div>`}</div>
+    <div class="grade2"><div class="bloco"><h2>Por anúncio</h2><div class="tabela"><table><thead><tr><th>Anúncio</th><th>Qtd</th><th>Faturamento</th><th>Tarifas</th><th>Frete médio</th></tr></thead><tbody>
+      ${r.porItem.map((i) => `<tr><td>${esc(i.titulo)}<br><small>${esc(i.item)} · ${esc(i.sku || '')}</small></td><td>${n(i.qtd)}</td><td>${brl(i.faturamento)}</td><td>${brl(i.tarifas)}</td><td>${brl(i.frete_medio)}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">—</td></tr>'}
+    </tbody></table></div></div>
+    <div class="bloco"><h2>Frete pago pelo vendedor</h2><div class="tabela"><table><thead><tr><th>Faixa</th><th>Pedidos</th><th>Ticket médio</th></tr></thead><tbody>
+      ${r.porFaixa.map((f) => `<tr><td>${esc(f.faixa)}</td><td>${n(f.pedidos)}</td><td>${brl(f.ticket)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">—</td></tr>'}
+    </tbody></table></div><div class="sub-titulo">Abaixo de R$ 79 o frete é por conta do comprador; acima, o ML cobra do vendedor conforme o peso.</div></div></div>`;
+  },
+  async expedicao() {
+    const l = await api('/api/expedicao');
+    return `<div><h1>Expedição</h1><div class="sub-titulo">Vendas pagas ainda não entregues (últimos 30 dias). A etiqueta é impressa no próprio Mercado Livre, sem alterar o modelo.</div></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Venda em</th><th>Pedido</th><th>O que separar</th><th>Envio</th><th></th></tr></thead><tbody>
+    ${l.map((p) => `<tr><td>${dt(p.criado)}</td><td>${esc(p.id)}${p.pack_id ? `<br><small>pacote ${esc(p.pack_id)}</small>` : ''}</td>
+      <td>${(p.itens || []).map((i) => `<strong>${n(i.qtd)}×</strong> ${esc(i.sku || '')} — ${esc(i.titulo)}`).join('<br>')}</td><td>${esc(p.envio_id)}</td>
+      <td><a class="btn" href="https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe" target="_blank" rel="noopener">Abrir no ML</a></td></tr>`).join('') || `<tr><td colspan="5" class="vazio">Nada para expedir. ${semDados()}</td></tr>`}
+    </tbody></table></div></div>`;
+  },
+  async devolucoes() {
+    const r = await api('/api/devolucoes');
+    return `<div><h1>Devoluções</h1><div class="sub-titulo">Reclamações, devoluções e vendas canceladas ou reembolsadas.</div></div>
+    <div class="bloco"><h2>Reclamações e devoluções</h2>${tabelaReclamacoes(r.reclamacoes)}</div>
+    <div class="bloco"><h2>Canceladas / reembolsadas</h2><div class="tabela"><table><thead><tr><th>Data</th><th>Pedido</th><th>Itens</th><th>Total</th><th>Motivo</th></tr></thead><tbody>
+      ${r.cancelados.map((p) => `<tr><td>${dt(p.criado)}</td><td>${esc(p.id)}</td><td>${(p.itens || []).map((i) => esc(i.titulo)).join('<br>')}</td><td>${brl(p.total)}</td><td>${esc(p.dados?.cancelamento?.motivo || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async perguntas() {
+    const todas = window.__PERG === 'todas';
+    const l = await api('/api/perguntas' + (todas ? '?status=todas' : ''));
+    return `<div><h1>Perguntas (IA)</h1><div class="sub-titulo">A IA sugere a resposta com os dados do anúncio e as suas respostas-modelo. Você revisa e envia. Envio passa pela trava de escrita.</div></div>
+    <div class="bloco"><label class="sel-emp">Mostrar <select id="selperg"><option value="abertas">sem resposta</option><option value="todas" ${todas ? 'selected' : ''}>todas</option></select></label></div>
+    ${l.map((g) => `<div class="bloco pergunta"><div class="perg-topo">${g.thumb ? `<img src="${esc(https(g.thumb))}" alt="" width="56" height="56">` : ''}<div><strong>${esc(g.titulo || g.item_id)}</strong><br><small>${esc(g.item_id)} · ${brl(g.preco)} · estoque ${n(g.estoque)} · ${dt(g.criada)}</small></div></div>
+      <p class="perg-texto">“${esc(g.texto)}”</p>
+      ${g.status === 'UNANSWERED' ? `<textarea id="resp-${esc(g.id)}" rows="3" maxlength="2000" placeholder="Resposta">${esc(g.sugestao || '')}</textarea>
+        <div class="acoes"><button class="btn" data-acao="sugerir" data-id="${esc(g.id)}">${g.sugestao ? 'Nova sugestão da IA' : 'Sugerir com IA'}</button>
+        <button class="btn primario" data-acao="responder" data-id="${esc(g.id)}">Enviar resposta</button>${g.envio ? ` <span class="pill ${g.envio === 'ok' ? 'ok' : 'alerta'}">envio: ${esc(g.envio)}</span>` : ''}</div><div id="mresp-${esc(g.id)}"></div>`
+        : `<div class="resposta"><small>Respondida ${dt(g.respondida)}</small><br>${esc(g.resposta)}</div>`}</div>`).join('') || `<div class="bloco vazio">Nenhuma pergunta ${todas ? '' : 'sem resposta'}. ${semDados()}</div>`}`;
+  },
+  async respostas() {
+    const l = await api('/api/respostas');
+    return `<div><h1>Respostas e automações</h1><div class="sub-titulo">Respostas-modelo que a IA usa nas sugestões. Mensagens automáticas ao comprador ficam desligadas: o ML proíbe (só “motivos para comunicar”).</div></div>
+    <div class="bloco"><h2>Nova resposta-modelo</h2><form id="fresp" class="form-cert"><input type="hidden" name="id">
+      <label>Título<input name="titulo" required maxlength="80" placeholder="Ex.: Medida da borracha"></label>
+      <label>Palavras que ativam<input name="palavras" maxlength="300" placeholder="medida, metro, comprimento"></label>
+      <label class="largo">Texto<textarea name="texto" rows="3" required maxlength="2000"></textarea></label>
+      <button class="btn primario">Salvar</button><div id="mresp"></div></form></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Título</th><th>Texto</th><th>Palavras</th><th></th></tr></thead><tbody>
+      ${l.map((x) => `<tr><td>${esc(x.titulo)}</td><td>${esc(x.texto)}</td><td>${esc(x.palavras)}</td><td><button class="btn" data-acao="editar-resp" data-j="${esc(JSON.stringify(x))}">Editar</button> <button class="btn" data-acao="apagar-resp" data-id="${esc(x.id)}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Nenhuma ainda.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async reclamacoes() {
+    const l = await api('/api/reclamacoes');
+    return `<div><h1>Mensagens e reclamações</h1><div class="sub-titulo">Reclamações abertas primeiro. Responder e mediar é feito no ML; aqui você acompanha prazos e etapas.</div></div>
+    <div class="bloco">${tabelaReclamacoes(l)}</div>
+    <div class="aviso">Mensagens pós-venda: o portal não manda mensagem automática (regra do ML). Use o chat do pedido no ML.</div>`;
+  },
+  async produtos() {
+    const l = await api('/api/produtos');
+    window.__PRODS = l;
+    const semCusto = l.filter((p) => p.custo == null).length;
+    return `<div><h1>Produtos e fornecedores</h1><div class="sub-titulo">Código do fornecedor, custo à vista e quantos anúncios usam cada código. ${n(l.length)} produtos${semCusto ? ` · ${semCusto} sem custo` : ''}.</div></div>
+    <div class="bloco"><input id="filtro-prod" class="filtro" placeholder="Filtrar por código, nome, PP…" autocomplete="off"></div>
+    <div class="bloco"><div class="tabela"><table id="tab-prod"><thead><tr><th>Código</th><th>Nome</th><th>Linha</th><th>Custo (R$)</th><th>Estoque forn.</th><th>Múlt.</th><th>Peso</th><th>PP</th><th>Anúncios</th></tr></thead><tbody>
+      ${l.map((p) => `<tr data-busca="${esc((p.codigo + ' ' + p.nome + ' ' + (p.pp || '')).toLowerCase())}"><td>${esc(p.codigo)}</td><td>${esc(p.nome)}</td><td>${esc(p.linha)}</td>
+        <td><input class="ed-custo" data-cod="${esc(p.codigo)}" value="${p.custo ?? ''}" size="7" inputmode="decimal"></td><td>${n(p.estoque_fornecedor)}</td><td>${n(p.multiplo)}</td><td>${p.peso_kg ?? ''}</td>
+        <td><small>${esc(p.pp || '')}</small></td><td>${n(p.ativos)} / ${n(p.anuncios)}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum produto.</td></tr>'}
+    </tbody></table></div><div id="mprod"></div><small>O custo salva ao sair do campo.</small></div>`;
+  },
+  async kits() {
+    const l = await api('/api/kits');
+    return `<div><h1>Kits</h1><div class="sub-titulo">Junte códigos do fornecedor num kit. O custo e quantos kits dá para montar vêm do cadastro de produtos.</div></div>
+    <div class="bloco"><h2>Novo kit</h2><form id="fkit" class="form-cert"><input type="hidden" name="id">
+      <label>Nome<input name="nome" required maxlength="120" placeholder="Ex.: Kit 4 portas Gol G5"></label>
+      <label>SKU do kit<input name="sku" maxlength="60"></label><label>Preço de venda<input name="preco" inputmode="decimal"></label>
+      <label class="largo">Itens (um por linha: código x quantidade)<textarea name="itens" rows="3" required placeholder="8450515 x2&#10;8501223 x2"></textarea></label>
+      <label class="largo">Observação<input name="observacao" maxlength="500"></label><button class="btn primario">Salvar kit</button><div id="mkit"></div></form></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Kit</th><th>SKU</th><th>Itens</th><th>Custo</th><th>Preço</th><th>Dá para montar</th><th></th></tr></thead><tbody>
+      ${l.map((k) => `<tr><td>${esc(k.nome)}</td><td>${esc(k.sku)}</td><td>${k.itens.map((i) => `${n(i.qtd)}× ${esc(i.codigo)} <small>${esc(i.nome)}</small>`).join('<br>')}</td><td>${brl(k.custo)}</td><td>${brl(k.preco)}</td><td>${n(k.montaveis)}</td>
+        <td><button class="btn" data-acao="editar-kit" data-j="${esc(JSON.stringify({ id: k.id, nome: k.nome, sku: k.sku, preco: k.preco, observacao: k.observacao, itens: k.itens.map((i) => i.codigo + ' x' + i.qtd).join('\n') }))}">Editar</button> <button class="btn" data-acao="apagar-kit" data-id="${esc(k.id)}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Nenhum kit.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async capas() {
+    const l = await api('/api/capas');
+    const c = (s) => l.filter((x) => x.situacao === s).length;
+    const URL_CAPA = 'https://raw.githubusercontent.com/Tony-Re1s/pecaepronto-imagens/main/capas/';
+    return `<div><h1>Fotos e capas</h1><div class="sub-titulo">Capas da carga nova. “Compor” = carro base já existe (script). “Gerar” = imagem do carro feita no GPT.</div></div>
+    <div class="grade"><div class="kpi"><span>Prontas</span><strong>${c('pronta')}</strong></div><div class="kpi"><span>Compor por script</span><strong>${c('compor')}</strong></div><div class="kpi"><span>Gerar no GPT</span><strong>${c('gerar')}</strong></div><div class="kpi"><span>Revisar</span><strong>${c('revisar')}</strong></div></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Capa</th><th>Carro</th><th>Base</th><th>Situação</th></tr></thead><tbody>
+      ${l.map((x) => `<tr><td>${x.situacao === 'pronta' ? `<a href="${URL_CAPA}${encodeURIComponent(x.base || x.capa)}.jpg" target="_blank" rel="noopener">${esc(x.capa)}</a>` : esc(x.capa)}</td><td>${esc(x.carro)}</td><td><small>${esc(x.base)}</small></td>
+        <td><select class="sit-capa" data-capa="${esc(x.capa)}">${['pronta', 'compor', 'gerar', 'revisar'].map((s) => `<option ${s === x.situacao ? 'selected' : ''}>${s}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Nenhuma capa cadastrada.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async anuncios() {
+    const [l, sy] = await Promise.all([api('/api/anuncios'), api('/api/sync')]);
+    window.__ANUN = l;
+    const st = (s) => l.filter((i) => i.status === s).length;
+    return `<div><h1>Anúncios</h1><div class="sub-titulo">Anúncios do ML com custo e margem estimada (tarifa ${'Premium 17% / Clássico 12,5%'}; frete estimado acima de R$ 79).</div></div>
+    ${blocoSync(sy)}
+    <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div><div class="kpi"><span>Em revisão / inativos</span><strong>${n(st('under_review') + st('inactive'))}</strong></div><div class="kpi"><span>Margem negativa</span><strong>${n(l.filter((i) => i.margem != null && i.margem < 0).length)}</strong></div></div>
+    <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
+      <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
+    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Preço</th><th>Custo</th><th>Margem</th><th>Estoque</th><th>Vendidos</th><th>Status</th></tr></thead><tbody>
+      ${l.map((i) => linhaAnuncio(i)).join('') || `<tr><td colspan="9" class="vazio">Nenhum anúncio sincronizado. ${semDados()}</td></tr>`}
+    </tbody></table></div></div>`;
+  },
+  async cadastro() {
+    const l = await api('/api/rascunhos');
+    window.__RASC = l;
+    const lojas = (EU?.lojas || []).filter((x) => NIVEL[x.papel] >= 5);
+    return `<div><h1>Cadastro via API</h1><div class="sub-titulo">Importe a mesma planilha de carga do ML (upload em massa). Cada linha vira um rascunho; ao enviar, o anúncio é criado e pausado na hora. Compatibilidade de autopeças é obrigatória: preencha depois de criado.</div></div>
+    <div class="bloco"><h2>Importar planilha</h2><form id="fcarga" class="form-cert"><label>Planilha (.xlsx do ML)<input type="file" name="arq" accept=".xlsx" required></label>
+      <label>Categoria<input name="categoria" value="MLB191717" maxlength="12"></label><button class="btn primario">Ler e importar</button><div id="mcarga"></div></form></div>
+    <div class="bloco"><h2>Rascunhos (${n(l.length)})</h2>
+      ${lojas.length ? `<div class="acoes"><select id="rasc-loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select>
+      <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> todos</label></div><div id="mrasc"></div>` : ''}
+      <div class="tabela"><table><thead><tr><th></th><th>SKU</th><th>Título</th><th>Preço</th><th>Origem</th><th>Situação</th></tr></thead><tbody>
+      ${l.map((r) => `<tr><td>${r.job_id ? '' : `<input type="checkbox" class="rasc-sel" value="${esc(r.id)}">`}</td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td><small>${esc(r.grupo)}</small></td>
+        <td>${r.job_status ? pillStatus(r.job_status) : `<span class="pill">${esc(r.situacao)}</span>`}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhum rascunho. Importe a planilha de carga.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async massa() {
+    const l = await api('/api/anuncios');
+    window.__ANUN = l;
+    return `<div><h1>Edição em massa</h1><div class="sub-titulo">Escolha os anúncios e a ação. Cada alteração vira um item na fila, com “antes” guardado para desfazer. Nada muda no ML com a trava de escrita desligada.</div></div>
+    <div class="bloco"><form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
+      <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label><button class="btn primario">Colocar na fila</button><div id="mmassa"></div></form></div>
+    <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar…" autocomplete="off"><select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option></select> <label><input type="checkbox" id="massa-todos"> marcar os visíveis</label></div>
+    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Preço</th><th>Custo</th><th>Margem</th><th>Estoque</th><th>Vendidos</th><th>Status</th></tr></thead><tbody>
+      ${l.map((i) => linhaAnuncio(i, true)).join('') || `<tr><td colspan="9" class="vazio">Nenhum anúncio. ${semDados()}</td></tr>`}
+    </tbody></table></div></div>`;
+  },
+  async compat() {
+    const l = await api('/api/anuncios');
+    const sem = l.filter((i) => !i.compat);
+    return `<div><h1>Compatibilidade</h1><div class="sub-titulo">Autopeça precisa de compatibilidades no ML. Lista os anúncios sem compatibilidade marcada e mostra a tabela de qualquer anúncio.</div></div>
+    <div class="bloco"><h2>Ver compatibilidades de um anúncio</h2><form id="fcompat" class="form-cert"><label>MLB<input name="item" required placeholder="MLB1234567890"></label><button class="btn primario">Consultar</button></form><div id="rcompat"></div></div>
+    <div class="bloco"><h2>Sem compatibilidade (${n(sem.length)})</h2><div class="tabela"><table><thead><tr><th>Anúncio</th><th>SKU</th><th>Status</th></tr></thead><tbody>
+      ${sem.map((i) => `<tr><td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)}</small></td><td>${esc(i.sku)}</td><td>${pillStatus(i.status)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Todos os anúncios sincronizados têm compatibilidade.</td></tr>'}
+    </tbody></table></div><small>A inclusão em lote continua pelo fluxo de compatibilidades que já usamos (agentes); a gravação pela API entra depois que a trava de escrita for liberada.</small></div>`;
+  },
+  async multicontas() {
+    const sy = await api('/api/sync');
+    return `<div><h1>Multicontas e cópia</h1><div class="sub-titulo">Visão das contas ligadas. Copiar anúncio entre contas fica desligado: o ML considera anúncio clonado/duplicado infração.</div></div>
+    ${blocoSync(sy)}
+    <div class="aviso">Para levar produtos para outra conta, use “Cadastro via API” com a planilha daquela conta (títulos e fotos próprios). Contas ainda não liberadas só sincronizam depois da sua autorização.</div>`;
+  },
+  async promocoes() {
+    return `<div><h1>Promoções e Ads</h1><div class="sub-titulo">Promoções disponíveis para a loja (consulta na hora, pela fila). Entrar em promoção fica para depois da trava de escrita.</div></div>
+    <div class="bloco"><button class="btn primario" data-acao="consultar-promo">Buscar promoções da loja</button><div id="rpromo"></div></div>
+    <div class="aviso">Mercado Ads: a leitura de campanhas usa outra permissão do app (Publicidade). Fica para a próxima etapa.</div>`;
+  },
+  async qualidade() {
+    const l = await api('/api/qualidade');
+    const motivo = (i) => [i.status === 'under_review' ? 'em revisão' : '', i.status === 'inactive' ? 'inativo' : '', i.sub_status ? esc(i.sub_status) : '', i.saude != null && i.saude < 0.75 ? 'saúde ' + Math.round(i.saude * 100) + '%' : '',
+      (i.fotos || 0) < 2 ? 'poucas fotos' : '', ...(i.tags || []).filter((t) => /quality|incomplete|penalty/.test(t)).map((t) => ({ poor_quality_thumbnail: 'foto de capa ruim', poor_quality_picture: 'foto ruim', incomplete_technical_specs: 'ficha técnica incompleta', moderation_penalty: 'penalidade', unknown_quality_picture: 'qualidade da foto não avaliada' }[t] || t))].filter(Boolean).join(' · ');
+    return `<div><h1>Infrações e qualidade</h1><div class="sub-titulo">Anúncios em revisão, com penalidade, saúde baixa, foto ruim ou ficha técnica incompleta.</div></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Anúncio</th><th>Problema</th><th>Campos vazios</th><th>Título</th><th>Status</th></tr></thead><tbody>
+      ${l.map((i) => `<tr><td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)}</small></td><td>${motivo(i)}</td><td>${n(i.atributos_vazios)}</td><td>${n(i.tam_titulo)} car.</td><td>${pillStatus(i.status)}</td></tr>`).join('') || `<tr><td colspan="5" class="vazio">Nenhum problema encontrado. ${semDados()}</td></tr>`}
+    </tbody></table></div></div>`;
+  },
+  async dre() {
+    const mes = window.__MES || new Date().toISOString().slice(0, 7);
+    const r = await api('/api/dre?mes=' + mes);
+    const p = r.parametros, inf = r.info;
+    const CATS = { compra_mercadoria: 'Compra de mercadoria (nota CenterParts)', frete_compra: 'Frete da compra (CenterParts)', taxa_banco: 'Tarifa bancária', taxa_cartao: 'Taxa de cartão / juros', imposto: 'Imposto', embalagem: 'Embalagem', publicidade: 'Publicidade (Ads)', outros: 'Outros' };
+    return `<div><h1>Financeiro e DRE</h1><div class="sub-titulo">Resultado do mês com tarifas e frete do ML, custo dos produtos (à vista ou no cartão CenterParts) e frete da compra rateado pelo que foi vendido.</div></div>
+    <div class="bloco filtros"><label>Mês <input type="month" id="sel-mes" value="${esc(r.mes)}"></label></div>
+    <div class="grade2"><div class="bloco"><h2>DRE — ${esc(r.mes)}</h2><div class="tabela"><table class="dre"><tbody>
+      ${r.linhas.map(([nome, v]) => `<tr class="${nome.startsWith('(=)') ? 'total' : ''}"><td>${esc(nome)}</td><td class="num ${v < 0 ? 'neg' : ''}">${brl(v)}</td></tr>`).join('')}
+    </tbody></table></div>
+      <small>${n(inf.pedidos)} pedidos · ${n(inf.unidades)} unidades${inf.unidades_sem_custo ? ` · <strong>${n(inf.unidades_sem_custo)} sem custo cadastrado</strong>` : ''} · custo à vista ${brl(inf.cmv_avista)} / no cartão ${brl(inf.cmv_cartao)} · compras do mês ${brl(inf.compras_mes)}, frete da compra ${brl(inf.frete_compra_mes)}</small></div>
+    <div class="bloco"><h2>Parâmetros</h2><form id="fdrepar" class="form-cert">
+      <label>Pagamento à CenterParts<select name="forma_pagamento"><option value="avista" ${p.forma_pagamento === 'avista' ? 'selected' : ''}>à vista</option><option value="cartao" ${p.forma_pagamento === 'cartao' ? 'selected' : ''}>cartão</option></select></label>
+      <label>Acréscimo do cartão (%)<input name="acrescimo_cartao" value="${esc(p.acrescimo_cartao)}" inputmode="decimal"></label>
+      <label>Frete estimado por venda ≥ R$ 79 (R$)<input name="frete_estimado" value="${esc(p.frete_estimado)}" inputmode="decimal"></label>
+      <button class="btn">Salvar</button><div id="mdrepar"></div></form>
+      <h2>Lançar custo</h2><form id="fcusto" class="form-cert"><label>Data<input type="date" name="data" required value="${esc(r.mes)}-01"></label>
+      <label>Categoria<select name="categoria">${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+      <label>Valor (R$)<input name="valor" required inputmode="decimal"></label><label>Descrição<input name="descricao" maxlength="200"></label><label>Referência<input name="referencia" maxlength="80" placeholder="nº da nota, pedido…"></label>
+      <button class="btn primario">Lançar</button><div id="mcusto"></div></form></div></div>
+    <div class="bloco"><h2>Lançamentos do mês</h2><div class="tabela"><table><thead><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th>Ref.</th><th>Valor</th><th></th></tr></thead><tbody>
+      ${r.lancamentos.map((c) => `<tr><td>${esc(String(c.data).slice(0, 10))}</td><td>${esc(CATS[c.categoria] || c.categoria)}</td><td>${esc(c.descricao)}</td><td>${esc(c.referencia)}</td><td>${brl(c.valor)}</td><td><button class="btn" data-acao="apagar-custo" data-id="${esc(c.id)}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhum lançamento.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async notas() {
+    const l = await api('/api/nfe');
+    return `<div><h1>Notas fiscais</h1><div class="sub-titulo">Notas emitidas pelo portal. Emissão de teste e certificado ficam em “Certificado digital (A1)”.</div></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Criada</th><th>Ambiente</th><th>Série/Nº</th><th>Status</th><th>Retorno</th><th></th></tr></thead><tbody>
+      ${l.map((x) => `<tr><td>${dt(x.criado_em)}</td><td>${x.ambiente == 1 ? 'produção' : 'homologação'}</td><td>${x.serie}/${x.numero}</td><td>${pillStatus(x.status)}</td><td><small>${esc(x.cstat)} ${esc(x.xmotivo)}</small></td>
+        <td>${x.status === 'autorizada' ? `<a class="btn" href="#danfe-${x.id}">DANFE</a> <button class="btn" data-acao="xml" data-id="${x.id}">XML</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma nota ainda.</td></tr>'}
+    </tbody></table></div></div>`;
+  },
+  async fiscal() {
+    const l = await api('/api/fiscal');
+    const sem = l.filter((p) => !p.ncm).length;
+    return `<div><h1>Fiscal (NCM)</h1><div class="sub-titulo">NCM, CFOP e origem de cada produto, usados na nota fiscal. ${sem ? `<strong>${n(sem)} sem NCM.</strong>` : 'Todos com NCM.'} Confirme a classificação com o contador.</div></div>
+    <div class="bloco"><form id="fncm" class="form-cert"><label>Aplicar NCM em todos sem NCM<input name="ncm" placeholder="0000.00.00" maxlength="10"></label><label>CFOP<input name="cfop" value="5102" maxlength="4"></label><label>Origem<select name="origem"><option value="0">0 – Nacional</option><option value="1">1 – Importação direta</option><option value="2">2 – Importado (mercado interno)</option></select></label><button class="btn primario">Aplicar</button><div id="mncm"></div></form>
+      <small>Borracha de vedação de porta costuma ser classificada em 4016.93.00 (juntas e gaxetas de borracha vulcanizada); só use após confirmar.</small></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Código</th><th>Produto</th><th>NCM</th><th>CFOP</th><th>Origem</th><th>EAN</th></tr></thead><tbody>
+      ${l.map((p) => `<tr><td>${esc(p.codigo)}</td><td>${esc(p.nome)}</td><td><input class="ed-fiscal" data-campo="ncm" data-cod="${esc(p.codigo)}" value="${esc(p.ncm || '')}" size="10"></td><td><input class="ed-fiscal" data-campo="cfop" data-cod="${esc(p.codigo)}" value="${esc(p.cfop || '')}" size="5"></td><td><input class="ed-fiscal" data-campo="origem" data-cod="${esc(p.codigo)}" value="${esc(p.origem ?? '')}" size="2"></td><td>${esc(p.ean)}</td></tr>`).join('')}
+    </tbody></table></div><div id="mfiscal"></div></div>`;
+  },
+  async raiox() {
+    return `<div><h1>Raio-X do anúncio</h1><div class="sub-titulo">Visitas, conversão, vendas, perguntas e checklist do anúncio (consulta na hora, pela fila).</div></div>
+    <div class="bloco"><form id="fraiox" class="form-cert"><label>MLB<input name="item" required placeholder="MLB1234567890" value="${esc(window.__RAIOX || '')}"></label><button class="btn primario">Analisar</button></form><div id="rraiox"></div></div>`;
+  },
+  async concorrencia() {
+    return `<div><h1>Concorrência e mercado</h1><div class="sub-titulo">Busca no ML pela API: faixa de preço, frete grátis e principais anúncios para um termo.</div></div>
+    <div class="bloco"><form id="fmercado" class="form-cert"><label>Termo<input name="termo" required minlength="3" placeholder="borracha porta gol g5"></label><button class="btn primario">Pesquisar</button></form><div id="rmercado"></div></div>`;
+  },
+  async relatorios() {
+    return `<div><h1>Relatórios</h1><div class="sub-titulo">Planilhas (CSV, abre no Excel) com os dados da loja escolhida no topo.</div></div>
+    <div class="bloco acoes">
+      <button class="btn" data-acao="csv" data-tipo="anuncios">Anúncios com custo e margem</button>
+      <button class="btn" data-acao="csv" data-tipo="vendas">Vendas (12 meses) com lucro</button>
+      <button class="btn" data-acao="csv" data-tipo="produtos">Produtos e custos</button>
+      <button class="btn" data-acao="csv" data-tipo="perguntas">Perguntas</button></div><div id="mcsv"></div>`;
+  },
+  async faq() {
+    const links = [
+      ['Central de vendedores do Mercado Livre', 'https://www.mercadolivre.com.br/ajuda'],
+      ['Tarifas para vender', 'https://www.mercadolivre.com.br/landing/custos-venda'],
+      ['Regras de anúncios e infrações', 'https://www.mercadolivre.com.br/ajuda/Politicas-de-publicacao_1009'],
+      ['Mercado Envios: custos de frete', 'https://www.mercadolivre.com.br/ajuda/custos-de-envio_1338'],
+      ['Developers ML (documentação da API)', 'https://developers.mercadolivre.com.br/pt_br/api-docs-pt-br'],
+      ['Portal da NF-e (SEFAZ)', 'https://www.nfe.fazenda.gov.br/portal/principal.aspx'],
+    ];
+    const faq = [
+      ['Por que nada muda no ML quando eu edito aqui?', 'Toda escrita passa pela fila e pela trava de escrita (Admin). Enquanto a trava estiver desligada, os pedidos ficam “bloqueados” na fila e nada é enviado.'],
+      ['De onde vêm os números?', 'De uma cópia dos dados do ML guardada no banco, atualizada pela fila: avisos do ML (anúncio, venda, pergunta) e uma revisão a cada 6 horas.'],
+      ['Como o lucro é calculado?', 'Total da venda − tarifa do ML − frete pago pelo vendedor − custo do produto. O custo vem do código CenterParts ligado ao SKU (PP-BP-xxxx).'],
+      ['Uma venda aparece “sem custo”', 'O SKU do anúncio não está ligado a um código de produto. Cadastre o custo em “Produtos e fornecedores”.'],
+      ['Quem vê os meus dados?', 'Só quem tem acesso à sua loja, conforme o nível dado em “Acessos e convites”. O admin do sistema não vê dados de lojas de outros donos.'],
+    ];
+    return `<div><h1>FAQ e links oficiais</h1></div>
+    <div class="grade2"><div class="bloco"><h2>Perguntas frequentes</h2>${faq.map(([p, r]) => `<details class="faq"><summary>${esc(p)}</summary><p>${esc(r)}</p></details>`).join('')}</div>
+    <div class="bloco"><h2>Links oficiais</h2><ul>${links.map(([t, u]) => `<li><a href="${u}" target="_blank" rel="noopener">${esc(t)}</a></li>`).join('')}</ul></div></div>`;
   },
   async 'em-breve'() {
     return `<h1>Em construção</h1><div class="aviso">Esta tela ainda não está ligada aos dados. Veja como ela vai ficar no <a href="${MOCK}" target="_blank" rel="noopener">mock do portal</a>.</div>`;
@@ -446,6 +711,199 @@ document.addEventListener('click', async (ev) => {
     : '<div class="aviso">Nenhum estoque ligado ao seu tem essa peça. A nota pode sair assim mesmo e o seu estoque fica negativo.</div>';
 });
 
+
+// ===================== apoio das telas de operação =====================
+const brl = (x) => (x === null || x === undefined || x === '' ? '—' : Number(x).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
+const pct = (x) => (Number.isFinite(x) ? (x * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%' : '—');
+const https = (u) => String(u || '').replace(/^http:\/\//, 'https://');
+const ST = { active: ['ativo', 'ok'], paused: ['pausado', 'alerta'], closed: ['finalizado', ''], under_review: ['em revisão', 'erro'], inactive: ['inativo', 'erro'], paid: ['pago', 'ok'], cancelled: ['cancelado', 'erro'],
+  confirmed: ['confirmado', 'alerta'], ok: ['enviado', 'ok'], pendente: ['na fila', 'alerta'], bloqueado: ['bloqueado (trava)', ''], erro: ['erro', 'erro'], executando: ['enviando', 'alerta'], autorizada: ['autorizada', 'ok'], rejeitada: ['rejeitada', 'erro'],
+  opened: ['aberta', 'erro'], closed_claim: ['fechada', ''] };
+const pillStatus = (s) => { const [t, c] = ST[s] || [s, '']; return `<span class="pill ${c}">${esc(t)}</span>`; };
+const semDados = () => '<small>Os dados chegam pela fila de sincronização; veja “Anúncios” para o andamento.</small>';
+const filtroDias = (d) => `<div class="bloco filtros"><label>Período <select id="sel-dias">${[7, 30, 90, 180, 365].map((x) => `<option value="${x}" ${x === d ? 'selected' : ''}>${x} dias</option>`).join('')}</select></label></div>`;
+function tabelaReclamacoes(l) {
+  const TIPO = { mediations: 'reclamação', returns: 'devolução', cancel_purchase: 'cancelamento', fulfillment: 'full' };
+  return `<div class="tabela"><table><thead><tr><th>Aberta</th><th>Tipo</th><th>Etapa</th><th>Status</th><th>Motivo</th><th>Pedido</th><th>Atualizada</th></tr></thead><tbody>
+    ${l.map((c) => `<tr><td>${dt(c.criada)}</td><td>${esc(TIPO[c.tipo] || c.tipo)}</td><td>${esc(c.etapa)}</td><td>${pillStatus(c.status === 'closed' ? 'closed_claim' : c.status)}</td><td><small>${esc(c.motivo)}</small></td>
+      <td>${c.pedido_id ? `<a href="https://www.mercadolivre.com.br/vendas/${esc(c.pedido_id)}/detalhe" target="_blank" rel="noopener">${esc(c.pedido_id)}</a>` : ''}</td><td>${dt(c.atualizada)}</td></tr>`).join('') || `<tr><td colspan="7" class="vazio">Nenhuma. ${semDados()}</td></tr>`}
+  </tbody></table></div>`;
+}
+function blocoSync(sy) {
+  if (!Array.isArray(sy) || !sy.length) return '';
+  return `<div class="bloco"><h2>Sincronização com o ML</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Anúncios</th><th>Vendas</th><th>Perguntas</th><th>Última atualização</th><th>Na fila</th><th></th></tr></thead><tbody>
+    ${sy.map((s) => `<tr><td>${esc(s.apelido)}</td><td>${n(s.itens)}</td><td>${n(s.pedidos)}</td><td>${n(s.perguntas)}</td><td>${dt(s.itens_em)}</td><td>${n(s.na_fila)}</td>
+      <td>${s.liberada ? `<button class="btn" data-acao="sync" data-loja="${esc(s.loja)}">Sincronizar agora</button>` : '<span class="pill">aguardando liberação</span>'}</td></tr>`).join('')}
+  </tbody></table></div><small>Só leitura. A fila respeita o limite de chamadas do ML, então uma sincronização completa leva alguns minutos.</small></div>`;
+}
+function linhaAnuncio(i, sel) {
+  const m = i.margem == null ? '<span class="pill alerta">sem custo</span>' : `<span class="${i.margem < 0 ? 'neg' : ''}">${brl(i.margem)}</span><br><small>${i.margem_pct ?? ''}%</small>`;
+  return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id).toLowerCase())}" data-st="${esc(i.status)}">
+    <td>${sel ? `<input type="checkbox" class="massa-sel" value="${esc(i.id)}">` : i.thumb ? `<img src="${esc(https(i.thumb))}" alt="" width="44" height="44" loading="lazy">` : ''}</td>
+    <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small></td>
+    <td><small>${esc(i.sku)}</small></td><td>${brl(i.preco)}</td><td>${brl(i.custo)}</td><td>${m}</td><td>${n(i.estoque)}</td><td>${n(i.vendidos)}</td><td>${pillStatus(i.status)}</td></tr>`;
+}
+// consulta pontual ao ML pela fila: pede e espera a resposta (até ~2 min)
+async function consultar(tipo, extra, alvo) {
+  const el = document.getElementById(alvo);
+  if (el) el.innerHTML = '<div class="carregando">Consultando o Mercado Livre pela fila…</div>';
+  const r = await api('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo, loja: lojaSel() || (EU?.lojas || [])[0]?.id, ...extra }) });
+  if (r.erro) { if (el) el.innerHTML = `<div class="aviso">${esc(r.erro)}</div>`; return null; }
+  for (let k = 0; k < 40; k++) {
+    await new Promise((ok) => setTimeout(ok, 3000));
+    const s = await api('/api/consulta?id=' + r.job);
+    if (s.erro) { if (el) el.innerHTML = `<div class="aviso">${esc(s.erro)}</div>`; return null; }
+    if (s.pronto) {
+      if (s.http !== 200) { if (el) el.innerHTML = `<div class="aviso">O ML respondeu ${esc(s.http)}: ${esc(s.dados?.message || 'sem detalhe')}</div>`; return null; }
+      return s.dados;
+    }
+  }
+  if (el) el.innerHTML = '<div class="aviso">A fila está ocupada. Tente de novo em alguns minutos.</div>';
+  return null;
+}
+function filtrarTabela() {
+  const t = (document.getElementById('filtro-anun')?.value || document.getElementById('filtro-prod')?.value || '').toLowerCase().trim();
+  const st = document.getElementById('filtro-st')?.value || '';
+  document.querySelectorAll('#tab-anun tbody tr[data-busca], #tab-prod tbody tr[data-busca]').forEach((tr) => {
+    tr.hidden = (t && !tr.dataset.busca.includes(t)) || (st && tr.dataset.st !== st);
+  });
+}
+function baixarCsv(nome, linhas) {
+  const cel = (v) => { const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const cab = Object.keys(linhas[0] || { vazio: '' });
+  const txt = '﻿' + [cab.join(';'), ...linhas.map((l) => cab.map((c) => cel(l[c])).join(';'))].join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/csv;charset=utf-8' })); a.download = nome; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+function carregarXlsx() {
+  return window.XLSX ? Promise.resolve() : new Promise((ok, falha) => { const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; sc.integrity = 'sha512-r22gChDnGvBylk90+2e/ycr3RVrDi8DIOkIGNhJlKfuyQM4tIRAI062MaV8sfjQKYVGjOBaZBOA87z+IhZE9DA=='; sc.crossOrigin = 'anonymous'; sc.onload = ok; sc.onerror = falha; document.head.appendChild(sc); });
+}
+// lê a planilha de carga do ML: cabeçalho na linha 3, dados a partir da linha 7
+async function lerPlanilhaCarga(arq) {
+  await carregarXlsx();
+  const wb = XLSX.read(await arq.arrayBuffer(), { type: 'array' });
+  const linhas = [];
+  for (const nome of wb.SheetNames) {
+    const m = XLSX.utils.sheet_to_json(wb.Sheets[nome], { header: 1, defval: '' });
+    const cab = (m[2] || []).map((c) => String(c).toLowerCase());
+    const col = (re) => cab.findIndex((c) => re.test(c));
+    const c = { titulo: col(/^t[ií]tulo/), fotos: col(/^fotos/), sku: col(/^sku$/), estoque: col(/^estoque/), preco: col(/^pre[cç]o/), descricao: col(/^descri/), tipo: col(/^tipo de an/), frete: col(/^custo de envio/),
+      condicao: col(/^condi/), garantia_tipo: col(/^tipo de garantia/), garantia_tempo: col(/^tempo de garantia/), garantia_unid: col(/^unidade de tempo de garantia/), marca: col(/^marca$/), part_number: col(/^n[uú]mero de pe/),
+      material: col(/^material$/), comprimento: col(/^comprimento$/), comprimento_unid: col(/^unidade de comprimento/), origem: col(/^origem$/) };
+    if (c.titulo < 0 || c.sku < 0 || c.preco < 0) continue;
+    for (const row of m.slice(6)) {
+      if (!String(row[c.titulo] || '').trim()) continue;
+      const o = {}; for (const [k, i] of Object.entries(c)) if (i >= 0) o[k] = row[i]; linhas.push(o);
+    }
+  }
+  return linhas;
+}
+
+document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun' || ev.target.id === 'filtro-prod') filtrarTabela(); });
+document.addEventListener('change', async (ev) => {
+  const el = ev.target;
+  if (el.id === 'filtro-st') filtrarTabela();
+  if (el.id === 'sel-dias') { window.__DIAS = Number(el.value); rotear(); }
+  if (el.id === 'sel-mes') { window.__MES = el.value; rotear(); }
+  if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
+  if (el.id === 'massa-todos') document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked));
+  if (el.id === 'rasc-todos') document.querySelectorAll('.rasc-sel').forEach((c) => (c.checked = el.checked));
+  if (el.classList.contains('ed-custo')) { const r = await api('/api/produtos', { method: 'POST', body: JSON.stringify({ codigo: el.dataset.cod, custo: el.value }) }); msg('mprod', r.erro || 'Custo salvo.', !r.erro); }
+  if (el.classList.contains('ed-fiscal')) { const r = await api('/api/produtos', { method: 'POST', body: JSON.stringify({ codigo: el.dataset.cod, [el.dataset.campo]: el.value }) }); msg('mfiscal', r.erro || 'Salvo.', !r.erro); }
+  if (el.classList.contains('sit-capa')) { const r = await api('/api/capas', { method: 'POST', body: JSON.stringify({ capa: el.dataset.capa, situacao: el.value }) }); if (r.erro) alert(r.erro); }
+});
+document.addEventListener('submit', async (ev) => {
+  const f = ev.target; const id = f.id;
+  const corpo = () => Object.fromEntries(new FormData(f).entries());
+  const enviar = async (rota, dados, m, recarregar = true) => { const r = await api(rota, { method: 'POST', body: JSON.stringify(dados) }); if (r.erro) return msg(m, r.erro); if (r.aviso) msg(m, r.aviso, true); if (recarregar && !r.aviso) rotear(); return r; };
+  if (id === 'fresp') { ev.preventDefault(); await enviar('/api/respostas', corpo(), 'mresp'); }
+  if (id === 'fkit') { ev.preventDefault(); await enviar('/api/kits', corpo(), 'mkit'); }
+  if (id === 'fcusto') { ev.preventDefault(); await enviar('/api/custos', corpo(), 'mcusto'); }
+  if (id === 'fdrepar') { ev.preventDefault(); await enviar('/api/dre/parametros', corpo(), 'mdrepar'); }
+  if (id === 'fncm') { ev.preventDefault(); const d = corpo(); const ncm = d.ncm.replace(/\D/g, '');
+    if (ncm.length !== 8) return msg('mncm', 'NCM tem 8 dígitos.');
+    const itens = [...document.querySelectorAll('.ed-fiscal[data-campo="ncm"]')].filter((i) => !i.value.trim()).map((i) => ({ codigo: i.dataset.cod, ncm, cfop: d.cfop, origem: d.origem }));
+    if (!itens.length) return msg('mncm', 'Nenhum produto sem NCM.');
+    if (!confirm(`Aplicar NCM ${d.ncm} em ${itens.length} produtos sem NCM?`)) return;
+    await enviar('/api/produtos', { itens }, 'mncm'); }
+  if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('.massa-sel:checked')].map((c) => c.value);
+    if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
+    if (!confirm(`Colocar ${itens.length} alteração(ões) na fila?`)) return;
+    await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
+  if (id === 'fcarga') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
+    msg('mcarga', 'Lendo a planilha…', true);
+    let linhas; try { linhas = await lerPlanilhaCarga(arq); } catch { return msg('mcarga', 'Não consegui ler a planilha.'); }
+    if (!linhas.length) return msg('mcarga', 'Nenhuma linha de anúncio encontrada (esperado o modelo de carga do ML).');
+    const r = await api('/api/rascunhos/importar', { method: 'POST', body: JSON.stringify({ linhas, categoria: f.categoria.value, arquivo: arq.name }) });
+    if (r.erro) return msg('mcarga', r.erro);
+    msg('mcarga', `${r.importados} rascunho(s) importados.${r.erros.length ? ' Com problema: ' + r.erros.join('; ') : ''}`, true); setTimeout(rotear, 1500); }
+  if (id === 'fcompat') { ev.preventDefault(); const d = await consultar('compat', { item: f.item.value }, 'rcompat'); if (!d) return;
+    const prods = d.products || [];
+    document.getElementById('rcompat').innerHTML = prods.length ? `<div class="sub-titulo">${n(prods.length)} veículo(s) compatível(is)</div><div class="tabela"><table><tbody>${prods.slice(0, 500).map((p) => `<tr><td>${esc(p.catalog_product_name || p.name || p.id)}</td><td><small>${esc(p.restrictions?.length ? 'com restrições' : '')}</small></td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="aviso">Este anúncio não tem compatibilidades cadastradas.</div>'; }
+  if (id === 'fraiox') { ev.preventDefault(); const item = f.item.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); window.__RAIOX = item; await raioX(item); }
+  if (id === 'fmercado') { ev.preventDefault(); const d = await consultar('mercado', { termo: f.termo.value }, 'rmercado'); if (!d) return;
+    const res = d.results || []; const pr = res.map((x) => Number(x.price)).filter(Boolean).sort((a, b) => a - b);
+    const med = pr.length ? pr[Math.floor(pr.length / 2)] : null;
+    document.getElementById('rmercado').innerHTML = `<div class="grade"><div class="kpi"><span>Resultados</span><strong>${n(d.paging?.total)}</strong></div><div class="kpi"><span>Menor preço</span><strong>${brl(pr[0])}</strong></div><div class="kpi"><span>Mediana</span><strong>${brl(med)}</strong></div><div class="kpi"><span>Maior</span><strong>${brl(pr[pr.length - 1])}</strong></div><div class="kpi"><span>Frete grátis</span><strong>${pct(res.filter((x) => x.shipping?.free_shipping).length / Math.max(1, res.length))}</strong></div></div>
+      <div class="tabela"><table><thead><tr><th>Anúncio</th><th>Preço</th><th>Vendidos</th><th>Frete</th></tr></thead><tbody>${res.slice(0, 30).map((x) => `<tr><td><a href="${esc(x.permalink)}" target="_blank" rel="noopener">${esc(x.title)}</a></td><td>${brl(x.price)}</td><td>${esc(x.sold_quantity ?? '—')}</td><td>${x.shipping?.free_shipping ? 'grátis' : ''}</td></tr>`).join('')}</tbody></table></div>`; }
+});
+async function raioX(item) {
+  const alvo = document.getElementById('rraiox'); if (!alvo) return;
+  const local = await api('/api/raiox?item=' + encodeURIComponent(item));
+  const it = await consultar('item', { item }, 'rraiox'); if (!it) return;
+  const vis = await consultar('visitas', { item }, 'rraiox');
+  const visitas = Array.isArray(vis) ? vis[0]?.total_visits ?? vis[0]?.visits : vis?.[item] ?? vis?.total_visits;
+  const at = Object.fromEntries((it.attributes || []).map((a) => [a.id, a.value_name]));
+  const vendidos = local.vendas?.qtd ?? it.sold_quantity ?? 0;
+  const checks = [
+    [(it.title || '').length >= 60, `Título com ${(it.title || '').length} caracteres (bom: 60 ou mais, até 200)`],
+    [(it.pictures || []).length >= 4, `${(it.pictures || []).length} foto(s) (bom: 4 ou mais)`],
+    [!!at.BRAND && !!at.PART_NUMBER, 'Marca e número de peça preenchidos'],
+    [at.HAS_COMPATIBILITIES === 'Sim', 'Compatibilidades cadastradas'],
+    [it.status === 'active', 'Anúncio ativo'],
+    [(it.available_quantity || 0) >= 5, `Estoque ${it.available_quantity} (mínimo combinado: 5)`],
+    [it.shipping?.mode === 'me2', 'Mercado Envios'],
+    [!(it.sub_status || []).length, (it.sub_status || []).length ? 'Pendência: ' + it.sub_status.join(', ') : 'Sem pendências'],
+  ];
+  alvo.innerHTML = `<div class="perg-topo">${it.thumbnail ? `<img src="${esc(https(it.thumbnail))}" alt="" width="72" height="72">` : ''}<div><strong><a href="${esc(it.permalink)}" target="_blank" rel="noopener">${esc(it.title)}</a></strong><br><small>${esc(it.id)} · ${brl(it.price)} · ${it.listing_type_id === 'gold_pro' ? 'Premium' : 'Clássico'}</small></div></div>
+    <div class="grade"><div class="kpi"><span>Visitas (total)</span><strong>${visitas != null ? n(visitas) : '—'}</strong></div><div class="kpi"><span>Vendidos</span><strong>${n(vendidos)}</strong></div>
+      <div class="kpi"><span>Conversão</span><strong>${visitas ? pct(vendidos / visitas) : '—'}</strong></div><div class="kpi"><span>Perguntas</span><strong>${n(local.perguntas?.total)}</strong><small>${n(local.perguntas?.abertas)} sem resposta</small></div>
+      <div class="kpi"><span>Saúde</span><strong>${it.health != null ? Math.round(it.health * 100) + '%' : '—'}</strong></div></div>
+    <ul class="checklist">${checks.map(([ok, t]) => `<li class="${ok ? 'ok' : 'falta'}">${ok ? '✓' : '!'} ${esc(t)}</li>`).join('')}</ul>`;
+}
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-acao]'); if (!b) return;
+  const a = b.dataset.acao;
+  if (a === 'sync') { b.disabled = true; const r = await api('/api/sync', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja }) }); if (r.erro) { alert(r.erro); b.disabled = false; return; } b.textContent = 'Na fila…'; }
+  if (a === 'sugerir') { b.disabled = true; b.textContent = 'Pensando…'; const r = await api('/api/perguntas/sugerir', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) });
+    b.disabled = false; b.textContent = 'Nova sugestão da IA'; if (r.erro) return msg('mresp-' + b.dataset.id, r.erro); document.getElementById('resp-' + b.dataset.id).value = r.sugestao; }
+  if (a === 'responder') { const t = document.getElementById('resp-' + b.dataset.id).value.trim(); if (!t) return;
+    if (!confirm('Enviar esta resposta ao comprador?\n\n' + t)) return;
+    const r = await api('/api/perguntas/responder', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, texto: t }) }); msg('mresp-' + b.dataset.id, r.erro || r.aviso, !r.erro); }
+  if (a === 'editar-resp' || a === 'editar-kit') { const d = JSON.parse(b.dataset.j); const f = document.getElementById(a === 'editar-resp' ? 'fresp' : 'fkit');
+    for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.scrollIntoView({ behavior: 'smooth' }); }
+  if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
+  if (a === 'apagar-kit' && confirm('Apagar este kit?')) { await api('/api/kits', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
+  if (a === 'apagar-custo' && confirm('Apagar este lançamento?')) { await api('/api/custos', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
+  if (a === 'rasc-enviar' || a === 'rasc-apagar') { const ids = [...document.querySelectorAll('.rasc-sel:checked')].map((c) => c.value); if (!ids.length) return msg('mrasc', 'Marque os rascunhos.');
+    if (a === 'rasc-apagar') { if (!confirm(`Apagar ${ids.length} rascunho(s)?`)) return; await api('/api/rascunhos/apagar', { method: 'POST', body: JSON.stringify({ ids }) }); return rotear(); }
+    if (!confirm(`Enviar ${ids.length} anúncio(s) para a fila de criação? Cada um é criado e pausado em seguida.`)) return;
+    const r = await api('/api/rascunhos/enviar', { method: 'POST', body: JSON.stringify({ ids, loja: document.getElementById('rasc-loja').value }) }); msg('mrasc', r.erro || `${r.enviados} na fila. ${r.aviso}`, !r.erro); }
+  if (a === 'ir-raiox') { window.__RAIOX = b.dataset.id; }
+  if (a === 'consultar-promo') { const d = await consultar('promocoes', {}, 'rpromo'); if (!d) return; const l = d.results || d || [];
+    document.getElementById('rpromo').innerHTML = Array.isArray(l) && l.length ? `<div class="tabela"><table><thead><tr><th>Promoção</th><th>Tipo</th><th>Status</th><th>Início</th><th>Fim</th></tr></thead><tbody>${l.map((p) => `<tr><td>${esc(p.name || p.id)}</td><td>${esc(p.type)}</td><td>${esc(p.status)}</td><td>${dt(p.start_date)}</td><td>${dt(p.finish_date)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="aviso">Nenhuma promoção disponível agora.</div>'; }
+  if (a === 'xml') { baxarOuAvisar(b.dataset.id); }
+  if (a === 'csv') { const t = b.dataset.tipo; msg('mcsv', 'Gerando…', true);
+    const hoje = new Date().toISOString().slice(0, 10);
+    if (t === 'anuncios') { const l = await api('/api/anuncios'); baixarCsv(`anuncios_${hoje}.csv`, l.map((i) => ({ mlb: i.id, titulo: i.titulo, sku: i.sku, status: i.status, tipo: i.tipo_anuncio, preco: i.preco, custo: i.custo, margem: i.margem, margem_pct: i.margem_pct, estoque: i.estoque, vendidos: i.vendidos, link: i.permalink }))); }
+    if (t === 'vendas') { const r = await api('/api/vendas?dias=365'); baixarCsv(`vendas_${hoje}.csv`, r.pedidos.map((p) => ({ pedido: p.id, data: p.criado, status: p.status, itens: (p.itens || []).map((i) => i.qtd + 'x ' + (i.sku || i.titulo)).join(' | '), total: p.total, tarifa: p.tarifa, frete: p.frete_vendedor, custo: p.custo, lucro: p.lucro }))); }
+    if (t === 'produtos') { const l = await api('/api/produtos'); baixarCsv(`produtos_${hoje}.csv`, l.map((p) => ({ codigo: p.codigo, nome: p.nome, linha: p.linha, custo: p.custo, estoque_fornecedor: p.estoque_fornecedor, multiplo: p.multiplo, peso_kg: p.peso_kg, ncm: p.ncm, pp: p.pp, anuncios: p.anuncios, ativos: p.ativos }))); }
+    if (t === 'perguntas') { const l = await api('/api/perguntas?status=todas'); baixarCsv(`perguntas_${hoje}.csv`, l.map((g) => ({ data: g.criada, anuncio: g.item_id, titulo: g.titulo, pergunta: g.texto, status: g.status, resposta: g.resposta }))); }
+    msg('mcsv', 'Pronto.', true); }
+});
+function baxarOuAvisar(id) { if (typeof baixarXml === 'function') baixarXml(id); }
+
 // ---------- login ----------
 async function telaLogin(msg) {
   const c = await api('/api/config').catch(() => ({}));
@@ -473,9 +931,11 @@ async function rotear() {
     EU = EU || (await api('/api/me'));
     const rota = (location.hash || '#painel').slice(1);
     if (rota.startsWith('danfe-')) { document.body.classList.add('modo-danfe'); $app().innerHTML = '<div class="carregando">Montando DANFE…</div>'; $app().innerHTML = await montarDanfe(rota.slice(6)); return; }
-    const tela = TELAS[rota] || TELAS.painel;
+    const nomeTela = (GRUPOS.flatMap(([, it]) => it).find((i) => i[1] === rota) || [])[0];
+    const tela = nomeTela && (MIN_TELA[nomeTela] || 1) > meuNivel() ? TELAS.painel : (TELAS[rota] || TELAS.painel);
     $app().innerHTML = topo(rota) + '<main><div class="carregando">Carregando…</div></main>';
     $app().querySelector('main').innerHTML = await tela();
+    if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
   } catch (e) { if (e.message !== 'login') $app().insertAdjacentHTML('beforeend', '<main><div class="aviso">Não consegui carregar agora. Tente de novo.</div></main>'); }
 }
 window.addEventListener('hashchange', rotear);

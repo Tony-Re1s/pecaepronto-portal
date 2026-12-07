@@ -254,6 +254,80 @@ const PARAMS = {
   checagem_estoque_horas: { nome: 'Intervalo da checagem de estoque (horas)', tipo: 'numero', min: 1, max: 48, padrao: '2', ajuda: 'De quanto em quanto tempo o estoque da CenterParts é conferido.' },
 };
 
+
+// ---------- apoio das telas de operação ----------
+// lojas do usuário com nível mínimo, respeitando a loja escolhida no topo
+async function idsNivel(u, min) {
+  const r = await q(`select a.ml_user_id::text id from acessos a where a.usuario_id=$1 and ($2::bigint is null or a.ml_user_id=$2::bigint) and ${NIVEL_SQL} >= $3`, [u.uid, u.loja, min]);
+  return r.map((x) => x.id);
+}
+// donos (empresa dona dos produtos) das lojas em que o usuário tem o nível mínimo
+async function donosDo(uid, min) {
+  const r = await q(`select distinct l.dono_id::text id from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 and ${NIVEL_SQL} >= $2 order by 1`, [uid, min]);
+  return r.map((x) => x.id);
+}
+async function lojasSyncPortal() { return String((await cfg('sync_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); }
+// custo unitário por SKU: PP-BP-0051_Gol… → PP-BP-0051 → código do fornecedor → custo; também SKU = código, de-para (sku_mapa) e kits
+async function custoPorSku(lista) {
+  const pares = new Set();
+  for (const p of lista) for (const i of p.itens || []) if (i.sku) pares.add(p.dono_id + '|' + limpaSku(i.sku));
+  if (!pares.size) return {};
+  const donos = [...new Set([...pares].map((k) => k.split('|')[0]))];
+  const prods = await q(`select dono_id::text dono, codigo, custo from produtos where dono_id = any($1::bigint[]) and custo is not null`, [donos]);
+  const pp = await q(`select dono_id::text dono, upper(pp) pp, codigo from pp_codigo where dono_id = any($1::bigint[])`, [donos]);
+  const mapa = await q(`select dono_id::text dono, upper(sku) sku, codigo from sku_mapa where dono_id = any($1::bigint[])`, [donos]);
+  const kits = await q(`select dono_id::text dono, upper(sku) sku, itens from kits where dono_id = any($1::bigint[]) and sku is not null`, [donos]);
+  const custo = {}; for (const p of prods) custo[p.dono + '|' + p.codigo] = Number(p.custo);
+  const ppc = {}; for (const p of pp) ppc[p.dono + '|' + p.pp] = p.codigo;
+  const mc = {}; for (const m of mapa) mc[m.dono + '|' + m.sku] = m.codigo;
+  const kc = {}; for (const k of kits) { let s = 0, ok = true; for (const i of k.itens || []) { const c = custo[k.dono + '|' + i.codigo]; if (c == null) ok = false; else s += c * Number(i.qtd || 1); } if (ok) kc[k.dono + '|' + k.sku] = s; }
+  const res = {};
+  for (const k of pares) {
+    const [d, sku] = [k.split('|')[0], k.slice(k.indexOf('|') + 1)];
+    const base = sku.split('_')[0];
+    const cod = ppc[d + '|' + base] || ppc[d + '|' + sku] || mc[d + '|' + sku] || sku;
+    const c = kc[k] ?? custo[d + '|' + cod];
+    if (c != null) res[k] = Math.round(c * 100) / 100;
+  }
+  return res;
+}
+// frete médio pago pelo vendedor nos últimos 60 dias (se ainda não houver dado, usa o parâmetro)
+async function estimativaFrete(ids) {
+  const [r] = await q(`select round(avg(frete_vendedor),2) m, count(*)::int n from ml_pedidos where ml_user_id = any($1::bigint[]) and frete_vendedor > 0 and criado > now() - interval '60 days'`, [ids || []]);
+  return r && r.n >= 5 ? Number(r.m) : Number((await cfg('dre_frete_padrao')) || 23);
+}
+async function parametrosDre(dono) {
+  return {
+    acrescimo_cartao: Number((await cfg('dre_acrescimo_cartao_' + dono)) ?? 0) || 0,
+    frete_estimado: Number((await cfg('dre_frete_estimado_' + dono)) || 23),
+    forma_pagamento: (await cfg('dre_forma_pagamento_' + dono)) === 'cartao' ? 'cartao' : 'avista',
+  };
+}
+// IA de texto: chave própria do app_config (Anthropic/OpenAI/Gemini) ou o AI Gateway do Neon
+async function iaTexto(prompt) {
+  const kA = await cfg('anthropic_api_key'), kO = await cfg('openai_api_key'), kG = await cfg('gemini_api_key');
+  const AI_URL = process.env.NEON_AI_GATEWAY_BASE_URL, AI_TOKEN = process.env.NEON_AI_GATEWAY_TOKEN;
+  if (kA || (!kO && !kG)) {
+    if (!kA && !AI_URL) throw new Error('nenhuma IA configurada');
+    const r = await fetch(kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`, {
+      method: 'POST', headers: { ...(kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` }), 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: (await cfg('ia_modelo_texto')) || 'claude-haiku-5-5', max_tokens: 600, messages: [{ role: 'user', content: prompt }] }),
+    });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || String(r.status));
+    return (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+  }
+  if (kO) {
+    const r = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${kO}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-4.1-mini', messages: [{ role: 'user', content: prompt }] }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || String(r.status));
+    return j.choices?.[0]?.message?.content || '';
+  }
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent', { method: 'POST', headers: { 'x-goog-api-key': kG, 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || String(r.status));
+  return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+}
+
 // ---------- rotas ----------
 const ROTAS = {
   async 'GET /api/config'() {
@@ -675,6 +749,422 @@ const ROTAS = {
     const [me] = await q('select admin_sistema from usuarios where id=$1', [u.uid]);
     if (!me?.admin_sistema) return { erro: 'só admin' };
     return q(`select dominio, nosso, principal, registrador, vence_em, (vence_em - current_date) dias_para_vencer, observacao from dominios order by vence_em`);
+  },
+  // =====================================================================
+  // Telas de operação (06/12/2026). Tudo lido do banco, que é preenchido pela fila (só GET, só lojas da lista
+  // app_config.sync_lojas). Qualquer alteração no ML vira job na fila e passa pela trava de escrita.
+  // =====================================================================
+  async 'GET /api/vendas'(u, url) {
+    const ids = await idsNivel(u, 1);
+    const dias = Math.min(400, Math.max(1, Number(url.searchParams.get('dias')) || 30));
+    const peds = await q(`select p.id::text id, p.criado, p.status, p.total, p.pago, p.tarifa, p.frete_vendedor, p.itens, p.envio_id::text envio_id, p.envio_status, p.pack_id::text pack_id, p.tags, p.dados, l.dono_id
+        from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id
+        where p.ml_user_id = any($1::bigint[]) and p.criado > now() - make_interval(days => $2) order by p.criado desc limit 2000`, [ids, dias]);
+    const custos = await custoPorSku(peds);
+    const freteEst = await estimativaFrete(ids);
+    const lista = peds.map((p) => {
+      let custo = 0, semCusto = false;
+      for (const i of p.itens || []) { const c = custos[p.dono_id + '|' + limpaSku(i.sku)]; if (c == null) semCusto = true; else custo += c * Number(i.qtd || 1); }
+      const frete = p.frete_vendedor != null ? Number(p.frete_vendedor) : null;
+      const cancel = p.status === 'cancelled';
+      const lucro = cancel ? 0 : Number(p.total || 0) - Number(p.tarifa || 0) - (frete ?? 0) - custo;
+      return { ...p, dono_id: undefined, custo: Math.round(custo * 100) / 100, sem_custo: semCusto, frete_vendedor: frete, lucro: Math.round(lucro * 100) / 100, frete_pendente: frete == null && !!p.envio_id };
+    });
+    const ok = lista.filter((p) => p.status !== 'cancelled');
+    const soma = (k) => Math.round(ok.reduce((s, p) => s + Number(p[k] || 0), 0) * 100) / 100;
+    return { dias, pedidos: lista, resumo: { qtd: ok.length, cancelados: lista.length - ok.length, faturamento: soma('total'), tarifas: soma('tarifa'), frete: soma('frete_vendedor'), custo: soma('custo'), lucro: soma('lucro') }, frete_estimado: freteEst };
+  },
+  async 'GET /api/analise'(u, url) {
+    const ids = await idsNivel(u, 1);
+    const dias = Math.min(400, Math.max(7, Number(url.searchParams.get('dias')) || 90));
+    const porItem = await q(`select i->>'id' item, max(i->>'titulo') titulo, max(i->>'sku') sku, sum((i->>'qtd')::numeric)::int qtd, round(sum((i->>'qtd')::numeric*(i->>'unit')::numeric),2) faturamento,
+        round(sum((i->>'qtd')::numeric*coalesce((i->>'tarifa')::numeric,0)),2) tarifas, count(distinct p.id)::int pedidos, round(avg(p.frete_vendedor),2) frete_medio
+        from ml_pedidos p, jsonb_array_elements(p.itens) i where p.ml_user_id = any($1::bigint[]) and p.status<>'cancelled' and p.criado > now() - make_interval(days => $2)
+        group by 1 order by faturamento desc nulls last limit 300`, [ids, dias]);
+    const porDia = await q(`select to_char(date_trunc('day', criado at time zone 'America/Sao_Paulo'),'YYYY-MM-DD') dia, count(*)::int pedidos, round(sum(total),2) faturamento
+        from ml_pedidos where ml_user_id = any($1::bigint[]) and status<>'cancelled' and criado > now() - make_interval(days => $2) group by 1 order by 1`, [ids, dias]);
+    const porFaixa = await q(`select case when frete_vendedor is null then 'sem dado' when frete_vendedor=0 then 'R$ 0' when frete_vendedor<20 then 'até R$ 20' when frete_vendedor<35 then 'R$ 20–35' when frete_vendedor<60 then 'R$ 35–60' else 'acima de R$ 60' end faixa,
+        count(*)::int pedidos, round(avg(total),2) ticket from ml_pedidos where ml_user_id = any($1::bigint[]) and status<>'cancelled' and criado > now() - make_interval(days => $2) group by 1 order by 2 desc`, [ids, dias]);
+    return { dias, porItem, porDia, porFaixa };
+  },
+  async 'GET /api/expedicao'(u) {
+    const ids = await idsNivel(u, 2);
+    return q(`select p.id::text id, p.criado, p.status, p.itens, p.envio_id::text envio_id, p.envio_status, p.pack_id::text pack_id, p.tags
+        from ml_pedidos p where p.ml_user_id = any($1::bigint[]) and p.status='paid' and not (p.tags ? 'delivered') and p.envio_id is not null
+        and p.criado > now() - interval '30 days' order by p.criado limit 300`, [ids]);
+  },
+  async 'GET /api/devolucoes'(u) {
+    const ids = await idsNivel(u, 2);
+    const recl = await q(`select id::text id, tipo, status, etapa, motivo, pedido_id::text pedido_id, criada, atualizada, dados from ml_reclamacoes where ml_user_id = any($1::bigint[]) order by criada desc limit 300`, [ids]);
+    const canc = await q(`select id::text id, criado, total, itens, dados from ml_pedidos where ml_user_id = any($1::bigint[]) and (status='cancelled' or dados->'pagamentos' @> '[{"status":"refunded"}]') order by criado desc limit 200`, [ids]);
+    return { reclamacoes: recl, cancelados: canc };
+  },
+
+  // ---------- perguntas ----------
+  async 'GET /api/perguntas'(u, url) {
+    const ids = await idsNivel(u, 3);
+    const st = url.searchParams.get('status') === 'todas' ? null : 'UNANSWERED';
+    return q(`select g.id::text id, g.ml_user_id::text loja, g.item_id, g.texto, g.status, g.criada, g.resposta, g.respondida, g.sugestao, g.sugestao_em, i.titulo, i.thumb, i.permalink, i.preco, i.estoque,
+        (select j.status from ml_jobs j where j.tipo='responder' and j.referencia=g.id::text order by j.id desc limit 1) envio
+        from ml_perguntas g left join ml_itens i on i.id=g.item_id where g.ml_user_id = any($1::bigint[]) and ($2::text is null or g.status=$2) order by g.criada desc limit 300`, [ids, st]);
+  },
+  async 'POST /api/perguntas/sugerir'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 3);
+    const [g] = await q(`select g.*, i.titulo, i.preco, i.estoque, i.dados, i.sku, l.dono_id from ml_perguntas g join lojas l on l.ml_user_id=g.ml_user_id left join ml_itens i on i.id=g.item_id where g.id=$1::bigint and g.ml_user_id = any($2::bigint[])`, [b.id, ids]);
+    if (!g) return { erro: 'Pergunta não encontrada.' };
+    const modelos = await q(`select titulo, texto from respostas_modelo where dono_id=$1 and ativo order by id limit 30`, [g.dono_id]);
+    const attrs = ((g.dados && g.dados.attributes) || []).filter((a) => a.v).slice(0, 40).map((a) => a.id + ': ' + a.v).join('; ');
+    const prompt = `Você responde perguntas de compradores no Mercado Livre para a loja Peça & Pronto (autopeças, borrachas de porta).
+Regras: português do Brasil, cordial e curto (até 350 caracteres), sem e-mail, telefone, link ou pedido para comprar fora do ML. Não invente: se a informação não estiver no anúncio, diga que vai confirmar ou peça o ano/modelo/versão do carro. Termine com "Equipe Peça & Pronto".
+Anúncio: ${g.titulo || g.item_id}. Preço: R$ ${g.preco ?? '?'}. Estoque: ${g.estoque ?? '?'}. Ficha técnica: ${attrs || '—'}.
+${modelos.length ? 'Respostas-modelo da loja (use quando servirem):\n' + modelos.map((m) => '- ' + m.titulo + ': ' + m.texto).join('\n') : ''}
+Pergunta do comprador: "${String(g.texto || '').slice(0, 1000)}"
+Responda só com o texto da resposta.`;
+    let txt;
+    try { txt = await iaTexto(prompt); } catch (e) { return { erro: 'A IA não respondeu agora (' + String(e.message).slice(0, 120) + ').' }; }
+    txt = String(txt || '').trim().slice(0, 2000);
+    await q(`update ml_perguntas set sugestao=$1, sugestao_em=now() where id=$2::bigint`, [txt, b.id]);
+    return { sugestao: txt };
+  },
+  async 'POST /api/perguntas/responder'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const texto = String(b.texto || '').trim();
+    if (texto.length < 2 || texto.length > 2000) return { erro: 'Escreva a resposta (até 2000 caracteres).' };
+    const ids = await idsNivel(u, 3);
+    const [g] = await q(`select id, ml_user_id from ml_perguntas where id=$1::bigint and ml_user_id = any($2::bigint[]) and status='UNANSWERED'`, [b.id, ids]);
+    if (!g) return { erro: 'Pergunta não encontrada ou já respondida.' };
+    const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('responder',$1,'POST','/answers',$2::jsonb,'pendente',$3,$4) returning id`,
+      [String(g.id), JSON.stringify({ question_id: Number(g.id), text: texto }), g.ml_user_id, u.uid]);
+    return { ok: true, job: j.id, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Enviada para a fila.' : 'Guardada na fila, mas a trava de escrita está desligada: não vai ao ML até ser liberada no Admin.' };
+  },
+  async 'GET /api/respostas'(u) {
+    const donos = await donosDo(u.uid, 3);
+    return q(`select id::text id, titulo, texto, palavras, ativo, criado_em from respostas_modelo where dono_id = any($1::bigint[]) order by titulo`, [donos]);
+  },
+  async 'POST /api/respostas'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 3);
+    if (!donos.length) return { erro: 'Sem permissão.' };
+    if (b.apagar) { await q(`delete from respostas_modelo where id=$1::bigint and dono_id = any($2::bigint[])`, [b.id, donos]); return { ok: true }; }
+    const titulo = String(b.titulo || '').trim().slice(0, 80), texto = String(b.texto || '').trim().slice(0, 2000), palavras = String(b.palavras || '').trim().slice(0, 300);
+    if (!titulo || !texto) return { erro: 'Preencha título e texto.' };
+    if (b.id) await q(`update respostas_modelo set titulo=$1, texto=$2, palavras=$3, ativo=$4 where id=$5::bigint and dono_id = any($6::bigint[])`, [titulo, texto, palavras, b.ativo !== false, b.id, donos]);
+    else await q(`insert into respostas_modelo(dono_id, titulo, texto, palavras, ativo) values($1,$2,$3,$4,true)`, [donos[0], titulo, texto, palavras]);
+    return { ok: true };
+  },
+  async 'GET /api/reclamacoes'(u) {
+    const ids = await idsNivel(u, 3);
+    return q(`select id::text id, tipo, status, etapa, motivo, pedido_id::text pedido_id, criada, atualizada, dados from ml_reclamacoes where ml_user_id = any($1::bigint[]) order by (status='opened') desc, atualizada desc limit 300`, [ids]);
+  },
+
+  // ---------- produtos ----------
+  async 'GET /api/produtos'(u) {
+    const donos = await donosDo(u.uid, 3), ids = await idsNivel(u, 3);
+    return q(`select p.codigo, p.fornecedor, p.nome, p.linha, p.custo, p.estoque_fornecedor, p.multiplo, p.peso_kg, p.ean, p.ncm, p.cfop, p.origem, p.atualizado_em,
+        (select string_agg(c.pp, ', ' order by c.pp) from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) pp,
+        (select count(*)::int from ml_itens i where i.ml_user_id = any($2::bigint[]) and (i.sku in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) or split_part(i.sku,'_',1) in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) or i.sku=p.codigo)) anuncios,
+        (select count(*)::int from ml_itens i where i.ml_user_id = any($2::bigint[]) and i.status='active' and (split_part(i.sku,'_',1) in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) or i.sku=p.codigo)) ativos
+        from produtos p where p.dono_id = any($1::bigint[]) order by p.codigo`, [donos, ids]);
+  },
+  async 'POST /api/produtos'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 3);
+    if (!donos.length) return { erro: 'Sem permissão.' };
+    const lista = Array.isArray(b.itens) ? b.itens.slice(0, 500) : [b];
+    let n = 0;
+    for (const it of lista) {
+      const cod = String(it.codigo || '').trim().slice(0, 40);
+      if (!cod) continue;
+      const custo = it.custo === undefined || it.custo === '' ? null : numQtd(it.custo);
+      const ncm = it.ncm === undefined ? undefined : String(it.ncm).replace(/\D/g, '').slice(0, 8);
+      if (ncm && ncm.length !== 8) return { erro: 'NCM tem 8 dígitos (' + cod + ').' };
+      const r = await q(`update produtos set custo=coalesce($3::numeric, custo), ncm=coalesce($4, ncm), cfop=coalesce($5, cfop), origem=coalesce($6, origem), nome=coalesce($7, nome), atualizado_em=now()
+          where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null]);
+      if (!r.length && it.novo) {
+        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, atualizado_em) values($1,$2,$3,$4,$5,$6,now()) on conflict do nothing`, [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null]);
+      }
+      n++;
+    }
+    return { ok: true, atualizados: n };
+  },
+  async 'GET /api/kits'(u) {
+    const donos = await donosDo(u.uid, 3);
+    const kits = await q(`select id::text id, nome, itens, preco, sku, observacao, criado_em from kits where dono_id = any($1::bigint[]) order by nome`, [donos]);
+    const prods = await q(`select codigo, nome, custo, estoque_fornecedor, multiplo from produtos where dono_id = any($1::bigint[])`, [donos]);
+    const m = Object.fromEntries(prods.map((p) => [p.codigo, p]));
+    return kits.map((k) => {
+      const its = (k.itens || []).map((i) => ({ ...i, nome: m[i.codigo]?.nome || '?', custo: m[i.codigo]?.custo ?? null, estoque: m[i.codigo]?.estoque_fornecedor ?? null }));
+      const custo = its.reduce((s, i) => s + Number(i.custo || 0) * Number(i.qtd || 1), 0);
+      const montaveis = its.length ? Math.min(...its.map((i) => Math.floor(Number(i.estoque || 0) / Number(i.qtd || 1)))) : 0;
+      return { ...k, itens: its, custo: Math.round(custo * 100) / 100, montaveis };
+    });
+  },
+  async 'POST /api/kits'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 3);
+    if (!donos.length) return { erro: 'Sem permissão.' };
+    if (b.apagar) { await q(`delete from kits where id=$1::bigint and dono_id = any($2::bigint[])`, [b.id, donos]); return { ok: true }; }
+    const nome = String(b.nome || '').trim().slice(0, 120);
+    const itens = String(b.itens || '').split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean).map((s) => { const [c, qd] = s.split(/\s*[x×*]\s*|\s+/); return { codigo: c, qtd: Math.max(1, Number(qd) || 1) }; }).slice(0, 30);
+    if (!nome || !itens.length) return { erro: 'Dê um nome e pelo menos um código (ex.: 8450515 x2).' };
+    const exist = await q(`select codigo from produtos where dono_id = any($1::bigint[]) and codigo = any($2::text[])`, [donos, itens.map((i) => i.codigo)]);
+    const falta = itens.filter((i) => !exist.some((e) => e.codigo === i.codigo)).map((i) => i.codigo);
+    if (falta.length) return { erro: 'Código não cadastrado em Produtos: ' + falta.join(', ') };
+    const preco = b.preco ? numQtd(b.preco) : null;
+    if (b.id) await q(`update kits set nome=$1, itens=$2::jsonb, preco=$3, sku=$4, observacao=$5 where id=$6::bigint and dono_id = any($7::bigint[])`, [nome, JSON.stringify(itens), preco, limpaSku(b.sku) || null, String(b.observacao || '').slice(0, 500), b.id, donos]);
+    else await q(`insert into kits(dono_id, nome, itens, preco, sku, observacao) values($1,$2,$3::jsonb,$4,$5,$6)`, [donos[0], nome, JSON.stringify(itens), preco, limpaSku(b.sku) || null, String(b.observacao || '').slice(0, 500)]);
+    return { ok: true };
+  },
+  async 'GET /api/capas'(u) {
+    const donos = await donosDo(u.uid, 2);
+    return q(`select capa, carro, situacao, base, atualizado_em from capas where dono_id = any($1::bigint[]) order by situacao, carro`, [donos]);
+  },
+  async 'POST /api/capas'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 2);
+    const sit = ['pronta', 'compor', 'gerar', 'revisar'];
+    if (!sit.includes(b.situacao)) return { erro: 'Situação inválida.' };
+    await q(`update capas set situacao=$1, atualizado_em=now() where capa=$2 and dono_id = any($3::bigint[])`, [b.situacao, String(b.capa || ''), donos]);
+    return { ok: true };
+  },
+
+  // ---------- anúncios ----------
+  async 'GET /api/anuncios'(u) {
+    const ids = await idsNivel(u, 1);
+    const itens = await q(`select i.id, i.ml_user_id::text loja, i.titulo, i.preco, i.status, i.sub_status, i.estoque, i.vendidos, i.tipo_anuncio, i.sku, i.permalink, i.thumb, i.catalogo, i.saude, i.frete_gratis,
+        i.atualizado, i.sincronizado_em, (i.dados->>'fotos')::int fotos, i.dados->'tags' tags, i.dados->>'logistica' logistica, l.dono_id,
+        (select count(*)::int from ml_perguntas g where g.item_id=i.id and g.status='UNANSWERED') perguntas_abertas, coalesce(i.dados->'attributes' @> '[{"id":"HAS_COMPATIBILITIES","v":"Sim"}]', false) compat
+        from ml_itens i join lojas l on l.ml_user_id=i.ml_user_id where i.ml_user_id = any($1::bigint[]) order by i.status, i.titulo limit 5000`, [ids]);
+    const custos = await custoPorSku(itens.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })));
+    const freteEst = await estimativaFrete(ids);
+    return itens.map((i) => {
+      const c = custos[i.dono_id + '|' + limpaSku(i.sku)];
+      const tarifa = Number(i.preco || 0) * (i.tipo_anuncio === 'gold_pro' ? 0.17 : 0.125);
+      const frete = Number(i.preco || 0) >= 79 ? freteEst : 0;
+      const margem = c == null ? null : Math.round((Number(i.preco || 0) - tarifa - frete - c) * 100) / 100;
+      return { ...i, dono_id: undefined, custo: c ?? null, margem, margem_pct: margem == null || !i.preco ? null : Math.round((margem / Number(i.preco)) * 1000) / 10 };
+    });
+  },
+  async 'GET /api/sync'(u) {
+    const ids = await idsNivel(u, 1);
+    const lista = await lojasSyncPortal();
+    return q(`select l.ml_user_id::text loja, coalesce(l.apelido, l.ml_user_id::text) apelido, l.ml_user_id::text = any($2::text[]) liberada,
+        (select max(sincronizado_em) from ml_itens i where i.ml_user_id=l.ml_user_id) itens_em, (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id) itens,
+        (select count(*)::int from ml_pedidos p where p.ml_user_id=l.ml_user_id) pedidos, (select count(*)::int from ml_perguntas g where g.ml_user_id=l.ml_user_id) perguntas,
+        (select count(*)::int from ml_jobs j where j.ml_user_id=l.ml_user_id and j.status='pendente' and j.tipo like 'sync%') na_fila
+        from lojas l where l.ml_user_id = any($1::bigint[])`, [ids, lista]);
+  },
+  async 'POST /api/sync'(u, url, req) {
+    // pede uma sincronização completa (só GETs, só loja liberada)
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || '');
+    if ((await nivelLoja(u.uid, loja)) < 3) return { erro: 'Sem permissão.' };
+    if (!(await lojasSyncPortal()).includes(loja)) return { erro: 'Esta loja ainda não está liberada para sincronizar.' };
+    const [rec] = await q(`select 1 from ml_jobs where ml_user_id=$1 and tipo='sync_itens_ids' and criado_em > now() - interval '1 hour'`, [loja]);
+    if (rec) return { erro: 'Já foi pedida na última hora. Aguarde a fila.' };
+    const L = String(Number(loja));
+    for (const [tipo, cam] of [['sync_itens_ids', `/users/${L}/items/search?search_type=scan&limit=100`], ['sync_pedidos', `/orders/search?seller=${L}&sort=date_desc&limit=50&offset=0`],
+      ['sync_perguntas', `/questions/search?seller_id=${L}&api_version=4&sort_fields=date_created&sort_types=DESC&limit=50&offset=0`], ['sync_reclamacoes', `/post-purchase/v1/claims/search?player_role=respondent&player_user_id=${L}&limit=30&offset=0`]])
+      await q(`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, usuario_id, status) values($1,'GET',$2,$3,$4,'pendente')`, [tipo, cam, L, u.uid]);
+    return { ok: true };
+  },
+  async 'POST /api/massa'(u, url, req) {
+    // Edição em massa: cada anúncio vira um job PUT na fila (bloqueado enquanto a trava estiver desligada).
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 3);
+    const alvo = Array.isArray(b.itens) ? b.itens.filter((x) => /^MLB\d{6,14}$/.test(x)).slice(0, 500) : [];
+    if (!alvo.length) return { erro: 'Escolha os anúncios.' };
+    const itens = await q(`select id, ml_user_id, preco, estoque from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [alvo, ids]);
+    const acao = b.acao, v = numQtd(b.valor);
+    const jobs = [];
+    for (const i of itens) {
+      let corpo;
+      if (acao === 'pausar') corpo = { status: 'paused' };
+      else if (acao === 'ativar') corpo = { status: 'active' };
+      else if (acao === 'preco_pct' && v !== null && Math.abs(v) <= 50) corpo = { price: Math.round(Number(i.preco) * (1 + v / 100) * 100) / 100 };
+      else if (acao === 'preco' && v !== null && v > 0) corpo = { price: v };
+      else if (acao === 'estoque' && v !== null && v >= 0 && v <= 99999) corpo = { available_quantity: Math.floor(v) };
+      else return { erro: 'Ação ou valor inválido (preço em % aceita de -50 a 50).' };
+      jobs.push([i.id, i.ml_user_id, corpo]);
+    }
+    for (const [id, ml, corpo] of jobs) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('massa_' || $1, $2, 'PUT', '/items/' || $2, $3::jsonb, 'pendente', $4, $5)`, [acao, id, JSON.stringify(corpo), ml, u.uid]);
+    return { ok: true, jobs: jobs.length, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
+  },
+  async 'GET /api/rascunhos'(u) {
+    const donos = await donosDo(u.uid, 3);
+    return q(`select id::text id, sku, titulo, preco, grupo, capa, situacao, job_id::text job_id, (select status from ml_jobs j where j.id=r.job_id) job_status from rascunhos r where dono_id = any($1::bigint[]) order by grupo, sku limit 2000`, [donos]);
+  },
+  async 'POST /api/rascunhos/importar'(u, url, req) {
+    // linhas lidas no navegador da planilha de carga do ML (mesmo arquivo do upload em massa); o corpo do anúncio é montado aqui
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 5);
+    if (!donos.length) return { erro: 'Só dono/sócio importa cadastro.' };
+    const linhas = Array.isArray(b.linhas) ? b.linhas.slice(0, 2000) : [];
+    if (!linhas.length) return { erro: 'Nenhuma linha válida na planilha.' };
+    const cat = /^MLB\d{3,9}$/.test(String(b.categoria || '')) ? b.categoria : 'MLB191717';
+    let n = 0; const erros = [];
+    for (const l of linhas) {
+      const sku = limpaSku(l.sku), titulo = String(l.titulo || '').trim().slice(0, 200), preco = numQtd(l.preco);
+      if (!sku || !titulo || !(preco > 0)) { erros.push((sku || titulo || '?') + ': falta SKU, título ou preço'); continue; }
+      const fotos = String(l.fotos || '').split(/[,;\s]+/).filter((x) => /^https:\/\//.test(x)).slice(0, 12);
+      if (!fotos.length) { erros.push(sku + ': sem foto'); continue; }
+      const at = (id, v) => (v === undefined || v === null || v === '' || v === 'Selecionar' ? null : { id, value_name: String(v).slice(0, 255) });
+      const comp = numQtd(l.comprimento);
+      const corpo = {
+        title: titulo, category_id: cat, price: preco, currency_id: 'BRL', available_quantity: Math.max(1, Math.floor(numQtd(l.estoque) || 0)),
+        buying_mode: 'buy_it_now', condition: /usad/i.test(l.condicao || '') ? 'used' : 'new', listing_type_id: /cl[aá]ssic/i.test(l.tipo || '') ? 'gold_special' : 'gold_pro',
+        pictures: fotos.map((source) => ({ source })),
+        description: { plain_text: String(l.descricao || '').slice(0, 50000) },
+        shipping: { mode: 'me2', local_pick_up: false, free_shipping: /gr[aá]tis/i.test(l.frete || '') },
+        sale_terms: [at('WARRANTY_TYPE', l.garantia_tipo), l.garantia_tempo ? at('WARRANTY_TIME', l.garantia_tempo + ' ' + (l.garantia_unid || 'dias')) : null].filter(Boolean),
+        attributes: [at('BRAND', l.marca), at('PART_NUMBER', l.part_number || sku), at('SELLER_SKU', sku), at('MATERIAL', l.material), at('ORIGIN', l.origem),
+          comp ? { id: 'LENGTH', value_name: comp + ' ' + (l.comprimento_unid && l.comprimento_unid !== 'Selecionar' ? l.comprimento_unid : 'm') } : null, at('ITEM_CONDITION', 'Novo')].filter(Boolean),
+      };
+      await q(`insert into rascunhos(dono_id, sku, titulo, preco, grupo, capa, situacao, dados, corpo) values($1,$2,$3,$4,$5,$6,'rascunho',$7::jsonb,$8::jsonb)
+          on conflict (dono_id, sku) do update set titulo=excluded.titulo, preco=excluded.preco, grupo=excluded.grupo, capa=excluded.capa, dados=excluded.dados, corpo=excluded.corpo, situacao=case when rascunhos.job_id is null then 'rascunho' else rascunhos.situacao end`,
+        [donos[0], sku, titulo, preco, String(b.arquivo || 'planilha').slice(0, 80), sku, JSON.stringify({ fotos: fotos.length, frete: l.frete || null }), JSON.stringify(corpo)]);
+      n++;
+    }
+    return { ok: true, importados: n, erros: erros.slice(0, 50) };
+  },
+  async 'POST /api/rascunhos/apagar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 5);
+    const r = await q(`delete from rascunhos where id = any($1::bigint[]) and dono_id = any($2::bigint[]) and job_id is null returning 1`, [Array.isArray(b.ids) ? b.ids.slice(0, 2000) : [], donos]);
+    return { ok: true, apagados: r.length };
+  },
+  async 'POST /api/rascunhos/enviar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 5);
+    const loja = String(b.loja || '');
+    if ((await nivelLoja(u.uid, loja)) < 5) return { erro: 'Só o dono/sócio da loja envia cadastro.' };
+    const sel = Array.isArray(b.ids) ? b.ids.slice(0, 200) : [];
+    const rs = await q(`select * from rascunhos where id = any($1::bigint[]) and dono_id = any($2::bigint[]) and job_id is null`, [sel, donos]);
+    let n = 0;
+    for (const r of rs) {
+      if (!r.corpo) continue;
+      const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('criar_pausado',$1,'POST','/items',$2::jsonb,'pendente',$3,$4) returning id`, [r.sku, JSON.stringify(r.corpo), loja, u.uid]);
+      await q(`update rascunhos set job_id=$1, situacao='na fila' where id=$2`, [j.id, r.id]); n++;
+    }
+    return { ok: true, enviados: n, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila: cada anúncio é criado e pausado em seguida.' : 'Na fila, mas a trava de escrita está desligada: nada é criado até liberar no Admin.' };
+  },
+  async 'GET /api/qualidade'(u) {
+    const ids = await idsNivel(u, 3);
+    return q(`select i.id, i.titulo, i.status, i.sub_status, i.saude, i.estoque, i.permalink, (i.dados->>'fotos')::int fotos, i.dados->'tags' tags,
+        (select count(*)::int from jsonb_array_elements(i.dados->'attributes') a where a->>'v' is null) atributos_vazios,
+        length(i.titulo) tam_titulo
+        from ml_itens i where i.ml_user_id = any($1::bigint[]) and (i.status in ('under_review','inactive') or coalesce(i.sub_status,'')<>'' or i.saude < 0.75
+          or (i.dados->'tags') ?| array['poor_quality_thumbnail','poor_quality_picture','incomplete_technical_specs','moderation_penalty','unknown_quality_picture'] or coalesce((i.dados->>'fotos')::int,0) < 2)
+        order by i.saude nulls last limit 1000`, [ids]);
+  },
+
+  // ---------- consultas pontuais ao ML (GET pela fila, prioridade) ----------
+  async 'POST /api/consulta'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || u.loja || '');
+    if ((await nivelLoja(u.uid, loja)) < 1) return { erro: 'Escolha uma loja sua no topo.' };
+    if (!(await lojasSyncPortal()).includes(loja)) return { erro: 'Esta loja ainda não está liberada para consultas.' };
+    const item = String(b.item || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const caminhos = {
+      item: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}?include_attributes=all`,
+      visitas: () => /^MLB\d{6,14}$/.test(item) && `/visits/items?ids=${item}`,
+      compat: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/compatibilities`,
+      descricao: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/description`,
+      promocoes: () => `/seller-promotions/users/${loja}?app_version=v2`,
+      mercado: () => { const t = String(b.termo || '').trim().slice(0, 80); return t.length >= 3 && `/sites/MLB/search?q=${encodeURIComponent(t)}&limit=50`; },
+      reputacao: () => `/users/${loja}`,
+    };
+    const f = caminhos[b.tipo];
+    const cam = f && f();
+    if (!cam) return { erro: 'Consulta inválida.' };
+    const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, status, ml_user_id, usuario_id) values('consulta',$1,'GET',$2,'pendente',$3,$4) returning id`, [b.tipo, cam, loja, u.uid]);
+    return { job: j.id };
+  },
+  async 'GET /api/consulta'(u, url) {
+    const ids = await idsNivel(u, 1);
+    const [j] = await q(`select status, http_status, resposta from ml_jobs where id=$1::bigint and tipo='consulta' and ml_user_id = any($2::bigint[]) and usuario_id=$3`, [url.searchParams.get('id'), ids, u.uid]);
+    if (!j) return { erro: 'Consulta não encontrada.' };
+    if (j.status === 'pendente' || j.status === 'executando') return { pronto: false };
+    let dados = null; try { dados = JSON.parse(j.resposta); } catch {}
+    return { pronto: true, http: j.http_status, dados };
+  },
+  async 'GET /api/raiox'(u, url) {
+    const ids = await idsNivel(u, 1);
+    const id = String(url.searchParams.get('item') || '').toUpperCase();
+    const [i] = await q(`select * from ml_itens where id=$1 and ml_user_id = any($2::bigint[])`, [id, ids]);
+    const vendas = await q(`select count(distinct p.id)::int pedidos, coalesce(sum((x->>'qtd')::int),0)::int qtd, min(p.criado) primeira, max(p.criado) ultima from ml_pedidos p, jsonb_array_elements(p.itens) x where x->>'id'=$1 and p.ml_user_id = any($2::bigint[]) and p.status<>'cancelled'`, [id, ids]);
+    const perg = await q(`select count(*)::int total, count(*) filter (where status='UNANSWERED')::int abertas from ml_perguntas where item_id=$1 and ml_user_id = any($2::bigint[])`, [id, ids]);
+    return { item: i || null, vendas: vendas[0], perguntas: perg[0] };
+  },
+
+  // ---------- financeiro ----------
+  async 'GET /api/dre'(u, url) {
+    const ids = await idsNivel(u, 3), donos = await donosDo(u.uid, 3);
+    const mes = /^\d{4}-\d{2}$/.test(url.searchParams.get('mes') || '') ? url.searchParams.get('mes') : new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 7);
+    const ini = mes + '-01', fim = new Date(Date.UTC(+mes.slice(0, 4), +mes.slice(5, 7), 1)).toISOString().slice(0, 10);
+    const peds = await q(`select p.id, p.status, p.total, p.tarifa, p.frete_vendedor, p.itens, p.envio_id, p.dados, l.dono_id from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id
+        where p.ml_user_id = any($1::bigint[]) and p.criado >= ($2::date::timestamp at time zone 'America/Sao_Paulo') and p.criado < ($3::date::timestamp at time zone 'America/Sao_Paulo')`, [ids, ini, fim]);
+    const custos = await custoPorSku(peds);
+    const par = await parametrosDre(donos[0]);
+    let bruta = 0, cancel = 0, tarifas = 0, frete = 0, freteEstimado = 0, cmv = 0, semCusto = 0, unidades = 0;
+    for (const p of peds) {
+      if (p.status === 'cancelled') { cancel += Number(p.total || 0); continue; }
+      bruta += Number(p.total || 0); tarifas += Number(p.tarifa || 0);
+      if (p.frete_vendedor != null) frete += Number(p.frete_vendedor); else if (p.envio_id && Number(p.total) >= 79) freteEstimado += par.frete_estimado;
+      for (const i of p.itens || []) { const c = custos[p.dono_id + '|' + limpaSku(i.sku)]; unidades += Number(i.qtd || 1); if (c == null) semCusto += Number(i.qtd || 1); else cmv += c * Number(i.qtd || 1); }
+    }
+    const lanc = await q(`select id::text id, data, categoria, descricao, valor, rateio, referencia from custos where dono_id = any($1::bigint[]) and data >= $2::date and data < $3::date order by data, id`, [donos, ini, fim]);
+    const porCat = {}; for (const c of lanc) porCat[c.categoria] = (porCat[c.categoria] || 0) + Number(c.valor);
+    // custo dos produtos no cartão = à vista + acréscimo do cartão da CenterParts; o frete da CenterParts é rateado pelo custo vendido
+    const cmvCartao = cmv * (1 + par.acrescimo_cartao / 100);
+    const freteCompra = porCat.frete_compra || 0, compras = porCat.compra_mercadoria || 0;
+    const rateioFrete = compras > 0 ? freteCompra * Math.min(1, cmv / compras) : freteCompra;
+    const r2 = (x) => Math.round(x * 100) / 100;
+    const linhas = [
+      ['Receita bruta de vendas', r2(bruta)],
+      ['(−) Tarifas de venda do ML', -r2(tarifas)],
+      ['(−) Frete pago pelo vendedor (ML)', -r2(frete)],
+      ['(−) Frete estimado (vendas ainda sem custo do ML)', -r2(freteEstimado)],
+      ['(=) Receita líquida', r2(bruta - tarifas - frete - freteEstimado)],
+      [`(−) Custo dos produtos vendidos (${par.forma_pagamento === 'cartao' ? 'no cartão' : 'à vista'})`, -r2(par.forma_pagamento === 'cartao' ? cmvCartao : cmv)],
+      ['(−) Frete da compra (CenterParts) rateado', -r2(rateioFrete)],
+      ['(=) Lucro bruto', r2(bruta - tarifas - frete - freteEstimado - (par.forma_pagamento === 'cartao' ? cmvCartao : cmv) - rateioFrete)],
+      ['(−) Taxas bancárias e de cartão', -r2((porCat.taxa_banco || 0) + (porCat.taxa_cartao || 0))],
+      ['(−) Impostos', -r2(porCat.imposto || 0)],
+      ['(−) Embalagem', -r2(porCat.embalagem || 0)],
+      ['(−) Publicidade (Ads)', -r2(porCat.publicidade || 0)],
+      ['(−) Outras despesas', -r2(porCat.outros || 0)],
+    ];
+    const resultado = linhas.find((l) => l[0] === '(=) Lucro bruto')[1] - linhas.slice(8).reduce((s, l) => s - l[1], 0);
+    linhas.push(['(=) Resultado do mês', r2(resultado)]);
+    return { mes, linhas, lancamentos: lanc, parametros: par, info: { pedidos: peds.length, cancelados_valor: r2(cancel), unidades, unidades_sem_custo: semCusto, cmv_avista: r2(cmv), cmv_cartao: r2(cmvCartao), compras_mes: r2(compras), frete_compra_mes: r2(freteCompra) } };
+  },
+  async 'POST /api/custos'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 3);
+    if (!donos.length) return { erro: 'Sem permissão.' };
+    if (b.apagar) { await q(`delete from custos where id=$1::bigint and dono_id = any($2::bigint[])`, [b.id, donos]); return { ok: true }; }
+    const CATS = ['compra_mercadoria', 'frete_compra', 'taxa_banco', 'taxa_cartao', 'imposto', 'embalagem', 'publicidade', 'outros'];
+    if (!CATS.includes(b.categoria)) return { erro: 'Categoria inválida.' };
+    const v = numQtd(b.valor); if (v === null || v < 0) return { erro: 'Valor inválido.' };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.data || ''))) return { erro: 'Data inválida.' };
+    await q(`insert into custos(dono_id, data, categoria, descricao, valor, referencia, criado_por) values($1,$2,$3,$4,$5,$6,$7)`, [donos[0], b.data, b.categoria, String(b.descricao || '').slice(0, 200), v, String(b.referencia || '').slice(0, 80), u.uid]);
+    return { ok: true };
+  },
+  async 'POST /api/dre/parametros'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 5);
+    if (!donos.length) return { erro: 'Só dono/sócio.' };
+    const a = numQtd(b.acrescimo_cartao), f = numQtd(b.frete_estimado);
+    if (a === null || a < 0 || a > 30 || f === null || f < 0 || f > 200) return { erro: 'Valores fora do limite.' };
+    const forma = b.forma_pagamento === 'cartao' ? 'cartao' : 'avista';
+    for (const [k, v] of [['dre_acrescimo_cartao', a], ['dre_frete_estimado', f], ['dre_forma_pagamento', forma]]) await q('insert into app_config (chave, valor) values ($1,$2) on conflict (chave) do update set valor=excluded.valor', [k + '_' + donos[0], String(v)]);
+    return { ok: true };
+  },
+  async 'GET /api/fiscal'(u) {
+    const donos = await donosDo(u.uid, 3);
+    return q(`select codigo, nome, ncm, cfop, origem, ean from produtos where dono_id = any($1::bigint[]) order by (ncm is null) desc, codigo`, [donos]);
   },
 };
 
