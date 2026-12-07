@@ -302,7 +302,7 @@ const chaveModelo = (m) => String(m || '').trim().split(/[\s/]+/)[0].toUpperCase
 const detalheAplicacao = (t) => {
   const s = String(t || ''), d = [];
   const pt = s.match(/\b(\d(?:\/\d)*)\s*P\b/i); if (pt) d.push(pt[1] + 'P');
-  const mm = s.match(/(\d[\d.]*)\s*mm/i); if (mm) d.push((Number(mm[1].replace(/\./g, '')) / 1000).toFixed(2).replace('.', ',') + ' m');
+  // medida da lista (ex.: 3.700mm) não vale: o comprimento é o do título da etiqueta (ex.: 4M), que cobre carro que pede menos
   return d.join(' ');
 };
 function juntarTituloEtiqueta(e) {
