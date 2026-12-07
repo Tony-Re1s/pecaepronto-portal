@@ -135,6 +135,90 @@ async function lerEtiqueta(b64, mime, reforco = '') {
   return extrairJSON((j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join(''));
 }
 
+// ===== Correção por texto ou áudio (pedido do Tony, 07/12/2026) =====
+// Quem conhece a peça manda um áudio (ou texto) dizendo o que serve. O que ele disser vale como verdade, mas SÓ para o que
+// ele citar: se falar só da Zafira, corrige só a Zafira; o resto da leitura fica como está.
+async function baixarArquivo(file_id) {
+  TOKEN = TOKEN || (await cfg('telegram_bot_token'));
+  const f = await tg('getFile', { file_id });
+  if (!f.ok) throw new Error('getFile falhou');
+  const r = await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.result.file_path}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+async function transcreverAudio(buf, mime) {
+  const kG = await cfg('gemini_api_key'), kO = await cfg('openai_api_key');
+  if (kG) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${(await cfg('ia_modelo_audio')) || 'gemini-2.5-flash'}:generateContent`, {
+      method: 'POST', headers: { 'x-goog-api-key': kG, 'content-type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts: [{ inline_data: { mime_type: mime, data: buf.toString('base64') } },
+        { text: 'Transcreva este áudio em português do Brasil, palavra por palavra, sem comentar. É sobre peças de carro (borrachas), modelos e anos de veículos.' }] }] }),
+    });
+    const j = await r.json(); if (!r.ok) throw new Error('transcrição: ' + (j.error?.message || r.status));
+    return (j.candidates?.[0]?.content?.parts || []).map((x) => x.text || '').join('').trim();
+  }
+  if (kO) {
+    const fd = new FormData();
+    fd.append('file', new Blob([buf], { type: mime }), 'audio.ogg'); fd.append('model', 'whisper-1'); fd.append('language', 'pt');
+    const r = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { authorization: `Bearer ${kO}` }, body: fd });
+    const j = await r.json(); if (!r.ok) throw new Error('transcrição: ' + (j.error?.message || r.status));
+    return String(j.text || '').trim();
+  }
+  return null; // sem serviço de transcrição configurado
+}
+const FERRAMENTA_CORRECAO = {
+  name: 'aplicar_correcao',
+  description: 'Converte a correção falada/escrita pelo especialista em alterações na leitura da etiqueta. Inclua SOMENTE o que ele citou.',
+  input_schema: { type: 'object', properties: {
+    veiculos: { type: 'array', items: { type: 'object', properties: { modelo: { type: 'string' }, montadora: { type: 'string' }, ano_ini: { type: ['integer', 'null'] }, ano_fim: { type: ['integer', 'null'] },
+      acao: { type: 'string', enum: ['alterar', 'incluir', 'remover'] } }, required: ['modelo', 'acao'] } },
+    campos: { type: 'object', properties: { codigo: { type: 'string' }, linha: { type: 'string' }, portas: { type: 'string' }, comprimento_m: { type: ['number', 'null'] }, perfil: { type: 'string' }, tipo: { type: 'string' } } },
+    resumo: { type: 'string', description: 'Uma frase curta dizendo o que foi corrigido.' } }, required: ['veiculos', 'resumo'] },
+};
+async function interpretarCorrecao(et, fala) {
+  const kA = await cfg('anthropic_api_key');
+  const url = kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`;
+  const auth = kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` };
+  const atual = (et.veiculos || []).map((v) => `${v.modelo} (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})`).join('; ');
+  const prompt = `Etiqueta CenterParts lida: "${et.texto_original || ''}", código ${et.codigo || '?'}, linha ${et.linha || '—'}.
+Carros como estão hoje: ${atual || '—'}.
+Um especialista em peças corrigiu dizendo: "${fala}".
+Regras: o que ele disser é verdade. Altere SOMENTE os carros e campos que ele citou; não mexa no resto. "alterar" muda os anos de um carro que já está na lista,
+"incluir" adiciona um carro novo, "remover" tira um carro que ele disse que não serve. Anos com 4 dígitos ("97" = 1997, "2005" = 2005); "em diante" = ano_fim null.`;
+  const r = await fetch(url, { method: 'POST', headers: { ...auth, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: (await cfg('ia_modelo')) || MODELO, max_tokens: 1500, tools: [FERRAMENTA_CORRECAO], tool_choice: { type: 'tool', name: FERRAMENTA_CORRECAO.name },
+      messages: [{ role: 'user', content: prompt }] }) });
+  const j = await r.json(); if (!r.ok) throw new Error('IA: ' + (j.error?.message || r.status));
+  const uso = (j.content || []).find((c) => c.type === 'tool_use');
+  if (!uso) throw new Error('IA não devolveu a correção');
+  return uso.input;
+}
+async function aplicarCorrecao(chat, id, fala, origem) {
+  const [et] = await q(`select id, codigo, texto_original, linha, veiculos, extracao from etiquetas where id=$1`, [id]);
+  if (!et) return enviar(chat, `Não achei a etiqueta #${id}.`);
+  const reg = `[${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${origem}] ${fala}`;
+  let c;
+  try { c = await interpretarCorrecao(et, fala); }
+  catch (err) {
+    await q(`update etiquetas set correcao=coalesce(correcao||E'\\n','')||$1, status='corrigida' where id=$2`, [reg, id]);
+    return enviar(chat, `Anotei a correção na etiqueta #${id}, mas não consegui aplicar sozinho (${esc(String(err.message).slice(0, 80))}). Ela fica para conferência.`);
+  }
+  const vs = Array.isArray(et.veiculos) ? et.veiculos.map((v) => ({ ...v })) : [];
+  for (const m of c.veiculos || []) {
+    const k = chaveModelo(m.modelo), i = vs.findIndex((v) => chaveModelo(v.modelo) === k);
+    if (m.acao === 'remover') { if (i >= 0) vs.splice(i, 1); continue; }
+    const novo = { ...(i >= 0 ? vs[i] : {}), modelo: m.modelo, ...(m.montadora ? { montadora: m.montadora } : {}), ano_ini: m.ano_ini ?? null, ano_fim: m.ano_fim ?? null,
+      regra: 'correção do especialista', revisar: false };
+    if (i >= 0) vs[i] = novo; else vs.push(novo);
+  }
+  const f = c.campos || {};
+  const ext = { ...(et.extracao || {}), veiculos: vs, revisar: vs.filter((v) => v.revisar).map((v) => v.modelo), correcoes: [...((et.extracao || {}).correcoes || []), { em: new Date().toISOString(), origem, fala, resumo: c.resumo }] };
+  await q(`update etiquetas set veiculos=$1::jsonb, extracao=$2::jsonb, correcao=coalesce(correcao||E'\\n','')||$3, status='corrigida',
+      codigo=coalesce(nullif($4,''),codigo), linha=coalesce(nullif($5,''),linha), portas=coalesce(nullif($6,''),portas), perfil=coalesce(nullif($7,''),perfil),
+      comprimento_m=coalesce($8::numeric,comprimento_m), tipo=coalesce(nullif($9,''),tipo) where id=$10`,
+    [JSON.stringify(vs), JSON.stringify(ext), reg, f.codigo ? String(f.codigo).replace(/\D/g, '') : '', f.linha ? String(f.linha).toUpperCase() : '', f.portas || '', f.perfil || '', f.comprimento_m ?? null, f.tipo || '', id]);
+  const lista = vs.map((v) => `• ${v.modelo} (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})${v.regra === 'correção do especialista' ? ' ✏️' : ''}${v.revisar ? ' ⚠️' : ''}`).join('\n');
+  return enviar(chat, `✏️ <b>Etiqueta #${id} corrigida</b>${origem === 'áudio' ? ` (pelo áudio: <i>"${esc(fala.slice(0, 300))}"</i>)` : ''}\n${esc(c.resumo || '')}\n\n<b>Carros agora:</b>\n${esc(lista)}\n\n✏️ = corrigido por você. O resto ficou como estava.`);
+}
 async function baixarFoto(file_id) {
   const f = await tg('getFile', { file_id });
   if (!f.ok) throw new Error('getFile falhou');
@@ -337,7 +421,7 @@ async function tratarUpdate(u) {
     if (acao === 'fix') {
       await q(`update etiquetas set status='corrigir' where id=$1 and chat_id=$2`, [id, chat]);
       await tg('answerCallbackQuery', { callback_query_id: cq.id });
-      return enviar(chat, `Escreve o que está errado na etiqueta #${id} (ex.: "código 8515550", "linha MAX"), respondendo a esta mensagem.`,
+      return enviar(chat, `Corrigir a etiqueta #${id}: responda a esta mensagem com um <b>áudio</b> 🎤 ou um texto dizendo o que serve (ex.: "a Zafira é de 2001 a 2012", "não serve na Spin", "linha MAX"). Só o que você citar é corrigido; o resto fica como está.`,
         { reply_markup: { force_reply: true } });
     }
     if (['psug', 'presp', 'pign', 'penv'].includes(acao)) {
@@ -374,11 +458,18 @@ async function tratarUpdate(u) {
     if (!g) return enviar(chat, 'Pergunta não encontrada.');
     return responderPergunta(chat, g, texto);
   }
-  if (msg.reply_to_message && /etiqueta #(\d+)/.test(msg.reply_to_message.text || '') && texto) {
-    const id = msg.reply_to_message.text.match(/etiqueta #(\d+)/)[1];
-    await q(`update etiquetas set correcao=coalesce(correcao||E'\\n','')||$1, status='corrigida' where id=$2 and chat_id=$3`, [texto, id, chat]);
-    return enviar(chat, `Anotei a correção na etiqueta #${id}. Obrigado!`);
+  // correção em resposta à etiqueta: texto ou áudio (voz do Telegram ou arquivo de áudio)
+  const refEt = msg.reply_to_message && /etiqueta #(\d+)/i.exec(msg.reply_to_message.text || msg.reply_to_message.caption || '');
+  if (refEt && (msg.voice || msg.audio)) {
+    const id = refEt[1], arq = msg.voice || msg.audio;
+    let fala;
+    try { fala = await transcreverAudio(await baixarArquivo(arq.file_id), arq.mime_type || 'audio/ogg'); }
+    catch (err) { return enviar(chat, `Não consegui ouvir o áudio agora (${esc(String(err.message).slice(0, 80))}). Pode escrever a correção?`); }
+    if (fala === null) return enviar(chat, 'Ainda não consigo ouvir áudio: falta ligar o serviço de transcrição. Por enquanto, escreva a correção respondendo à etiqueta.');
+    if (!fala) return enviar(chat, 'Não entendi nada no áudio. Pode mandar de novo ou escrever?');
+    return aplicarCorrecao(chat, id, fala, 'áudio');
   }
+  if (refEt && texto) return aplicarCorrecao(chat, refEt[1], texto, 'texto');
   if (texto.startsWith('/reprocessar')) {
     // liberado para qualquer usuário ativo do bot (pedido do Tony, 07/12/2026)
     const ok = (await q(`select 1 from bot_usuarios where chat_id=$1 and ativo`, [chat])).length;
