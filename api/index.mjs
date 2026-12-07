@@ -2267,50 +2267,139 @@ Responda só com o texto da resposta.`;
 
   // ---------- financeiro ----------
   async 'GET /api/dre'(u, url) {
-    const ids = await idsNivel(u, 3), donos = await donosDo(u.uid, 3);
+    const ids = await idsNivel(u, 3);
     const mes = /^\d{4}-\d{2}$/.test(url.searchParams.get('mes') || '') ? url.searchParams.get('mes') : new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 7);
     const ini = mes + '-01', fim = new Date(Date.UTC(+mes.slice(0, 4), +mes.slice(5, 7), 1)).toISOString().slice(0, 10);
-    const peds = await q(`select p.id, p.status, p.total, p.tarifa, p.frete_vendedor, p.itens, p.envio_id, p.dados, l.dono_id from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id
+    // escopo do topo: as lojas escolhidas definem os donos (produtos/custos) e as empresas (financeiro)
+    const esc = ids.length ? await q(`select distinct dono_id::text dono, empresa_id::text empresa from lojas where ml_user_id = any($1::bigint[])`, ['{' + ids.join(',') + '}']) : [];
+    const donos = [...new Set(esc.map((x) => x.dono).filter(Boolean))], emps = [...new Set(esc.map((x) => x.empresa).filter(Boolean))];
+    const peds = await q(`select p.id, p.status, p.total, p.tarifa, p.frete_vendedor, p.itens, p.envio_id, p.dados, l.dono_id,
+        (select coalesce(sum((g->>'reembolsado')::numeric),0)::float from jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) g) reembolsado
+        from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id
         where p.ml_user_id = any($1::bigint[]) and p.criado >= ($2::date::timestamp at time zone 'America/Sao_Paulo') and p.criado < ($3::date::timestamp at time zone 'America/Sao_Paulo')`, [ids, ini, fim]);
     const custos = await custoPorSku(peds);
     const par = await parametrosDre(donos[0]);
-    let bruta = 0, cancel = 0, tarifas = 0, frete = 0, freteEstimado = 0, cmv = 0, semCusto = 0, unidades = 0;
+    let bruta = 0, cancel = 0, tarifas = 0, frete = 0, freteEstimado = 0, cmv = 0, semCusto = 0, unidades = 0, reemb = 0;
     for (const p of peds) {
       if (p.status === 'cancelled') { cancel += Number(p.total || 0); continue; }
-      bruta += Number(p.total || 0); tarifas += Number(p.tarifa || 0);
+      bruta += Number(p.total || 0); tarifas += Number(p.tarifa || 0); reemb += Number(p.reembolsado || 0);
       if (p.frete_vendedor != null) frete += Number(p.frete_vendedor); else if (p.envio_id && Number(p.total) >= 79) freteEstimado += par.frete_estimado;
       for (const i of p.itens || []) { const c = custos[p.dono_id + '|' + limpaSku(i.sku)]; unidades += Number(i.qtd || 1); if (c == null) semCusto += Number(i.qtd || 1); else cmv += c * Number(i.qtd || 1); }
     }
-    const lanc = await q(`select id::text id, data, categoria, descricao, valor, rateio, referencia from custos where dono_id = any($1::bigint[]) and data >= $2::date and data < $3::date order by data, id`, [donos, ini, fim]);
+    // custos lançados direto na DRE (sem passar pelo caixa)
+    const lanc = donos.length ? await q(`select id::text id, data, categoria, descricao, valor, rateio, referencia from custos where dono_id = any($1::bigint[]) and data >= $2::date and data < $3::date order by data, id`, ['{' + donos.join(',') + '}', ini, fim]) : [];
     const porCat = {}; for (const c of lanc) porCat[c.categoria] = (porCat[c.categoria] || 0) + Number(c.valor);
-    // custo dos produtos no cartão = à vista + acréscimo do cartão do fornecedor; o frete da compra é rateado pelo custo vendido
-    const cmvCartao = cmv * (1 + par.acrescimo_cartao / 100);
-    const freteCompra = porCat.frete_compra || 0, compras = porCat.compra_mercadoria || 0;
-    const rateioFrete = compras > 0 ? freteCompra * Math.min(1, cmv / compras) : freteCompra;
+    // contas a pagar e a receber do financeiro, pela competência (vendas do ML e notas de compra já entram por outro caminho)
+    const fin = emps.length ? await q(`select l.id::text id, l.tipo, l.descricao, l.valor::float valor, coalesce(l.competencia, l.vencimento) data, l.status, l.empresa_id::text empresa, c.nome categoria, coalesce(c.linha_dre, case when l.tipo='receber' then 'outras_receitas' else 'outras_despesas' end) linha
+        from fin_lancamentos l left join fin_categorias c on c.id=l.categoria_id
+        where not l.excluido and l.tipo in ('pagar','receber') and l.status <> 'cancelado' and l.origem not in ('ml_venda','nfe_compra') and l.empresa_id = any($1::bigint[])
+          and coalesce(l.competencia, l.vencimento) >= $2::date and coalesce(l.competencia, l.vencimento) < $3::date order by 5, l.id`, ['{' + emps.join(',') + '}', ini, fim]) : [];
+    const pf = {}; for (const l of fin) pf[l.linha] = (pf[l.linha] || 0) + (l.tipo === 'receber' ? 1 : -1) * Number(l.valor) * (l.linha === 'receita_bruta' || l.linha === 'outras_receitas' ? 1 : -1);
+    const aj = donos.length ? await q(`select a.id::text id, a.linha, a.valor::float valor, a.motivo, a.criado_em, us.nome criado_por from dre_ajustes a left join usuarios us on us.id=a.criado_por where a.dono_id = any($1::bigint[]) and a.mes=$2 and not a.excluido order by a.id`, ['{' + donos.join(',') + '}', mes]) : [];
+    const ajustes = aj.reduce((s, a) => s + Number(a.valor), 0);
     const r2 = (x) => Math.round(x * 100) / 100;
+    // custo dos produtos no cartão = à vista + acréscimo do cartão do fornecedor; o frete da compra é rateado pelo custo vendido
+    const cmvCartao = cmv * (1 + par.acrescimo_cartao / 100), cmvUsado = par.forma_pagamento === 'cartao' ? cmvCartao : cmv;
+    const freteCompra = (porCat.frete_compra || 0) + (pf.frete_compra || 0), compras = (porCat.compra_mercadoria || 0) + (pf.cmv || 0);
+    const rateioFrete = compras > 0 ? freteCompra * Math.min(1, cmv / compras) : freteCompra;
+    const brutaTot = bruta + (pf.receita_bruta || 0);
+    const liquida = brutaTot - reemb - tarifas - frete - freteEstimado - (pf.frete_venda || 0);
+    const lucroBruto = liquida - cmvUsado - rateioFrete;
+    const desp = [
+      ['(−) Taxas bancárias, cartão e tarifas', (porCat.taxa_banco || 0) + (porCat.taxa_cartao || 0) + (pf.tarifas || 0)],
+      ['(−) Impostos', (porCat.imposto || 0) + (pf.impostos || 0)],
+      ['(−) Embalagem', (porCat.embalagem || 0) + (pf.embalagem || 0)],
+      ['(−) Marketing e Ads', (porCat.publicidade || 0) + (pf.marketing || 0)],
+      ['(−) Despesas fixas', pf.despesa_fixa || 0],
+      ['(−) Outras despesas', (porCat.outros || 0) + (pf.outras_despesas || 0)],
+    ];
+    const resultadoOp = lucroBruto - desp.reduce((s, d) => s + d[1], 0) + (pf.outras_receitas || 0);
+    const resultado = resultadoOp + ajustes;
     const linhas = [
-      ['Receita bruta de vendas', r2(bruta)],
+      ['Receita bruta de vendas', r2(brutaTot)],
+      ['(−) Reembolsos e devoluções', -r2(reemb)],
       ['(−) Tarifas de venda do ML', -r2(tarifas)],
       ['(−) Frete pago pelo vendedor (ML)', -r2(frete)],
       ['(−) Frete estimado (vendas ainda sem custo do ML)', -r2(freteEstimado)],
-      ['(=) Receita líquida', r2(bruta - tarifas - frete - freteEstimado)],
-      [`(−) Custo dos produtos vendidos (${par.forma_pagamento === 'cartao' ? 'no cartão' : 'à vista'})`, -r2(par.forma_pagamento === 'cartao' ? cmvCartao : cmv)],
+      ['(−) Frete de venda fora do ML', -r2(pf.frete_venda || 0)],
+      ['(=) Receita líquida', r2(liquida)],
+      [`(−) Custo dos produtos vendidos (${par.forma_pagamento === 'cartao' ? 'no cartão' : 'à vista'})`, -r2(cmvUsado)],
       ['(−) Frete da compra (fornecedores) rateado', -r2(rateioFrete)],
-      ['(=) Lucro bruto', r2(bruta - tarifas - frete - freteEstimado - (par.forma_pagamento === 'cartao' ? cmvCartao : cmv) - rateioFrete)],
-      ['(−) Taxas bancárias e de cartão', -r2((porCat.taxa_banco || 0) + (porCat.taxa_cartao || 0))],
-      ['(−) Impostos', -r2(porCat.imposto || 0)],
-      ['(−) Embalagem', -r2(porCat.embalagem || 0)],
-      ['(−) Publicidade (Ads)', -r2(porCat.publicidade || 0)],
-      ['(−) Outras despesas', -r2(porCat.outros || 0)],
+      ['(=) Lucro bruto', r2(lucroBruto)],
+      ...desp.map(([t, v]) => [t, -r2(v)]),
+      ['(+) Outras receitas', r2(pf.outras_receitas || 0)],
+      ['(=) Resultado operacional', r2(resultadoOp)],
+      ['(±) Ajustes manuais', r2(ajustes)],
+      ['(=) Resultado do mês', r2(resultado)],
+      ['(−) Retiradas e pró-labore', -r2(pf.retiradas || 0)],
+      ['(=) Resultado após retiradas', r2(resultado - (pf.retiradas || 0))],
     ];
-    const resultado = linhas.find((l) => l[0] === '(=) Lucro bruto')[1] - linhas.slice(8).reduce((s, l) => s - l[1], 0);
-    linhas.push(['(=) Resultado do mês', r2(resultado)]);
-    return { mes, linhas, lancamentos: lanc, parametros: par, info: { pedidos: peds.length, cancelados_valor: r2(cancel), unidades, unidades_sem_custo: semCusto, cmv_avista: r2(cmv), cmv_cartao: r2(cmvCartao), compras_mes: r2(compras), frete_compra_mes: r2(freteCompra) } };
+    return { mes, linhas, lancamentos: lanc, financeiro: fin, ajustes: aj, parametros: par, donos, empresas: emps,
+      info: { pedidos: peds.length, cancelados_valor: r2(cancel), reembolsos: r2(reemb), unidades, unidades_sem_custo: semCusto, cmv_avista: r2(cmv), cmv_cartao: r2(cmvCartao), compras_mes: r2(compras), frete_compra_mes: r2(freteCompra) } };
+  },
+  // ajuste manual da DRE: valor com sinal (positivo aumenta o resultado), motivo obrigatório; excluir só marca (fica o registro)
+  async 'POST /api/dre/ajuste'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 5);
+    const donos = ids.length ? (await q(`select distinct dono_id::text d from lojas where ml_user_id = any($1::bigint[]) order by 1`, ['{' + ids.join(',') + '}'])).map((x) => x.d) : [];
+    if (!donos.length) return { erro: 'Só dono ou sócio ajusta a DRE.' };
+    if (b.excluir) {
+      const r = await q(`update dre_ajustes set excluido=true, excluido_por=$3, excluido_em=now() where id=$1::bigint and dono_id = any($2::bigint[]) and not excluido returning id`, [b.id, '{' + donos.join(',') + '}', u.uid]);
+      return r.length ? { ok: true } : { erro: 'Ajuste não encontrado.' };
+    }
+    if (donos.length > 1) return { erro: 'Escolha uma loja só no topo para lançar o ajuste.' };
+    if (!/^\d{4}-\d{2}$/.test(String(b.mes || ''))) return { erro: 'Mês inválido.' };
+    const v = Math.round(Number(String(b.valor || '').replace(/\./g, '').replace(',', '.')) * 100) / 100;
+    if (!Number.isFinite(v) || v === 0 || Math.abs(v) > 1e8) return { erro: 'Informe o valor (negativo diminui o resultado).' };
+    const motivo = String(b.motivo || '').trim().slice(0, 300); if (motivo.length < 5) return { erro: 'Explique o motivo do ajuste.' };
+    const linha = String(b.linha || 'geral').slice(0, 60);
+    await q('insert into dre_ajustes (dono_id, mes, linha, valor, motivo, criado_por) values ($1,$2,$3,$4,$5,$6)', [donos[0], b.mes, linha, v, motivo, u.uid]);
+    return { ok: true };
+  },
+  // balancete do mês (contas e categorias: previsto x realizado) e balanço gerencial de hoje, por empresa
+  async 'GET /api/dre/balancete'(u, url) {
+    const ids = await idsNivel(u, 3);
+    const mes = /^\d{4}-\d{2}$/.test(url.searchParams.get('mes') || '') ? url.searchParams.get('mes') : new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 7);
+    const ini = mes + '-01', fim = new Date(Date.UTC(+mes.slice(0, 4), +mes.slice(5, 7), 1)).toISOString().slice(0, 10);
+    const emps = ids.length ? await q(`select distinct e.id::text id, e.dados->>'xNome' nome from lojas l join empresas e on e.id=l.empresa_id where l.ml_user_id = any($1::bigint[]) order by 1`, ['{' + ids.join(',') + '}']) : [];
+    const out = [];
+    const mov = `case when l.tipo='receber' then coalesce(l.valor_pago,l.valor) when l.tipo='pagar' then -coalesce(l.valor_pago,l.valor) else -l.valor end`;
+    for (const e of emps) {
+      const contas = await q(`select c.id::text id, c.nome, c.tipo,
+          (c.saldo_inicial + coalesce((select sum(${mov}) from fin_lancamentos l where l.conta_id=c.id and l.status='pago' and not l.excluido and l.pago_em >= c.saldo_inicial_em and l.pago_em < $2::date),0)
+            + coalesce((select sum(l.valor) from fin_lancamentos l where l.conta_destino_id=c.id and l.tipo='transferencia' and l.status='pago' and not l.excluido and l.pago_em >= c.saldo_inicial_em and l.pago_em < $2::date),0))::float inicial,
+          (coalesce((select sum(coalesce(l.valor_pago,l.valor)) from fin_lancamentos l where l.conta_id=c.id and l.tipo='receber' and l.status='pago' and not l.excluido and l.pago_em >= greatest($2::date, c.saldo_inicial_em) and l.pago_em < $3::date),0)
+            + coalesce((select sum(l.valor) from fin_lancamentos l where l.conta_destino_id=c.id and l.tipo='transferencia' and l.status='pago' and not l.excluido and l.pago_em >= greatest($2::date, c.saldo_inicial_em) and l.pago_em < $3::date),0))::float entradas,
+          coalesce((select sum(case when l.tipo='pagar' then coalesce(l.valor_pago,l.valor) else l.valor end) from fin_lancamentos l where l.conta_id=c.id and l.tipo in ('pagar','transferencia') and l.status='pago' and not l.excluido and l.pago_em >= greatest($2::date, c.saldo_inicial_em) and l.pago_em < $3::date),0)::float saidas
+          from fin_contas c where c.empresa_id=$1 and (c.ativo or c.saldo_inicial_em < $3::date) order by c.nome`, [e.id, ini, fim]);
+      for (const c of contas) { c.inicial = r2(c.inicial); c.entradas = r2(c.entradas); c.saidas = r2(c.saidas); c.final = r2(c.inicial + c.entradas - c.saidas); }
+      const cats = await q(`select coalesce(c.nome,'Sem categoria') categoria, l.tipo, coalesce(c.linha_dre,'') linha,
+          sum(case when coalesce(l.competencia,l.vencimento) >= $2::date and coalesce(l.competencia,l.vencimento) < $3::date and l.status <> 'cancelado' then l.valor else 0 end)::float previsto,
+          sum(case when l.status='pago' and l.pago_em >= $2::date and l.pago_em < $3::date then coalesce(l.valor_pago,l.valor) else 0 end)::float realizado
+          from fin_lancamentos l left join fin_categorias c on c.id=l.categoria_id
+          where l.empresa_id=$1 and not l.excluido and l.tipo in ('pagar','receber')
+            and ((coalesce(l.competencia,l.vencimento) >= $2::date and coalesce(l.competencia,l.vencimento) < $3::date) or (l.pago_em >= $2::date and l.pago_em < $3::date))
+          group by 1,2,3 order by 2 desc, 1`, [e.id, ini, fim]);
+      for (const c of cats) { c.previsto = r2(c.previsto); c.realizado = r2(c.realizado); }
+      // balanço gerencial de hoje: disponível + a receber + estoque pelo custo − a pagar
+      const disponivel = r2((await q(`select coalesce(sum(c.saldo_inicial + coalesce((select sum(${mov}) from fin_lancamentos l where l.conta_id=c.id and l.status='pago' and not l.excluido and l.pago_em >= c.saldo_inicial_em),0)
+          + coalesce((select sum(l.valor) from fin_lancamentos l where l.conta_destino_id=c.id and l.tipo='transferencia' and l.status='pago' and not l.excluido and l.pago_em >= c.saldo_inicial_em),0)),0)::float v from fin_contas c where c.empresa_id=$1 and c.ativo`, [e.id]))[0].v);
+      const [ab] = await q(`select coalesce(sum(case when tipo='receber' and status='aberto' then valor end),0)::float receber, coalesce(sum(case when tipo='receber' and status='retido' then valor end),0)::float retido,
+          coalesce(sum(case when tipo='pagar' and status in ('aberto','retido') then valor end),0)::float pagar from fin_lancamentos where empresa_id=$1 and not excluido`, [e.id]);
+      const [est] = await q(`select coalesce(sum(greatest(i.qtd,0) * coalesce(i.custo_medio,0)),0)::float valor, count(*) filter (where i.qtd > 0 and i.custo_medio is null)::int sem_custo
+          from estoque_itens i where i.estoque_id in (select estoque_id from lojas where empresa_id=$1 and estoque_id is not null)`, [e.id]);
+      const ativo = r2(disponivel + ab.receber + ab.retido + est.valor);
+      out.push({ id: e.id, nome: e.nome, contas, categorias: cats,
+        balanco: { disponivel, a_receber: r2(ab.receber), retido: r2(ab.retido), estoque: r2(est.valor), estoque_sem_custo: est.sem_custo, ativo, a_pagar: r2(ab.pagar), patrimonio: r2(ativo - ab.pagar) } });
+    }
+    return { mes, empresas: out };
   },
   async 'POST /api/custos'(u, url, req) {
     const b = await req.json().catch(() => ({}));
-    const donos = await donosDo(u.uid, 3);
+    const idsC = await idsNivel(u, 3);
+    const donos = idsC.length ? (await q(`select distinct dono_id::text d from lojas where ml_user_id = any($1::bigint[]) order by 1`, ['{' + idsC.join(',') + '}'])).map((x) => x.d) : [];
     if (!donos.length) return { erro: 'Sem permissão.' };
+    if (!b.apagar && donos.length > 1) return { erro: 'Escolha uma loja só no topo para lançar o custo.' };
     if (b.apagar) { await q(`delete from custos where id=$1::bigint and dono_id = any($2::bigint[])`, [b.id, donos]); return { ok: true }; }
     const CATS = ['compra_mercadoria', 'frete_compra', 'taxa_banco', 'taxa_cartao', 'imposto', 'embalagem', 'publicidade', 'outros'];
     if (!CATS.includes(b.categoria)) return { erro: 'Categoria inválida.' };
@@ -2321,8 +2410,10 @@ Responda só com o texto da resposta.`;
   },
   async 'POST /api/dre/parametros'(u, url, req) {
     const b = await req.json().catch(() => ({}));
-    const donos = await donosDo(u.uid, 5);
+    const idsP = await idsNivel(u, 5);
+    const donos = idsP.length ? (await q(`select distinct dono_id::text d from lojas where ml_user_id = any($1::bigint[]) order by 1`, ['{' + idsP.join(',') + '}'])).map((x) => x.d) : [];
     if (!donos.length) return { erro: 'Só dono/sócio.' };
+    if (donos.length > 1) return { erro: 'Escolha uma loja só no topo para salvar os parâmetros.' };
     const a = numQtd(b.acrescimo_cartao), f = numQtd(b.frete_estimado);
     if (a === null || a < 0 || a > 30 || f === null || f < 0 || f > 200) return { erro: 'Valores fora do limite.' };
     const forma = b.forma_pagamento === 'cartao' ? 'cartao' : 'avista';

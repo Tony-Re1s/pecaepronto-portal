@@ -71,7 +71,7 @@ async function simMisturar(caminho, real) {
     let bruta = 0, tar = 0, fre = 0, cmv = 0, uni = 0, canc = 0;
     for (const p of doMes) { if (p.status === 'cancelled') { canc += p.total; continue; } bruta += p.total; tar += p.tarifa; fre += p.frete_vendedor; for (const i of p.itens) { uni += i.qtd; cmv += Number(cad[i.id]?.custo || 0) * i.qtd; } }
     const par = real.parametros || {}, cmvF = par.forma_pagamento === 'cartao' ? cmv * (1 + Number(par.acrescimo_cartao || 0) / 100) : cmv;
-    const delta = { 'Receita bruta de vendas': bruta, '(−) Tarifas de venda do ML': -tar, '(−) Frete pago pelo vendedor (ML)': -fre, '(=) Receita líquida': bruta - tar - fre, '(=) Lucro bruto': bruta - tar - fre - cmvF, '(=) Resultado do mês': bruta - tar - fre - cmvF };
+    const delta = { 'Receita bruta de vendas': bruta, '(−) Tarifas de venda do ML': -tar, '(−) Frete pago pelo vendedor (ML)': -fre, '(=) Receita líquida': bruta - tar - fre, '(=) Lucro bruto': bruta - tar - fre - cmvF, '(=) Resultado do mês': bruta - tar - fre - cmvF, '(=) Resultado operacional': bruta - tar - fre - cmvF, '(=) Resultado após retiradas': bruta - tar - fre - cmvF };
     const linhas = real.linhas.map(([t, v]) => [t, r2(Number(v) + (t.startsWith('(−) Custo dos produtos') ? -cmvF : (delta[t] || 0)))]);
     return { ...real, linhas, info: { ...real.info, pedidos: real.info.pedidos + doMes.length, unidades: real.info.unidades + uni, cancelados_valor: r2(real.info.cancelados_valor + canc), cmv_avista: r2(real.info.cmv_avista + cmv) } };
   }
@@ -1135,27 +1135,57 @@ const TELAS = {
   },
   async dre() {
     const mes = window.__MES || new Date().toISOString().slice(0, 7);
-    const r = await api('/api/dre?mes=' + mes);
+    const [r, bal] = await Promise.all([api('/api/dre?mes=' + mes), api('/api/dre/balancete?mes=' + mes).catch(() => ({ empresas: [] }))]);
     const p = r.parametros, inf = r.info;
     const CATS = { compra_mercadoria: 'Compra de mercadoria (nota do fornecedor)', frete_compra: 'Frete da compra (fornecedor)', taxa_banco: 'Tarifa bancária', taxa_cartao: 'Taxa de cartão / juros', imposto: 'Imposto', embalagem: 'Embalagem', publicidade: 'Publicidade (Ads)', outros: 'Outros' };
-    return `<div><h1>Financeiro e DRE</h1><div class="sub-titulo">Resultado do mês com tarifas e frete do ML, custo dos produtos (à vista ou no cartão) e frete da compra rateado pelo que foi vendido.</div></div>
+    const LINHAS = { receita_bruta: 'receita bruta', outras_receitas: 'outras receitas', cmv: 'compra de mercadoria (só rateio do frete)', frete_compra: 'frete da compra', frete_venda: 'frete de venda', tarifas: 'taxas e tarifas', embalagem: 'embalagem', impostos: 'impostos', despesa_fixa: 'despesas fixas', marketing: 'marketing e ads', retiradas: 'retiradas', outras_despesas: 'outras despesas' };
+    const fin = r.financeiro || [], aj = r.ajustes || [], umaLoja = (r.donos || []).length === 1;
+    const STL = { aberto: 'em aberto', pago: 'pago', retido: 'retido' };
+    return `<div><h1>DRE</h1><div class="sub-titulo">Resultado do mês pela competência: vendas e reembolsos do ML, tarifas e frete, custo dos produtos (à vista ou no cartão), frete da compra rateado, as contas a pagar e a receber do Financeiro pela categoria de cada uma, e os ajustes manuais. Uma conta entra no mês dela mesmo antes de ser paga.</div></div>
     <div class="bloco filtros"><label>Mês <input type="month" id="sel-mes" value="${esc(r.mes)}"></label></div>
-    <div class="grade2"><div class="bloco"><h2>DRE — ${esc(r.mes)}</h2><div class="tabela"><table class="dre"><tbody>
+    <div class="grade2"><div class="bloco"><h2>DRE — ${esc(r.mes)}</h2><div class="tabela"><table class="dre sem-ordem"><tbody>
       ${r.linhas.map(([nome, v]) => `<tr class="${nome.startsWith('(=)') ? 'total' : ''}"><td>${esc(nome)}</td><td class="num ${v < 0 ? 'neg' : ''}">${brl(v)}</td></tr>`).join('')}
     </tbody></table></div>
-      <small>${n(inf.pedidos)} pedidos · ${n(inf.unidades)} unidades${inf.unidades_sem_custo ? ` · <strong>${n(inf.unidades_sem_custo)} sem custo cadastrado</strong>` : ''} · custo à vista ${brl(inf.cmv_avista)} / no cartão ${brl(inf.cmv_cartao)} · compras do mês ${brl(inf.compras_mes)}, frete da compra ${brl(inf.frete_compra_mes)}</small></div>
-    <div class="bloco"><h2>Parâmetros</h2><form id="fdrepar" class="form-cert">
+      <small>${n(inf.pedidos)} pedidos · ${n(inf.unidades)} unidades${inf.unidades_sem_custo ? ` · <strong>${n(inf.unidades_sem_custo)} sem custo cadastrado</strong>` : ''} · custo à vista ${brl(inf.cmv_avista)} / no cartão ${brl(inf.cmv_cartao)} · compras do mês ${brl(inf.compras_mes)}, frete da compra ${brl(inf.frete_compra_mes)} · ${n(fin.length)} conta(s) do Financeiro no mês</small></div>
+    <div class="bloco"><h2>Ajuste manual</h2>
+      ${umaLoja ? `<form id="fdreaj" class="form-cert"><input type="hidden" name="mes" value="${esc(r.mes)}">
+        <label>Valor (R$)<input name="valor" required inputmode="decimal" placeholder="-150,00 diminui o resultado"></label>
+        <label>Linha que corrige<select name="linha"><option value="geral">resultado geral</option>${r.linhas.filter(([t]) => !t.startsWith('(=)') && !t.startsWith('(±)')).map(([t]) => `<option>${esc(t.replace(/^\([^)]*\)\s*/, ''))}</option>`).join('')}</select></label>
+        <label>Motivo<input name="motivo" required maxlength="300" placeholder="ex.: acerto de tarifa cobrada a mais"></label>
+        <button class="btn primario">Lançar ajuste</button><div id="mdreaj"></div></form>` : '<p class="vazio">Escolha uma loja só no topo para lançar ajustes.</p>'}
+      <div class="tabela"><table class="sem-ordem"><tbody>${aj.map((a) => `<tr><td>${esc(a.linha === 'geral' ? 'resultado geral' : a.linha)}<br><small>${esc(a.motivo)} · ${esc(a.criado_por || '')} ${new Date(a.criado_em).toLocaleDateString('pt-BR')}</small></td><td class="num ${a.valor < 0 ? 'neg' : ''}">${brl(a.valor)}</td><td><button class="btn" data-acao="dre-aj-excluir" data-id="${esc(a.id)}">Excluir</button></td></tr>`).join('') || '<tr><td class="vazio">Nenhum ajuste neste mês.</td></tr>'}</tbody></table></div>
+      <details class="mais"><summary>Parâmetros</summary><form id="fdrepar" class="form-cert">
       <label>Pagamento ao fornecedor<select name="forma_pagamento"><option value="avista" ${p.forma_pagamento === 'avista' ? 'selected' : ''}>à vista</option><option value="cartao" ${p.forma_pagamento === 'cartao' ? 'selected' : ''}>cartão</option></select></label>
       <label>Acréscimo do cartão (%)<input name="acrescimo_cartao" value="${esc(p.acrescimo_cartao)}" inputmode="decimal"></label>
       <label>Frete estimado por venda ≥ R$ 79 (R$)<input name="frete_estimado" value="${esc(p.frete_estimado)}" inputmode="decimal"></label>
-      <button class="btn">Salvar</button><div id="mdrepar"></div></form>
-      <h2>Lançar custo</h2><form id="fcusto" class="form-cert"><label>Data<input type="date" name="data" required value="${esc(r.mes)}-01"></label>
+      <button class="btn">Salvar</button><div id="mdrepar"></div></form></details>
+      <details class="mais"><summary>Lançar custo só na DRE (sem passar pelo caixa)</summary><small>Contas pagas ou a pagar vão no Financeiro e já entram aqui; não lance duas vezes.</small>
+      <form id="fcusto" class="form-cert"><label>Data<input type="date" name="data" required value="${esc(r.mes)}-01"></label>
       <label>Categoria<select name="categoria">${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
       <label>Valor (R$)<input name="valor" required inputmode="decimal"></label><label>Descrição<input name="descricao" maxlength="200"></label><label>Referência<input name="referencia" maxlength="80" placeholder="nº da nota, pedido…"></label>
-      <button class="btn primario">Lançar</button><div id="mcusto"></div></form></div></div>
-    <div class="bloco"><h2>Lançamentos do mês</h2><div class="tabela"><table><thead><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th>Ref.</th><th>Valor</th><th></th></tr></thead><tbody>
-      ${r.lancamentos.map((c) => `<tr><td>${esc(String(c.data).slice(0, 10))}</td><td>${esc(CATS[c.categoria] || c.categoria)}</td><td>${esc(c.descricao)}</td><td>${esc(c.referencia)}</td><td>${brl(c.valor)}</td><td><button class="btn" data-acao="apagar-custo" data-id="${esc(c.id)}">Apagar</button></td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhum lançamento.</td></tr>'}
-    </tbody></table></div></div>`;
+      <button class="btn primario">Lançar</button><div id="mcusto"></div></form></details></div></div>
+    <div class="bloco"><h2>Do Financeiro neste mês</h2><div class="tabela"><table><thead><tr><th>Competência</th><th>Descrição</th><th>Categoria</th><th>Linha da DRE</th><th>Situação</th><th>Valor</th></tr></thead><tbody>
+      ${fin.map((l) => `<tr><td>${esc(String(l.data).slice(0, 10).split('-').reverse().join('/'))}</td><td>${esc(l.descricao)}</td><td>${esc(l.categoria || 'sem categoria')}</td><td>${esc(LINHAS[l.linha] || l.linha)}</td><td>${esc(STL[l.status] || l.status)}</td><td class="num ${l.tipo === 'pagar' ? 'neg' : ''}">${brl(l.tipo === 'pagar' ? -l.valor : l.valor)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma conta a pagar ou a receber com competência neste mês.</td></tr>'}
+    </tbody></table></div><small>As vendas do ML e as notas de compra ficam de fora desta lista: as vendas já entram pela receita e pelas tarifas, e a compra de mercadoria entra pelo custo do que foi vendido.</small></div>
+    ${r.lancamentos.length ? `<div class="bloco"><h2>Custos lançados só na DRE</h2><div class="tabela"><table><thead><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th>Ref.</th><th>Valor</th><th></th></tr></thead><tbody>
+      ${r.lancamentos.map((c) => `<tr><td>${esc(String(c.data).slice(0, 10))}</td><td>${esc(CATS[c.categoria] || c.categoria)}</td><td>${esc(c.descricao)}</td><td>${esc(c.referencia)}</td><td>${brl(c.valor)}</td><td><button class="btn" data-acao="apagar-custo" data-id="${esc(c.id)}">Apagar</button></td></tr>`).join('')}
+    </tbody></table></div></div>` : ''}
+    ${bal.empresas.map((e) => { const b = e.balanco; return `<div class="grade2"><div class="bloco"><h2>Balancete — ${esc(e.nome)} — ${esc(bal.mes)}</h2>
+      <div class="tabela"><table class="sem-ordem"><thead><tr><th>Conta</th><th>Saldo inicial</th><th>Entradas</th><th>Saídas</th><th>Saldo final</th></tr></thead><tbody>
+        ${e.contas.map((c) => `<tr><td>${esc(c.nome)}</td><td class="num">${brl(c.inicial)}</td><td class="num">${brl(c.entradas)}</td><td class="num neg">${brl(-c.saidas)}</td><td class="num ${c.final < 0 ? 'neg' : ''}">${brl(c.final)}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Nenhuma conta cadastrada.</td></tr>'}
+      </tbody></table></div>
+      <div class="tabela"><table class="sem-ordem"><thead><tr><th>Categoria</th><th>Previsto no mês</th><th>Realizado no mês</th></tr></thead><tbody>
+        ${e.categorias.map((c) => `<tr><td>${esc(c.categoria)}<br><small>${c.tipo === 'receber' ? 'receita' : 'despesa'}</small></td><td class="num ${c.tipo === 'pagar' ? 'neg' : ''}">${brl(c.tipo === 'pagar' ? -c.previsto : c.previsto)}</td><td class="num ${c.tipo === 'pagar' ? 'neg' : ''}">${brl(c.tipo === 'pagar' ? -c.realizado : c.realizado)}</td></tr>`).join('') || '<tr><td colspan="3" class="vazio">Sem lançamentos no mês.</td></tr>'}
+      </tbody></table></div><small>Previsto = competência no mês; realizado = baixado no mês, inclusive as vendas do ML.</small></div>
+      <div class="bloco"><h2>Balanço gerencial — ${esc(e.nome)} — hoje</h2><div class="tabela"><table class="dre sem-ordem"><tbody>
+        <tr><td>Dinheiro nas contas</td><td class="num">${brl(b.disponivel)}</td></tr>
+        <tr><td>A receber (em aberto)</td><td class="num">${brl(b.a_receber)}</td></tr>
+        <tr><td>A receber retido (reclamação)</td><td class="num">${brl(b.retido)}</td></tr>
+        <tr><td>Estoque pelo custo${b.estoque_sem_custo ? ` <small>(${n(b.estoque_sem_custo)} item(ns) sem custo)</small>` : ''}</td><td class="num">${brl(b.estoque)}</td></tr>
+        <tr class="total"><td>(=) Ativo</td><td class="num">${brl(b.ativo)}</td></tr>
+        <tr><td>(−) A pagar (em aberto)</td><td class="num neg">${brl(-b.a_pagar)}</td></tr>
+        <tr class="total"><td>(=) Patrimônio</td><td class="num ${b.patrimonio < 0 ? 'neg' : ''}">${brl(b.patrimonio)}</td></tr>
+      </tbody></table></div><small>Visão para acompanhar o negócio, montada com o que está no portal. Não substitui o balanço contábil oficial.</small></div></div>`; }).join('')}`;
   },
   async compras() {
     const r = await api('/api/dfe');
@@ -2308,6 +2338,7 @@ document.addEventListener('submit', async (ev) => {
   if (id === 'fresp') { ev.preventDefault(); await enviar('/api/respostas', corpo(), 'mresp'); }
   if (id === 'fkit') { ev.preventDefault(); await enviar('/api/kits', corpo(), 'mkit'); }
   if (id === 'fcusto') { ev.preventDefault(); await enviar('/api/custos', corpo(), 'mcusto'); }
+  if (id === 'fdreaj') { ev.preventDefault(); await enviar('/api/dre/ajuste', corpo(), 'mdreaj'); }
   if (id === 'fdrepar') { ev.preventDefault(); await enviar('/api/dre/parametros', corpo(), 'mdrepar'); }
   if (id === 'fcfopauto') { ev.preventDefault(); const cf = (corpo().cfop || '').replace(/\D/g, '');
     if (!/^5\d{3}$/.test(cf)) return msg('mcfop', 'CFOP de venda dentro do estado: 4 dígitos começando com 5.');
@@ -2402,6 +2433,7 @@ document.addEventListener('click', async (ev) => {
     for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.scrollIntoView({ behavior: 'smooth' }); }
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'apagar-kit' && confirm('Apagar este kit?')) { await api('/api/kits', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
+  if (a === 'dre-aj-excluir' && confirm('Excluir este ajuste? Ele sai da DRE e fica no registro.')) { const x = await api('/api/dre/ajuste', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, excluir: true }) }); if (x.erro) alert(x.erro); rotear(); }
   if (a === 'apagar-custo' && confirm('Apagar este lançamento?')) { await api('/api/custos', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'rasc-enviar' || a === 'rasc-apagar') { const ids = [...document.querySelectorAll('.rasc-sel:checked')].map((c) => c.value); if (!ids.length) return msg('mrasc', 'Marque os rascunhos.');
     if (a === 'rasc-apagar') { if (!confirm(`Apagar ${ids.length} rascunho(s)?`)) return; await api('/api/rascunhos/apagar', { method: 'POST', body: JSON.stringify({ ids }) }); return rotear(); }
