@@ -321,3 +321,7 @@ td.acoes{white-space:nowrap}
 .form-cert input[type=checkbox]{width:18px;height:18px}
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
 #nf-itens input.ro{background:#F3F4F6;color:#374151}
+details.mais{display:inline-block;margin-top:4px}
+details.mais summary{cursor:pointer;font-size:13px;color:#4B5563}
+details.mais .btn{margin:4px 4px 0 0}
+#sel-loja{max-width:280px}
