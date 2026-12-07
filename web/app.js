@@ -554,12 +554,12 @@ const TELAS = {
     </div>
     ${tot.neg ? `<div class="aviso">${tot.neg} item(ns) com estoque negativo: saída registrada sem saldo; regulariza na próxima entrada.</div>` : ''}
     ${pode ? `<div class="grade2"><div class="bloco"><h2>Lançar movimento</h2><form id="fmov" class="form-cert" autocomplete="off">${listaSku}
-      <label>Tipo<select name="tipo" id="mov-tipo">${opt([['entrada', 'Entrada'], ['saida', 'Saída'], ['ajuste', 'Ajuste (+ ou −)'], ['inventario', 'Contagem (inventário)'], ...(d.transferir_para.length ? [['transferencia', 'Transferência entre meus estoques']] : [])])}</select></label>
+      <label>Tipo<select name="tipo" id="mov-tipo">${opt([['entrada', 'Entrada'], ['saida', 'Saída'], ['ajuste', 'Ajuste (+ ou −)'], ['inventario', 'Contagem (inventário)'], ...((d.transferir_para || []).length ? [['transferencia', 'Transferência entre meus estoques']] : [])])}</select></label>
       <label>Origem<select name="origem" id="mov-origem"></select></label>
       <label>SKU / código<input name="sku" required maxlength="60" list="dl-sku"></label><label>Descrição<input name="descricao" maxlength="200"></label>
       <label><span id="mov-qtd-rot">Quantidade</span><input name="qtd" required inputmode="decimal"></label>
       <label data-so="entrada ajuste">Custo unitário (R$)<input name="custo" inputmode="decimal" placeholder="opcional"></label>
-      <label data-so="transferencia">Para o estoque<select name="para">${d.transferir_para.map((e) => `<option value="${e.id}">${esc(e.nome)}</option>`).join('')}</select></label>
+      <label data-so="transferencia">Para o estoque<select name="para">${(d.transferir_para || []).map((e) => `<option value="${e.id}">${esc(e.nome)}</option>`).join('')}</select></label>
       <label data-so="entrada saida ajuste">Nota / documento<input name="documento" maxlength="80" placeholder="nº ou chave da NF"></label>
       <label data-so="entrada saida">Fornecedor / cliente<input name="fornecedor" maxlength="120"></label>
       <label>Referência<input name="referencia" maxlength="200" placeholder="pedido, motivo…"></label>
