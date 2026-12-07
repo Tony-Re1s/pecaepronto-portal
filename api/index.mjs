@@ -327,11 +327,108 @@ function assinarNFe(chave, corpo, key, certPem) {
 const SEFAZ_AUT = { 2: 'https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx', 1: 'https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx' };
 
 
+// ---------- NF-e: motor de emissão (venda, devolução e avulsa), séries, cancelamento e inutilização ----------
+// Tudo dentro do portal, direto na SEFAZ-SP, com o certificado da empresa. Separado das telas para facilitar manutenção.
+const ML_INTERMED_CNPJ = '03007331000141'; // Mercado Livre como intermediador (NT 2020.006), conforme a documentação do ML
+const REGIMES = { mei: { crt: 4, nome: 'MEI' }, simples: { crt: 1, nome: 'Simples Nacional' }, simples_excesso: { crt: 2, nome: 'Simples Nacional — excesso de sublimite' }, presumido: { crt: 3, nome: 'Lucro Presumido' }, real: { crt: 3, nome: 'Lucro Real' } };
+const regimeDe = (d) => d?.regime && REGIMES[d.regime] ? d.regime : ({ 4: 'mei', 1: 'simples', 2: 'simples_excesso', 3: 'presumido' })[d?.crt || 4];
+// MEI (CRT 4): CSOSN 102 só com 5102/6102; CSOSN 900 com 1202/2202/5202/6202 (rejeições 782 e 337)
+const CFOP_MEI = ['5102', '6102', '1202', '2202', '5202', '6202'];
+const SEFAZ_URL = (amb, srv) => `https://${amb === 1 ? 'nfe' : 'homologacao.nfe'}.fazenda.sp.gov.br/ws/${srv}.asmx`;
+const HOMOLOG_DEST = 'NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL';
+const r2 = (v) => Math.round(Number(v || 0) * 100) / 100;
+const f2 = (v) => r2(v).toFixed(2), f4 = (v) => Number(v || 0).toFixed(4), f10 = (v) => Number(v || 0).toFixed(10);
+const soDig = (v, n = 60) => String(v || '').replace(/\D/g, '').slice(0, n);
+const semAcento = (v, n = 120) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+
+function validaDoc(doc) {
+  const d = soDig(doc, 14);
+  const dv = (base, pesos) => { const s = base.split('').reduce((a, c, i) => a + +c * pesos[i], 0) % 11; return s < 2 ? 0 : 11 - s; };
+  if (d.length === 11) { if (/^(\d)\1+$/.test(d)) return false; const p1 = [10, 9, 8, 7, 6, 5, 4, 3, 2], p2 = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2];
+    const a = (() => { const s = d.slice(0, 9).split('').reduce((x, c, i) => x + +c * p1[i], 0) % 11; return s < 2 ? 0 : 11 - s; })();
+    const b = (() => { const s = (d.slice(0, 9) + a).split('').reduce((x, c, i) => x + +c * p2[i], 0) % 11; return s < 2 ? 0 : 11 - s; })();
+    return d.endsWith(`${a}${b}`); }
+  if (d.length === 14) { if (/^(\d)\1+$/.test(d)) return false; const a = dv(d.slice(0, 12), [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]); const b = dv(d.slice(0, 12) + a, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]); return d.endsWith(`${a}${b}`); }
+  return false;
+}
+
+// Monta o XML (infNFe) de uma nota. nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete, desconto, intermed, refNFe, infCpl, pag, modFrete }
+function montarNota(e, nota, numero, serie, amb) {
+  const agora = new Date(), dh = dhSP(agora), aamm = dh.slice(2, 4) + dh.slice(5, 7);
+  const cNF = String(crypto.randomInt(10000000, 99999999));
+  const base = `35${aamm}${e.cnpj}55${String(serie).padStart(3, '0')}${String(numero).padStart(9, '0')}1${cNF}`;
+  const cDV = dvChave(base), chave = base + cDV;
+  const UFd = (nota.dest?.end?.UF || 'SP').toUpperCase(), idDest = UFd === 'SP' ? 1 : 2;
+  const end = (p, uf) => t('xLgr', semAcento(p.xLgr, 60)) + t('nro', semAcento(p.nro || 'SN', 60)) + t('xCpl', semAcento(p.xCpl, 60)) + t('xBairro', semAcento(p.xBairro, 60)) + t('cMun', p.cMun) + t('xMun', semAcento(p.xMun, 60)) + t('UF', uf) + t('CEP', soDig(p.CEP, 8)) + t('cPais', '1058') + t('xPais', 'BRASIL') + t('fone', soDig(p.fone, 14));
+  const intermed = nota.intermed && nota.tpNF === 1;
+  const ref = nota.refNFe ? `<NFref>${t('refNFe', nota.refNFe)}</NFref>` : '';
+  const ide = `<ide>${t('cUF', 35)}${t('cNF', cNF)}${t('natOp', semAcento(nota.natOp, 60))}${t('mod', 55)}${t('serie', serie)}${t('nNF', numero)}${t('dhEmi', dh)}${t('dhSaiEnt', dh)}${t('tpNF', nota.tpNF)}${t('idDest', idDest)}${t('cMunFG', e.cMun)}${t('tpImp', 1)}${t('tpEmis', 1)}${t('cDV', cDV)}${t('tpAmb', amb)}${t('finNFe', nota.finNFe)}${t('indFinal', 1)}${t('indPres', nota.indPres ?? (intermed ? 2 : 9))}${t('indIntermed', intermed ? 1 : 0)}${t('procEmi', 0)}${t('verProc', 'PecaEPronto 2.0')}${ref}</ide>`;
+  const crt = REGIMES[regimeDe(e)].crt;
+  const emit = `<emit>${t('CNPJ', e.cnpj)}${t('xNome', semAcento(e.xNome, 60))}${t('xFant', semAcento(e.xFant, 60))}<enderEmit>${end(e, 'SP')}</enderEmit>${t('IE', e.ie)}${t('CRT', crt)}</emit>`;
+  const d = nota.dest, doc = soDig(d.doc, 14);
+  const ehPJ = doc.length === 14, contrib = ehPJ && soDig(d.ie, 14).length >= 2;
+  const dest = `<dest>${t(ehPJ ? 'CNPJ' : 'CPF', doc)}${t('xNome', amb === 2 ? HOMOLOG_DEST : semAcento(d.xNome, 60))}<enderDest>${end(d.end, UFd)}</enderDest>${t('indIEDest', contrib ? 1 : 9)}${contrib ? t('IE', soDig(d.ie, 14)) : ''}${t('email', d.email)}</dest>`;
+  // rateio de frete e desconto pelos itens (o último absorve a diferença de centavos)
+  const vProds = nota.itens.map((i) => r2(i.qtd * i.vUn)), soma = vProds.reduce((a, b) => a + b, 0);
+  const ratear = (tot) => { tot = r2(tot); if (!tot || !soma) return vProds.map(() => 0); let acc = 0; return vProds.map((v, k) => { if (k === vProds.length - 1) return r2(tot - acc); const p = r2((tot * v) / soma); acc = r2(acc + p); return p; }); };
+  const fr = ratear(nota.frete), ds = ratear(nota.desconto);
+  const cfopAjust = (c) => { c = soDig(c, 4); if (idDest === 2 && /^[15]/.test(c)) return String(+c[0] + 1) + c.slice(1); return c; };
+  const dets = nota.itens.map((i, k) => {
+    const ean = /^\d{8}$|^\d{12,14}$/.test(soDig(i.ean, 14)) && soDig(i.ean, 14) === String(i.ean || '').trim() ? soDig(i.ean, 14) : 'SEM GTIN';
+    const prod = `<prod>${t('cProd', semAcento(i.cProd, 60))}${t('cEAN', ean)}${t('xProd', semAcento(amb === 2 && k === 0 ? HOMOLOG_DEST : i.xProd, 120))}${t('NCM', soDig(i.ncm, 8))}${t('CFOP', cfopAjust(i.cfop))}${t('uCom', 'UN')}${t('qCom', f4(i.qtd))}${t('vUnCom', f10(i.vUn))}${t('vProd', f2(vProds[k]))}${t('cEANTrib', ean)}${t('uTrib', 'UN')}${t('qTrib', f4(i.qtd))}${t('vUnTrib', f10(i.vUn))}${fr[k] ? t('vFrete', f2(fr[k])) : ''}${ds[k] ? t('vDesc', f2(ds[k])) : ''}${t('indTot', 1)}</prod>`;
+    const orig = Number.isInteger(+i.orig) ? +i.orig : 0;
+    const icms = nota.finNFe === 4 ? `<ICMSSN900>${t('orig', orig)}${t('CSOSN', 900)}</ICMSSN900>` : `<ICMSSN102>${t('orig', orig)}${t('CSOSN', 102)}</ICMSSN102>`;
+    const imp = `<imposto><ICMS>${icms}</ICMS><PIS><PISOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pPIS', '0.0000')}${t('vPIS', '0.00')}</PISOutr></PIS><COFINS><COFINSOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pCOFINS', '0.0000')}${t('vCOFINS', '0.00')}</COFINSOutr></COFINS></imposto>`;
+    return `<det nItem="${k + 1}">${prod}${imp}</det>`;
+  }).join('');
+  const vProd = r2(soma), vFrete = r2(nota.frete), vDesc = r2(nota.desconto), vNF = r2(vProd + vFrete - vDesc);
+  const z = '0.00';
+  const tot = `<total><ICMSTot>${['vBC', 'vICMS', 'vICMSDeson', 'vFCP', 'vBCST', 'vST', 'vFCPST', 'vFCPSTRet'].map((n) => t(n, z)).join('')}${t('vProd', f2(vProd))}${t('vFrete', f2(vFrete))}${t('vSeg', z)}${t('vDesc', f2(vDesc))}${['vII', 'vIPI', 'vIPIDevol', 'vPIS', 'vCOFINS', 'vOutro'].map((n) => t(n, z)).join('')}${t('vNF', f2(vNF))}</ICMSTot></total>`;
+  const transp = `<transp>${t('modFrete', nota.modFrete ?? 9)}</transp>`;
+  const p = nota.pag || {};
+  const tPag = nota.finNFe === 4 || nota.finNFe === 3 ? '90' : (p.tPag || '99');
+  const pag = `<pag><detPag>${tPag === '90' ? '' : t('indPag', 0)}${t('tPag', tPag)}${tPag === '99' ? t('xPag', semAcento(p.xPag || 'Mercado Pago', 60)) : ''}${t('vPag', tPag === '90' ? z : f2(vNF))}</detPag></pag>`;
+  const inter = intermed ? `<infIntermed>${t('CNPJ', ML_INTERMED_CNPJ)}${t('idCadIntTran', semAcento(nota.intermed.id || e.xFant || e.xNome, 60))}</infIntermed>` : '';
+  const adic = nota.infCpl ? `<infAdic>${t('infCpl', semAcento(nota.infCpl, 2000))}</infAdic>` : '';
+  const resp = `<infRespTec>${t('CNPJ', e.cnpj)}${t('xContato', semAcento(e.contato || e.xNome, 60))}${t('email', e.email)}${t('fone', soDig(e.fone, 14))}</infRespTec>`;
+  return { chave, corpo: `${ide}${emit}${dest}${dets}${tot}${transp}${pag}${inter}${adic}${resp}`, vNF };
+}
+// assinatura genérica (infEvento, infInut) no mesmo padrão já aprovado pela SEFAZ na NF-e
+function assinarBloco(tag, id, corpo, key, certPem) {
+  const canon = `<${tag} xmlns="${NS}" Id="${id}">${corpo}</${tag}>`;
+  const digest = crypto.createHash('sha1').update(canon, 'utf8').digest('base64');
+  const si = (ns) => `<SignedInfo${ns}><CanonicalizationMethod Algorithm="${C14N}"></CanonicalizationMethod><SignatureMethod Algorithm="${DS}rsa-sha1"></SignatureMethod><Reference URI="#${id}"><Transforms><Transform Algorithm="${DS}enveloped-signature"></Transform><Transform Algorithm="${C14N}"></Transform></Transforms><DigestMethod Algorithm="${DS}sha1"></DigestMethod><DigestValue>${digest}</DigestValue></Reference></SignedInfo>`;
+  const sig = crypto.createSign('RSA-SHA1').update(si(` xmlns="${DS}"`), 'utf8').sign(key, 'base64');
+  const leaf = certPem.split('-----END CERTIFICATE-----')[0].replace(/-----BEGIN CERTIFICATE-----|\s/g, '');
+  return `<${tag} Id="${id}">${corpo}</${tag}><Signature xmlns="${DS}">${si('')}<SignatureValue>${sig}</SignatureValue><KeyInfo><X509Data><X509Certificate>${leaf}</X509Certificate></X509Data></KeyInfo></Signature>`;
+}
+const envelope = (wsdl, conteudo) => `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/${wsdl}">${conteudo}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
+const tagXml = (txt, nm) => ((txt || '').match(new RegExp(`<${nm}>([^<]*)</${nm}>`)) || [])[1] || null;
+
+// próxima numeração: maior entre a série cadastrada (última nota informada) e as notas já registradas no portal
+async function proximoNumero(empresaId, amb, serie) {
+  const [r] = await q(`select greatest(coalesce((select ultimo_numero from nfe_series where empresa_id=$1 and ambiente=$2 and serie=$3),0),
+      coalesce((select max(numero) from nfe where empresa_id=$1 and ambiente=$2 and serie=$3),0),
+      coalesce((select max(ate) from nfe_inutil where empresa_id=$1 and ambiente=$2 and serie=$3 and status='ok'),0)) + 1 n`, [empresaId, amb, serie]);
+  return Number(r.n);
+}
+async function serieParaUso(empresaId, amb, uso) {
+  const ss = await q(`select serie, uso from nfe_series where empresa_id=$1 and ambiente=$2 and ativa order by (uso=$3) desc, (uso='todas') desc, serie`, [empresaId, amb, uso]);
+  const s = ss.find((x) => x.uso === uso || x.uso === 'todas');
+  return s ? s.serie : (ss.length ? null : 1); // sem série cadastrada: série 1 (empresa que nunca emitiu)
+}
+async function liberadoNf(chave) { return (await cfg(chave)) === 'sim'; }
+
+
 // parâmetros que o Admin pode ver e mudar (lista fechada: nenhum segredo entra aqui)
 const PARAMS = {
   fila_escrita_ativa: { nome: 'Trava geral de escrita no Mercado Livre', tipo: 'simnao', padrao: 'nao', ajuda: '"sim" libera a fila a alterar anúncios no ML. Deixe "não" até aprovar.' },
   fila_lote_por_minuto: { nome: 'Chamadas ao ML por minuto (fila)', tipo: 'numero', min: 1, max: 120, padrao: '30', ajuda: 'Ritmo da fila de chamadas à API do ML.' },
   estoque_minimo_ativar: { nome: 'Estoque mínimo para ativar anúncio', tipo: 'numero', min: 0, max: 1000, padrao: '5', ajuda: 'Abaixo disso o anúncio fica pausado.' },
+  nfe_producao_liberada: { nome: 'NF-e em produção (vale de verdade)', tipo: 'simnao', padrao: 'nao', ajuda: '"não" deixa toda emissão travada em homologação (sem valor fiscal). Só ligue depois dos testes.' },
+  nfe_tipo_venda: { nome: 'Emitir nota de venda', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas de venda.' },
+  nfe_tipo_devolucao: { nome: 'Emitir nota de devolução', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas de devolução.' },
+  nfe_tipo_avulsa: { nome: 'Emitir nota avulsa', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas avulsas (preenchidas à mão).' },
   checagem_estoque_horas: { nome: 'Intervalo da checagem de estoque (horas)', tipo: 'numero', min: 1, max: 48, padrao: '2', ajuda: 'De quanto em quanto tempo o estoque dos fornecedores é conferido.' },
 };
 
@@ -605,7 +702,7 @@ const ROTAS = {
     const txt = (v, n) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, n);
     const dados = b.tipo === 'cpf'
       ? { tipo: 'cpf', xNome: txt(b.xNome, 60) }
-      : { tipo: 'cnpj', cnpj: d(b.cnpj, 14), xNome: txt(b.xNome, 60), xFant: txt(b.xFant, 60), ie: d(b.ie, 14), crt: [1, 2, 3, 4].includes(+b.crt) ? +b.crt : 4,
+      : { tipo: 'cnpj', cnpj: d(b.cnpj, 14), xNome: txt(b.xNome, 60), xFant: txt(b.xFant, 60), ie: d(b.ie, 14), regime: REGIMES[b.regime] ? b.regime : ({ 4: 'mei', 1: 'simples', 2: 'simples_excesso', 3: 'presumido' })[+b.crt] || 'mei', crt: REGIMES[b.regime] ? REGIMES[b.regime].crt : [1, 2, 3, 4].includes(+b.crt) ? +b.crt : 4,
           xLgr: txt(b.xLgr, 60), nro: txt(b.nro, 60), xCpl: txt(b.xCpl, 60), xBairro: txt(b.xBairro, 60), cMun: d(b.cMun, 7), xMun: txt(b.xMun, 60), UF: 'SP', CEP: d(b.CEP, 8),
           fone: d(b.fone, 14), email: txt(b.email, 60), contato: txt(b.contato, 60) };
     if (dados.xNome.length < 2) return { erro: 'Informe ao menos o nome / razão social.' };
@@ -679,6 +776,223 @@ const ROTAS = {
       await q(`update nfe set status='erro', xmotivo=$1 where id=$2`, [String(e.code || e.message).slice(0, 200), reg.id]);
       return { erro: 'conexão', detalhe: String(e.code || e.message).slice(0, 200) };
     }
+  },
+  // ---------- notas fiscais: painel, séries, emissão, cancelamento e inutilização ----------
+  async 'GET /api/nfe/config'(u) {
+    const emps = await q(`select e.id::text id, e.dados, (e.dono_id=$1 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$1 and a.papel in ('dono','socio','gerente'))) pode_emitir
+        from empresas e where ${EMP_VISIVEL(1)} order by e.id`, [u.uid]);
+    const ids = emps.map((e) => e.id);
+    const series = ids.length ? await q(`select s.id::text id, s.empresa_id::text empresa, s.ambiente, s.serie, s.ultimo_numero, s.uso, s.origem, s.ativa, s.obs,
+        greatest(s.ultimo_numero, coalesce((select max(numero) from nfe n where n.empresa_id=s.empresa_id and n.ambiente=s.ambiente and n.serie=s.serie),0)) atual
+        from nfe_series s where s.empresa_id = any($1::bigint[]) order by s.empresa_id, s.ambiente, s.serie`, ['{' + ids.join(',') + '}']) : [];
+    const certs = ids.length ? await q(`select distinct on (empresa_id) empresa_id::text empresa, valido_ate from certificados where empresa_id = any($1::bigint[]) and ativo order by empresa_id, id desc`, ['{' + ids.join(',') + '}']) : [];
+    const lojas = await q(`select l.ml_user_id::text id, coalesce(l.apelido,'Loja '||l.ml_user_id) apelido, l.empresa_id::text empresa, l.estoque_id::text estoque from lojas l join acessos a on a.ml_user_id=l.ml_user_id where a.usuario_id=$1`, [u.uid]);
+    return {
+      producao: await liberadoNf('nfe_producao_liberada'),
+      tipos: { venda: await liberadoNf('nfe_tipo_venda'), devolucao: await liberadoNf('nfe_tipo_devolucao'), avulsa: await liberadoNf('nfe_tipo_avulsa') },
+      regimes: Object.entries(REGIMES).map(([k, v]) => ({ id: k, ...v })),
+      empresas: emps.filter((e) => e.dados?.tipo !== 'cpf').map((e) => ({ id: e.id, nome: e.dados.xNome, cnpj: e.dados.cnpj, regime: regimeDe(e.dados), pode_emitir: e.pode_emitir,
+        situacao: empresaCompleta(e.dados), certificado: certs.find((c) => c.empresa === e.id) || null, emite_aqui: ['mei', 'simples'].includes(regimeDe(e.dados)) })),
+      series, lojas,
+    };
+  },
+  async 'POST /api/nfe/series'(u, url, req) {
+    const b = await req.json();
+    if (!(await empresaDo(u.uid, b.empresa))) return { erro: 'Só o dono ou um sócio da empresa cadastra séries.' };
+    const amb = Number(b.ambiente) === 1 ? 1 : 2, serie = Number(b.serie), ult = Number(b.ultimo_numero || 0);
+    if (!Number.isInteger(serie) || serie < 0 || serie > 889) return { erro: 'Série de 0 a 889 (890 a 999 são reservadas à SEFAZ).' };
+    if (!Number.isInteger(ult) || ult < 0 || ult > 999999998) return { erro: 'Última nota inválida.' };
+    const uso = ['todas', 'venda', 'devolucao', 'avulsa'].includes(b.uso) ? b.uso : 'todas';
+    const origem = b.origem === 'outro_emissor' ? 'outro_emissor' : 'portal';
+    const [ja] = await q('select coalesce(max(numero),0) m from nfe where empresa_id=$1 and ambiente=$2 and serie=$3', [b.empresa, amb, serie]);
+    if (Number(ja.m) > ult && b.ultimo_numero !== undefined && b.ultimo_numero !== '' && !b.id) return { erro: `O portal já emitiu até a nota ${ja.m} nesta série; a última nota não pode ser menor.` };
+    await q(`insert into nfe_series (empresa_id, ambiente, serie, ultimo_numero, uso, origem, ativa, obs) values ($1,$2,$3,$4,$5,$6,$7,nullif($8,''))
+        on conflict (empresa_id, ambiente, serie) do update set ultimo_numero=greatest(excluded.ultimo_numero, (select coalesce(max(numero),0) from nfe where empresa_id=$1 and ambiente=$2 and serie=$3)),
+        uso=excluded.uso, origem=excluded.origem, ativa=excluded.ativa, obs=excluded.obs`,
+      [b.empresa, amb, serie, ult, uso, origem, b.ativa !== false, String(b.obs || '').slice(0, 300)]);
+    return { ok: true };
+  },
+  async 'GET /api/nfe/painel'(u) {
+    return q(`select n.id::text id, n.empresa_id::text empresa, e.dados->>'xNome' empresa_nome, n.criado_em, n.ambiente, n.serie, n.numero, n.chave, n.status, n.cstat, n.xmotivo, n.protocolo,
+        coalesce(n.tipo,'teste') tipo, n.natop, n.ref_chave, n.pedido_id, n.dest->>'xNome' dest_nome, n.dest->>'doc' dest_doc, n.total::float total, n.cancelada_em, n.motivo_canc,
+        (select count(*)::int from nfe d where d.ref_chave=n.chave and d.status='autorizada') devolucoes
+        from nfe n join empresas e on e.id=n.empresa_id where ${EMP_VISIVEL(1)} order by n.id desc limit 500`, [u.uid]);
+  },
+  async 'GET /api/nfe/inutilizacoes'(u) {
+    return q(`select i.id::text id, i.empresa_id::text empresa, i.ambiente, i.serie, i.de, i.ate, i.motivo, i.status, i.cstat, i.xmotivo, i.criado_em from nfe_inutil i join empresas e on e.id=i.empresa_id where ${EMP_VISIVEL(1)} order by i.id desc limit 100`, [u.uid]);
+  },
+  // dados de um pedido do ML para pré-preencher a nota de venda (itens, valores e dados fiscais do produto)
+  async 'GET /api/nfe/pedido'(u, url) {
+    const ids = await idsNivel({ ...u, loja: null }, 3);
+    const [p] = await q(`select p.id::text id, p.ml_user_id::text loja, p.itens, p.total::float total, p.criado, p.status, l.empresa_id::text empresa, l.dono_id::text dono, coalesce(l.apelido,'') apelido
+        from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id where p.id::text=$1 and p.ml_user_id = any($2::bigint[])`, [String(url.searchParams.get('id') || '').replace(/\D/g, ''), ids]);
+    if (!p) return { erro: 'Pedido não encontrado nas suas lojas.' };
+    const itens = [];
+    for (const i of p.itens || []) {
+      const sku = limpaSku(i.sku), base = sku.split('_')[0];
+      const [pc] = await q('select codigo from pp_codigo where dono_id=$1 and upper(pp)=$2', [p.dono, base]);
+      const cod = pc?.codigo || sku.replace(/\D/g, '');
+      const [pr] = cod ? await q('select codigo, nome, ncm, ean, origem from produtos where dono_id=$1 and codigo=$2', [p.dono, cod]) : [];
+      itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: '5102', qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm });
+    }
+    const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
+    return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null };
+  },
+  // itens da nota original para montar a devolução
+  async 'GET /api/nfe/origem'(u, url) {
+    const [n] = await q(`select n.id::text id, n.chave, n.empresa_id::text empresa, n.itens, n.dest, n.status, n.tipo, n.pedido_id, n.ml_user_id_loja::text loja, n.xml_enviado from nfe n join empresas e on e.id=n.empresa_id where n.id=$1 and ${EMP_VISIVEL(2)}`, [url.searchParams.get('id'), u.uid]);
+    if (!n) return { erro: 'Nota não encontrada.' };
+    if (n.status !== 'autorizada') return { erro: 'Só dá para devolver nota autorizada.' };
+    return { id: n.id, chave: n.chave, empresa: n.empresa, itens: n.itens || [], dest: n.dest, pedido: n.pedido_id, loja: n.loja };
+  },
+  async 'POST /api/nfe/emitir'(u, url, req) {
+    const b = await req.json();
+    const tipo = ['venda', 'devolucao', 'avulsa'].includes(b.tipo) ? b.tipo : null;
+    if (!tipo) return { erro: 'Tipo de nota inválido.' };
+    if (!(await liberadoNf('nfe_tipo_' + tipo))) return { erro: `A emissão de nota de ${tipo === 'devolucao' ? 'devolução' : tipo} está desligada no Admin.` };
+    const amb = Number(b.ambiente) === 1 ? 1 : 2;
+    if (amb === 1 && !(await liberadoNf('nfe_producao_liberada'))) return { erro: 'Produção travada: as notas só saem em homologação até liberarem no Admin.' };
+    // quem pode emitir: dono/sócio da empresa ou gerente de uma loja ligada a ela
+    const [perm] = await q(`select 1 ok from empresas e where e.id=$1 and (e.dono_id=$2 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$2 and a.papel in ('dono','socio','gerente')))`, [b.empresa, u.uid]);
+    if (!perm) return { erro: 'Você não pode emitir nota por esta empresa.' };
+    const [emp] = await q('select id, dados, dono_id from empresas where id=$1', [b.empresa]);
+    const e = emp.dados, regime = regimeDe(e);
+    if (!['mei', 'simples'].includes(regime)) return { erro: `Emissão para ${REGIMES[regime].nome} ainda não está pronta no portal (precisa das alíquotas de ICMS/PIS/COFINS por produto).` };
+    const sit = empresaCompleta(e); if (!sit.pode) return { erro: sit.motivo };
+    const [cr] = await q('select chave_cifrada, cadeia_pem from certificados where empresa_id=$1 and ativo order by id desc limit 1', [emp.id]);
+    if (!cr?.chave_cifrada) return { erro: 'Envie o certificado A1 desta empresa.' };
+    // destinatário
+    const dd = b.dest || {}, doc = soDig(dd.doc, 14);
+    if (!validaDoc(doc)) return { erro: 'CPF/CNPJ do destinatário inválido.' };
+    const de = dd.end || {};
+    if (!de.xLgr || !de.xBairro || soDig(de.cMun, 7).length !== 7 || !de.xMun || soDig(de.CEP, 8).length !== 8 || !/^[A-Z]{2}$/.test(String(de.UF || '').toUpperCase())) return { erro: 'Endereço do destinatário incompleto (rua, bairro, cidade, código IBGE do município, UF e CEP).' };
+    // itens
+    const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 990).map((i) => ({ sku: limpaSku(i.sku), cProd: String(i.cProd || i.sku || '').trim(), xProd: String(i.xProd || '').trim(), ncm: soDig(i.ncm, 8), ean: String(i.ean || '').trim(),
+      cfop: soDig(i.cfop, 4), qtd: Number(String(i.qtd).replace(',', '.')), vUn: Number(String(i.vUn).replace(',', '.')), orig: Number(i.orig ?? 0) }));
+    if (!itens.length) return { erro: 'Inclua ao menos um item.' };
+    for (const [k, i] of itens.entries()) {
+      if (!i.cProd || !i.xProd) return { erro: `Item ${k + 1}: código e descrição.` };
+      if (i.ncm.length !== 8) return { erro: `Item ${k + 1} (${i.cProd}): NCM com 8 dígitos.` };
+      if (!(i.qtd > 0) || !(i.vUn > 0)) return { erro: `Item ${k + 1} (${i.cProd}): quantidade e valor.` };
+      if (i.cfop.length !== 4) return { erro: `Item ${k + 1} (${i.cProd}): CFOP.` };
+    }
+    let finNFe = 1, tpNF = 1, natOp = String(b.natOp || '').trim(), refNFe = null, intermed = null, modFrete = Number.isInteger(+b.modFrete) ? +b.modFrete : 9;
+    if (tipo === 'venda') {
+      natOp = natOp || 'VENDA DE MERCADORIA'; itens.forEach((i) => { if (!/^[56]1/.test(i.cfop)) i.cfop = '5102'; });
+      if (b.loja) { const [l] = await q('select coalesce(apelido, ml_user_id::text) apelido from lojas where ml_user_id=$1 and empresa_id=$2', [b.loja, emp.id]); if (l) { intermed = { id: l.apelido }; modFrete = 0; } }
+    } else if (tipo === 'devolucao') {
+      const [orig] = await q('select chave, empresa_id::text empresa, status from nfe where chave=$1', [soDig(b.ref_chave, 44)]);
+      if (!orig || orig.empresa !== String(emp.id) || orig.status !== 'autorizada') return { erro: 'A devolução precisa da nota de venda autorizada desta empresa.' };
+      refNFe = orig.chave; finNFe = 4; tpNF = 0; natOp = natOp || 'DEVOLUCAO DE VENDA'; modFrete = 9;
+      itens.forEach((i) => { i.cfop = '1202'; });
+    } else {
+      natOp = natOp || 'VENDA DE MERCADORIA';
+      if (soDig(b.ref_chave, 44).length === 44) { refNFe = soDig(b.ref_chave, 44); finNFe = Number(b.finNFe) === 4 ? 4 : 1; }
+      tpNF = Number(b.tpNF) === 0 ? 0 : 1;
+    }
+    if (regime === 'mei') { const ruim = itens.find((i) => !CFOP_MEI.includes(i.cfop) && !CFOP_MEI.includes(String(+i.cfop[0] + 1) + i.cfop.slice(1))); if (ruim) return { erro: `CFOP ${ruim.cfop} não é aceito para MEI.` }; }
+    if (tipo === 'venda' && b.pedido) {
+      const [ja] = await q(`select numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') and empresa_id=$2`, [String(b.pedido), emp.id]);
+      if (ja && !b.forcar) return { erro: `O pedido ${b.pedido} já tem a nota ${ja.numero}.`, duplicada: true };
+    }
+    // série e número
+    const usoSerie = tipo === 'devolucao' ? 'devolucao' : tipo === 'avulsa' ? 'avulsa' : 'venda';
+    const serie = b.serie !== undefined && b.serie !== '' ? Number(b.serie) : await serieParaUso(emp.id, amb, usoSerie);
+    if (serie === null || !Number.isInteger(serie) || serie < 0 || serie > 889) return { erro: 'Nenhuma série ativa para este tipo de nota. Cadastre em Séries.' };
+    const numero = await proximoNumero(emp.id, amb, serie);
+    const dest = { doc, xNome: String(dd.xNome || '').trim(), ie: soDig(dd.ie, 14), email: String(dd.email || '').trim().slice(0, 60), end: { ...de, UF: String(de.UF).toUpperCase(), cMun: soDig(de.cMun, 7) } };
+    if (dest.xNome.length < 2) return { erro: 'Nome do destinatário.' };
+    const nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete: Number(b.frete || 0), desconto: Number(b.desconto || 0), intermed, refNFe, modFrete,
+      infCpl: [b.infCpl, refNFe && tipo === 'devolucao' ? `Devolucao referente a NF-e ${refNFe}` : '', b.pedido ? `Pedido Mercado Livre ${b.pedido}` : ''].filter(Boolean).join(' | '), pag: b.pag };
+    const { chave, corpo, vNF } = montarNota(e, nota, numero, serie, amb);
+    const key = (await decifrar(cr.chave_cifrada)).toString('utf8');
+    const icp = (await cfg('sefaz_ca_pem')) || '';
+    const cred = { key, cert: cr.cadeia_pem, ca: icp ? [...tls.rootCertificates, icp] : undefined };
+    const nfeXml = assinarNFe(chave, corpo, key, cr.cadeia_pem);
+    const env = `<enviNFe xmlns="${NS}" versao="4.00"><idLote>${String(Date.now()).slice(-15)}</idLote><indSinc>1</indSinc>${nfeXml}</enviNFe>`;
+    const [reg] = await q(`insert into nfe(empresa_id, ambiente, serie, numero, chave, status, xml_enviado, criado_por, tipo, natop, finalidade, ref_chave, pedido_id, ml_user_id_loja, dest, itens, total)
+        values ($1,$2,$3,$4,$5,'enviando',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning id`,
+      [emp.id, amb, serie, numero, chave, nfeXml, u.uid, tipo, natOp, finNFe, refNFe, b.pedido ? String(b.pedido) : null, b.loja || null, JSON.stringify(dest), JSON.stringify(itens), vNF]);
+    let status, cStat, xMotivo, nProt;
+    try {
+      const r = await soap(SEFAZ_URL(amb, 'nfeautorizacao4'), envelope('NFeAutorizacao4', env), cred, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4/nfeAutorizacaoLote');
+      const prot = (r.corpo.match(/<infProt[\s\S]*?<\/infProt>/) || [''])[0];
+      cStat = tagXml(prot, 'cStat') || tagXml(r.corpo, 'cStat'); xMotivo = tagXml(prot, 'xMotivo') || tagXml(r.corpo, 'xMotivo'); nProt = tagXml(prot, 'nProt');
+      status = cStat === '100' ? 'autorizada' : 'rejeitada';
+      await q('update nfe set status=$1, cstat=$2, xmotivo=$3, protocolo=$4, xml_retorno=$5 where id=$6', [status, cStat, xMotivo, nProt, r.corpo.slice(0, 20000), reg.id]);
+    } catch (err) {
+      await q(`update nfe set status='erro', xmotivo=$1 where id=$2`, [String(err.code || err.message).slice(0, 200), reg.id]);
+      return { erro: 'Sem resposta da SEFAZ agora. A nota ficou registrada como "erro"; confira antes de emitir de novo.', id: String(reg.id) };
+    }
+    // estoque: venda autorizada dá saída; devolução autorizada dá entrada (no estoque da loja ligada)
+    let estoque = null;
+    if (status === 'autorizada' && b.mexer_estoque !== false) {
+      const [l] = b.loja ? await q('select estoque_id::text e from lojas where ml_user_id=$1', [b.loja]) : [null];
+      const eid = l?.e || (await q('select l.estoque_id::text e from lojas l where l.empresa_id=$1 and l.estoque_id is not null limit 1', [emp.id]))[0]?.e;
+      if (eid) {
+        const ja = b.pedido ? (await q(`select 1 from estoque_mov where estoque_id=$1 and origem='venda_ml' and documento=$2 and not cancelado limit 1`, [eid, String(b.pedido)])).length : 0;
+        if (!(tipo !== 'devolucao' && ja)) {
+          const res = [];
+          for (const i of itens) if (i.sku || i.cProd) {
+            const rr = await lancarEstoque(u, { estoque: eid, tipo: tpNF === 1 ? 'saida' : 'entrada', origem: tpNF === 1 ? 'nfe_saida' : 'devolucao_cliente', sku: i.sku || i.cProd, qtd: i.qtd, descricao: i.xProd, documento: chave, referencia: `NF ${numero}/${serie}` });
+            res.push(rr.erro ? `${i.sku || i.cProd}: ${rr.erro}` : null);
+          }
+          await q('update nfe set estoque_id=$1 where id=$2', [eid, reg.id]);
+          estoque = res.filter(Boolean).length ? 'com avisos: ' + res.filter(Boolean).join('; ') : 'lançado';
+        } else estoque = 'já baixado pelo pedido';
+      } else estoque = 'loja sem estoque vinculado';
+    }
+    return { id: String(reg.id), status, numero, serie, chave, cStat, xMotivo, protocolo: nProt, ambiente: amb, estoque };
+  },
+  async 'POST /api/nfe/cancelar'(u, url, req) {
+    const b = await req.json();
+    const [n] = await q('select id, empresa_id, ambiente, chave, protocolo, status, criado_em, estoque_id::text eid, itens, tipo, numero, serie from nfe where id=$1', [b.id]);
+    if (!n || !(await empresaDo(u.uid, n.empresa_id))) return { erro: 'Só o dono ou um sócio da empresa cancela nota.' };
+    if (n.status !== 'autorizada') return { erro: 'Só nota autorizada pode ser cancelada.' };
+    const just = semAcento(b.justificativa, 255);
+    if (just.length < 15) return { erro: 'Justificativa com pelo menos 15 caracteres.' };
+    const c = await certDaEmpresa(u.uid, n.empresa_id); if (!c || typeof c === 'string') return { erro: 'Certificado da empresa indisponível.' };
+    const cnpj = c.empresa.dados.cnpj, id = `ID110111${n.chave}01`;
+    const corpo = `${t('cOrgao', 35)}${t('tpAmb', n.ambiente)}${t('CNPJ', cnpj)}${t('chNFe', n.chave)}${t('dhEvento', dhSP())}${t('tpEvento', 110111)}${t('nSeqEvento', 1)}${t('verEvento', '1.00')}<detEvento versao="1.00">${t('descEvento', 'Cancelamento')}${t('nProt', n.protocolo)}${t('xJust', just)}</detEvento>`;
+    const evento = `<evento xmlns="${NS}" versao="1.00">${assinarBloco('infEvento', id, corpo, c.key, c.cert)}</evento>`;
+    const env = `<envEvento xmlns="${NS}" versao="1.00"><idLote>${String(Date.now()).slice(-15)}</idLote>${evento}</envEvento>`;
+    try {
+      const r = await soap(SEFAZ_URL(n.ambiente, 'nferecepcaoevento4'), envelope('NFeRecepcaoEvento4', env), c, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEvento');
+      const ret = (r.corpo.match(/<retEvento[\s\S]*?<\/retEvento>/) || [r.corpo])[0];
+      const cStat = tagXml(ret, 'cStat'), xMotivo = tagXml(ret, 'xMotivo'), nProt = tagXml(ret, 'nProt');
+      if (!['135', '155'].includes(cStat)) return { erro: `SEFAZ: ${cStat} — ${xMotivo}` };
+      await q(`update nfe set status='cancelada', cancelada_em=now(), protocolo_canc=$1, motivo_canc=$2, xml_evento=$3 where id=$4`, [nProt, just, evento + ret, n.id]);
+      // estorna o estoque que a nota tinha movimentado
+      if (n.eid) { const movs = await q(`select id from estoque_mov where estoque_id=$1 and documento=$2 and not cancelado`, [n.eid, n.chave]);
+        for (const m of movs) { await q('update estoque_mov set cancelado=true, editado_em=now(), editado_por=$2 where id=$1', [m.id, u.uid]); await q('insert into estoque_mov_hist (mov_id, acao, motivo, usuario_id) values ($1,$2,$3,$4)', [m.id, 'cancelar', 'nota cancelada: ' + just, u.uid]); }
+        for (const i of n.itens || []) await recalcularItem(n.eid, limpaSku(i.sku || i.cProd)); }
+      return { ok: true, cStat, xMotivo };
+    } catch (err) { return { erro: 'Sem resposta da SEFAZ: ' + String(err.code || err.message).slice(0, 120) }; }
+  },
+  async 'POST /api/nfe/inutilizar'(u, url, req) {
+    const b = await req.json();
+    if (!(await empresaDo(u.uid, b.empresa))) return { erro: 'Só o dono ou um sócio da empresa inutiliza numeração.' };
+    const amb = Number(b.ambiente) === 1 ? 1 : 2;
+    if (amb === 1 && !(await liberadoNf('nfe_producao_liberada'))) return { erro: 'Produção travada no Admin.' };
+    const serie = Number(b.serie), de = Number(b.de), ate = Number(b.ate || b.de);
+    if (!Number.isInteger(serie) || serie < 0 || serie > 889 || !(de > 0) || !(ate >= de) || ate - de > 9999) return { erro: 'Série e faixa de números inválidas.' };
+    const [usada] = await q(`select numero from nfe where empresa_id=$1 and ambiente=$2 and serie=$3 and numero between $4 and $5 and status in ('autorizada','cancelada','enviando') limit 1`, [b.empresa, amb, serie, de, ate]);
+    if (usada) return { erro: `A nota ${usada.numero} dessa faixa já foi usada; não pode ser inutilizada.` };
+    const just = semAcento(b.justificativa, 255);
+    if (just.length < 15) return { erro: 'Justificativa com pelo menos 15 caracteres.' };
+    const c = await certDaEmpresa(u.uid, b.empresa); if (!c || typeof c === 'string') return { erro: 'Certificado da empresa indisponível.' };
+    const cnpj = c.empresa.dados.cnpj, ano = dhSP().slice(2, 4);
+    const id = `ID35${ano}${cnpj}55${String(serie).padStart(3, '0')}${String(de).padStart(9, '0')}${String(ate).padStart(9, '0')}`;
+    const corpo = `${t('tpAmb', amb)}${t('xServ', 'INUTILIZAR')}${t('cUF', 35)}${t('ano', ano)}${t('CNPJ', cnpj)}${t('mod', 55)}${t('serie', serie)}${t('nNFIni', de)}${t('nNFFin', ate)}${t('xJust', just)}`;
+    const xml = `<inutNFe xmlns="${NS}" versao="4.00">${assinarBloco('infInut', id, corpo, c.key, c.cert)}</inutNFe>`;
+    const [reg] = await q(`insert into nfe_inutil (empresa_id, ambiente, serie, de, ate, motivo, status, criado_por) values ($1,$2,$3,$4,$5,$6,'enviando',$7) returning id`, [b.empresa, amb, serie, de, ate, just, u.uid]);
+    try {
+      const r = await soap(SEFAZ_URL(amb, 'nfeinutilizacao4'), envelope('NFeInutilizacao4', xml), c, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeInutilizacao4/nfeInutilizacaoNF');
+      const cStat = tagXml(r.corpo, 'cStat'), xMotivo = tagXml(r.corpo, 'xMotivo'), nProt = tagXml(r.corpo, 'nProt');
+      const ok = cStat === '102';
+      await q('update nfe_inutil set status=$1, cstat=$2, xmotivo=$3, protocolo=$4, xml_retorno=$5 where id=$6', [ok ? 'ok' : 'rejeitada', cStat, xMotivo, nProt, r.corpo.slice(0, 20000), reg.id]);
+      return ok ? { ok: true, cStat, xMotivo } : { erro: `SEFAZ: ${cStat} — ${xMotivo}` };
+    } catch (err) { await q(`update nfe_inutil set status='erro', xmotivo=$1 where id=$2`, [String(err.code || err.message).slice(0, 200), reg.id]); return { erro: 'Sem resposta da SEFAZ.' }; }
   },
   async 'POST /api/ml/conectar'(u) {
     // pedido de conexão com o ML: state de uso único, válido por 10 minutos, amarrado a quem está logado
