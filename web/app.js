@@ -441,8 +441,9 @@ const TELAS = {
     const cor = { concluido: 'ok', pendente: 'alerta', bloqueado: '', erro: 'erro', executando: 'alerta' };
     return `<div><h1>Fila e histórico</h1><div class="sub-titulo">Tudo que o sistema pediu ao ML e o que de fato foi feito.</div></div>
     <div class="grade2">
-    <div class="bloco"><h2>Fila</h2><div class="tabela"><table><thead><tr><th>#</th><th>Quando</th><th>Tipo</th><th>Referência</th><th>Status</th><th>HTTP</th></tr></thead><tbody>
-      ${f.map((j) => `<tr><td>${j.id}</td><td>${dt(j.criado_em)}</td><td>${esc(j.tipo)}</td><td>${esc(j.referencia)}</td><td><span class="pill ${cor[j.status] || ''}">${esc(j.status)}</span></td><td>${j.http_status ?? ''}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Fila vazia.</td></tr>'}
+    <div class="bloco"><h2>Fila</h2>${avisoFixo('__MFILA')}<div class="tabela"><table><thead><tr><th>#</th><th>Quando</th><th>Tipo</th><th>Referência</th><th>Status</th><th>HTTP</th><th></th></tr></thead><tbody>
+      ${f.map((j) => `<tr><td>${esc(j.id)}</td><td>${dt(j.criado_em)}</td><td>${esc(j.tipo)}</td><td>${esc(j.referencia)}</td><td><span class="pill ${cor[j.status] || ''}">${esc(j.status)}</span>${j.motivo ? `<br><small>${esc(j.motivo)}</small>` : ''}</td><td>${j.http_status ?? ''}</td>
+        <td>${j.status === 'bloqueado' && j.metodo !== 'GET' ? `<button class="btn" data-acao="fila-reenviar" data-id="${esc(j.id)}">Tentar de novo</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Fila vazia.</td></tr>'}
     </tbody></table></div></div>
     <div class="bloco"><h2>Histórico (auditoria)</h2><div class="tabela"><table><thead><tr><th>#</th><th>Quando</th><th>Origem</th><th>Ação</th><th>HTTP</th></tr></thead><tbody>
       ${h.map((a) => `<tr><td>${a.id}</td><td>${dt(a.em)}</td><td>${esc(a.origem)}</td><td>${esc(a.metodo)} ${esc(a.caminho)}</td><td>${a.http_status ?? ''}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Sem registros.</td></tr>'}
@@ -662,6 +663,11 @@ const TELAS = {
       ${r.parametros.map((x) => `<tr><td>${esc(x.nome)}<br><small>${esc(x.ajuda)}</small></td><td>${x.tipo === 'simnao' ? `<select id="par-${x.chave}"><option value="nao" ${x.valor !== 'sim' ? 'selected' : ''}>não</option><option value="sim" ${x.valor === 'sim' ? 'selected' : ''}>sim</option></select>` : `<input id="par-${x.chave}" inputmode="numeric" value="${esc(x.valor)}" size="5">`}</td>
         <td><button class="btn" data-acao="salvar-par" data-chave="${x.chave}">Salvar</button></td></tr>`).join('')}
     </tbody></table></div><div id="mpar"></div></div>
+    <div class="bloco"><h2>Travas por loja</h2><div class="sub-titulo">Escrita: o portal só cria ou altera anúncios de uma loja com a trava geral em “sim” e a escrita dessa loja ligada. Sincronização: só as lojas ligadas são lidas no Mercado Livre.</div>${avisoFixo('__MLOJA')}
+      <div class="tabela"><table><thead><tr><th>Loja</th><th>Escrita no ML</th><th>Sincronização (leitura)</th></tr></thead><tbody>
+      ${(r.lojas || []).map((x) => { const bt = (campo, ligado) => `<span class="pill ${ligado ? 'ok' : ''}">${ligado ? 'ligada' : 'desligada'}</span> <button class="btn" data-acao="loja-trava" data-campo="${campo}" data-valor="${ligado ? 0 : 1}" data-loja="${esc(x.id)}" data-nome="${esc(x.apelido)}">${ligado ? 'Desligar' : 'Ligar'}</button>`;
+        return `<tr><td>${esc(x.apelido)}</td><td>${bt('escrita', x.escrita)}</td><td>${bt('sincroniza', x.sincroniza)}</td></tr>`; }).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja conectada.</td></tr>'}
+    </tbody></table></div></div>
     <div class="bloco"><h2>Usuários</h2><div class="tabela"><table><thead><tr><th>#</th><th>E-mail</th><th>Nome</th><th>Lojas</th><th>Admin</th><th>Desde</th></tr></thead><tbody>
       ${r.usuarios.map((x) => `<tr><td>${x.id}</td><td>${esc(x.email)}</td><td>${esc(x.nome)}</td><td>${x.lojas}</td><td>${x.admin_sistema ? 'sim' : ''}</td><td>${dt(x.criado_em)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
@@ -1084,13 +1090,15 @@ const TELAS = {
     const lojas = (EU?.lojas || []).filter((x) => NIVEL[x.papel] >= 5);
     return `<div><h1>Cadastro via API</h1><div class="sub-titulo">Importe a mesma planilha de carga do ML (upload em massa). Cada linha vira um rascunho; ao enviar, o anúncio é criado e pausado na hora. Compatibilidade de autopeças é obrigatória: preencha depois de criado.</div></div>
     <div class="bloco"><h2>Importar planilha</h2><form id="fcarga" class="form-cert"><label>Planilha (.xlsx do ML)<input type="file" name="arq" accept=".xlsx" required></label>
-      <label>Categoria<input name="categoria" value="MLB191717" maxlength="12"></label><button class="btn primario">Ler e importar</button><div id="mcarga"></div></form></div>
+      <label>Categoria<input name="categoria" value="MLB191717" maxlength="12"></label><button class="btn primario">Ler e importar</button><div id="mcarga">${avisoFixo('__MCARGA')}</div></form></div>
     <div class="bloco"><h2>Rascunhos (${n(l.length)})</h2>
       ${lojas.length ? `<div class="acoes"><select id="rasc-loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select>
-      <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> todos</label></div><div id="mrasc"></div>` : ''}
-      <div class="tabela"><table><thead><tr><th></th><th>SKU</th><th>Título</th><th>Preço</th><th>Origem</th><th>Situação</th></tr></thead><tbody>
-      ${l.map((r) => `<tr><td>${r.job_id ? '' : `<input type="checkbox" class="rasc-sel" value="${esc(r.id)}">`}</td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td><small>${esc(r.grupo)}</small></td>
-        <td>${r.job_status ? pillStatus(r.job_status) : `<span class="pill">${esc(r.situacao)}</span>`}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhum rascunho. Importe a planilha de carga.</td></tr>'}
+      <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-reenviar">Tentar de novo (bloqueados)</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> todos</label></div><div id="mrasc">${avisoFixo('__MRASC')}</div>` : ''}
+      <div class="tabela"><table><thead><tr><th></th><th>SKU</th><th>Título</th><th>Preço</th><th>Estoque</th><th>Ficha</th><th>Fotos</th><th>Origem</th><th>Situação</th></tr></thead><tbody>
+      ${l.map((r) => `<tr><td>${!r.job_id || r.job_status === 'bloqueado' ? `<input type="checkbox" class="rasc-sel" value="${esc(r.id)}" ${r.job_id ? `data-job="${esc(r.job_id)}"` : ''}>` : ''}</td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td>${n(r.estoque ?? 0)}</td>
+        <td><small>${esc(r.marca || 'sem marca')} · peça ${esc(r.part_number || '—')}<br>${r.tipo === 'gold_pro' ? 'Premium' : 'Clássico'} · ${r.frete_gratis ? 'frete grátis' : 'frete pago'} · ${r.descricao_tam ? 'com descrição' : 'sem descrição'}</small></td>
+        <td>${/^https:\/\//.test(r.capa_url || '') ? `<img src="${esc(r.capa_url)}" alt="capa" loading="lazy" style="width:56px;height:56px;object-fit:cover;border-radius:8px;display:block">` : ''}<small>${n(r.fotos || 0)} foto(s)</small></td><td><small>${esc(r.grupo)}</small></td>
+        <td>${r.job_status ? pillStatus(r.job_status) : `<span class="pill">${esc(r.situacao)}</span>`}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum rascunho. Importe a planilha de carga.</td></tr>'}
     </tbody></table></div></div>`;
   },
   async massa() {
@@ -1662,6 +1670,19 @@ async function montarDanfe(id) {
 
 
 // ---------- ações das telas da fase 1 (sem onclick inline, por causa do CSP) ----------
+// Confirmação dentro da própria tela (no lugar da janela do navegador): devolve true/false.
+function confirmarTela(texto, rotulo = 'Confirmar') {
+  return new Promise((resolve) => {
+    document.getElementById('conf-tela')?.remove();
+    const fundo = document.createElement('div'); fundo.id = 'conf-tela';
+    fundo.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+    fundo.innerHTML = `<div role="dialog" aria-modal="true" style="background:#fff;border-radius:14px;max-width:440px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.3)">
+      <div style="font-size:15px;line-height:1.45;white-space:pre-line;margin-bottom:16px">${esc(texto)}</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="btn" data-conf="nao">Cancelar</button><button class="btn primario" data-conf="sim">${esc(rotulo)}</button></div></div>`;
+    fundo.addEventListener('click', (e) => { const b = e.target.closest('[data-conf]'); if (!b && e.target !== fundo) return; e.stopPropagation(); fundo.remove(); resolve(!!b && b.dataset.conf === 'sim'); });
+    document.body.appendChild(fundo); fundo.querySelector('[data-conf="sim"]').focus();
+  });
+}
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
 // ---------- financeiro: filtros, formulário, baixa, edição, exclusão, histórico e conciliação ----------
 function finFiltro(p) { window.__FINF = { ...(window.__FINF || {}), ...p }; rotear(); }
@@ -2106,7 +2127,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'devolver') { if (!confirm('Registrar a devolução completa deste empréstimo?')) return;
     const r = await api('/api/emprestimos/devolver', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) }); if (r.erro) alert(r.erro); rotear(); }
   if (a === 'salvar-par') { const k = b.dataset.chave; const v = document.getElementById('par-' + k).value;
-    if (k === 'fila_escrita_ativa' && v === 'sim' && !confirm('Isto libera o portal a ALTERAR anúncios no Mercado Livre. Confirma?')) return;
+    if (k === 'fila_escrita_ativa' && v === 'sim' && !(await confirmarTela('Isto libera o portal a ALTERAR anúncios no Mercado Livre. Confirma?', 'Liberar escrita'))) return;
     const r = await api('/api/admin/parametros', { method: 'POST', body: JSON.stringify({ chave: k, valor: v }) }); msg('mpar', r.erro || 'Salvo.', !r.erro); }
   if (a === 'pegar') { const f = document.getElementById('femp'); const qtd = prompt('Quantas peças pegar emprestado?', '1'); if (!qtd) return;
     const r = await api('/api/emprestimos', { method: 'POST', body: JSON.stringify({ de: b.dataset.de, para: f.para.value, sku: f.sku.value, qtd, referencia: 'pedido manual' }) });
@@ -2262,6 +2283,8 @@ const https = (u) => String(u || '').replace(/^http:\/\//, 'https://');
 const ST = { active: ['ativo', 'ok'], paused: ['pausado', 'alerta'], closed: ['finalizado', ''], under_review: ['em revisão', 'erro'], inactive: ['inativo', 'erro'], paid: ['pago', 'ok'], cancelled: ['cancelado', 'erro'],
   confirmed: ['confirmado', 'alerta'], ok: ['enviado', 'ok'], pendente: ['na fila', 'alerta'], bloqueado: ['bloqueado (trava)', ''], erro: ['erro', 'erro'], executando: ['enviando', 'alerta'], autorizada: ['autorizada', 'ok'], rejeitada: ['rejeitada', 'erro'],
   opened: ['aberta', 'erro'], closed_claim: ['fechada', ''] };
+// mensagem que continua na tela depois de redesenhar (guardada em window e mostrada uma vez)
+const avisoFixo = (chave) => { const m = window[chave]; if (!m) return ''; window[chave] = null; return `<div class="aviso ${m.ok ? 'ok' : ''}">${esc(m.t)}</div>`; };
 const pillStatus = (s) => { const [t, c] = ST[s] || [s, '']; return `<span class="pill ${c}">${esc(t)}</span>`; };
 const semDados = () => '<small>Os dados chegam pela fila de sincronização; veja “Anúncios” para o andamento.</small>';
 const filtroDias = (d) => `<div class="bloco filtros"><label>Período <select id="sel-dias">${[7, 30, 90, 180, 365].map((x) => `<option value="${x}" ${x === d ? 'selected' : ''}>${x} dias</option>`).join('')}</select></label></div>`;
@@ -2446,7 +2469,7 @@ document.addEventListener('submit', async (ev) => {
     await enviar('/api/produtos', { itens }, 'mncm'); }
   if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('.massa-sel:checked')].map((c) => c.value);
     if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
-    if (!confirm(`Colocar ${itens.length} alteração(ões) na fila?`)) return;
+    if (!(await confirmarTela(`Colocar ${itens.length} alteração(ões) na fila?`))) return;
     await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
   if (id === 'fcarga') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
     msg('mcarga', 'Lendo a planilha…', true);
@@ -2454,7 +2477,7 @@ document.addEventListener('submit', async (ev) => {
     if (!linhas.length) return msg('mcarga', 'Nenhuma linha de anúncio encontrada (esperado o modelo de carga do ML).');
     const r = await api('/api/rascunhos/importar', { method: 'POST', body: JSON.stringify({ linhas, categoria: f.categoria.value, arquivo: arq.name }) });
     if (r.erro) return msg('mcarga', r.erro);
-    msg('mcarga', `${r.importados} rascunho(s) importados.${r.erros.length ? ' Com problema: ' + r.erros.join('; ') : ''}`, true); setTimeout(rotear, 1500); }
+    window.__MCARGA = { t: `Importação realizada com sucesso: ${r.importados} rascunho(s) da planilha ${arq.name}.${r.erros.length ? ' Linhas com problema (não importadas): ' + r.erros.join('; ') : ' Nenhuma linha com problema.'}`, ok: !r.erros.length }; rotear(); }
   if (id === 'fcvcopiar') { ev.preventDefault(); const d = await consultar('compat', { item: f.item.value }, 'mcvcop'); if (!d) return;
     const prods = (d.products || []).filter((p) => p.catalog_product_id || (p.id && /^MLB/.test(p.id)));
     const o = cvLista(); let k = 0, cat = 0;
@@ -2542,20 +2565,36 @@ document.addEventListener('click', async (ev) => {
   if (a === 'cv-add' || a === 'cv-add-todas') { const R = window.__CVR || [], o = cvLista();
     [...document.querySelectorAll('.cv-r')].filter((x) => a === 'cv-add-todas' || x.checked).forEach((x) => { const p = R[Number(x.value)]; if (p) o[p.id] = cvNome(p); }); cvSalvar(o); }
   if (a === 'cv-tirar') { const o = cvLista(); delete o[b.dataset.id]; cvSalvar(o); }
-  if (a === 'cv-limpar' && confirm('Limpar a lista de veículos?')) cvSalvar({});
+  if (a === 'cv-limpar' && (await confirmarTela('Limpar a lista de veículos?', 'Limpar'))) cvSalvar({});
   if (a === 'cmp-todos') document.querySelectorAll('.cmp-sel').forEach((x) => { x.checked = true; });
   if (a === 'cv-aplicar') { const itens = [...document.querySelectorAll('.cmp-sel:checked')].map((x) => x.value), prods = Object.keys(cvLista());
     if (!itens.length || !prods.length) return msg('mcvapl', 'Marque os anúncios e monte a lista de veículos.');
-    if (!confirm(`Aplicar ${prods.length} veículo(s) em ${itens.length} anúncio(s) no Mercado Livre?`)) return;
+    if (!(await confirmarTela(`Aplicar ${prods.length} veículo(s) em ${itens.length} anúncio(s) no Mercado Livre?`, 'Aplicar'))) return;
     const r = await api('/api/compat/aplicar', { method: 'POST', body: JSON.stringify({ itens, produtos: prods, nota: document.getElementById('cv-nota').value }) });
     if (r.erro) return msg('mcvapl', r.erro); msg('mcvapl', r.aviso, true); }
   if (a === 'qual-atualizar') { b.disabled = true; const x = await api('/api/qualidade/atualizar', { method: 'POST', body: JSON.stringify({ item: b.dataset.id }) }); b.textContent = x.erro ? 'Erro' : 'Na fila'; if (x.erro) alert(x.erro); }
   if (a === 'dre-aj-excluir' && confirm('Excluir este ajuste? Ele sai da DRE e fica no registro.')) { const x = await api('/api/dre/ajuste', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, excluir: true }) }); if (x.erro) alert(x.erro); rotear(); }
   if (a === 'apagar-custo' && confirm('Apagar este lançamento?')) { await api('/api/custos', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
-  if (a === 'rasc-enviar' || a === 'rasc-apagar') { const ids = [...document.querySelectorAll('.rasc-sel:checked')].map((c) => c.value); if (!ids.length) return msg('mrasc', 'Marque os rascunhos.');
-    if (a === 'rasc-apagar') { if (!confirm(`Apagar ${ids.length} rascunho(s)?`)) return; await api('/api/rascunhos/apagar', { method: 'POST', body: JSON.stringify({ ids }) }); return rotear(); }
-    if (!confirm(`Enviar ${ids.length} anúncio(s) para a fila de criação? Cada um é criado e pausado em seguida.`)) return;
-    const r = await api('/api/rascunhos/enviar', { method: 'POST', body: JSON.stringify({ ids, loja: document.getElementById('rasc-loja').value }) }); msg('mrasc', r.erro || `${r.enviados} na fila. ${r.aviso}`, !r.erro); }
+  if (a === 'rasc-enviar' || a === 'rasc-apagar' || a === 'rasc-reenviar') { const marc = [...document.querySelectorAll('.rasc-sel:checked')];
+    if (!marc.length) return msg('mrasc', 'Marque os rascunhos.');
+    const ids = marc.map((c) => c.value), novos = marc.filter((c) => !c.dataset.job).map((c) => c.value), jobs = marc.filter((c) => c.dataset.job).map((c) => c.dataset.job);
+    const fica = (t, ok) => { window.__MRASC = { t, ok }; return rotear(); };
+    if (a === 'rasc-apagar') { if (!(await confirmarTela(`Apagar ${ids.length} rascunho(s)?`, 'Apagar'))) return;
+      const r = await api('/api/rascunhos/apagar', { method: 'POST', body: JSON.stringify({ ids }) }); return fica(r.erro || `${r.apagados} rascunho(s) apagado(s).`, !r.erro); }
+    if (a === 'rasc-reenviar') { if (!jobs.length) return msg('mrasc', 'Marque rascunhos com envio bloqueado.');
+      if (!(await confirmarTela(`Tentar de novo o envio de ${jobs.length} anúncio(s)? Cada um é criado no Mercado Livre e pausado em seguida.`, 'Tentar de novo'))) return;
+      const r = await api('/api/fila/reenviar', { method: 'POST', body: JSON.stringify({ ids: jobs }) }); return fica(r.erro || `${r.reenviados} envio(s) de volta para a fila.`, !r.erro); }
+    if (!novos.length) return msg('mrasc', 'Os marcados já foram enviados. Para os bloqueados, use "Tentar de novo".');
+    if (!(await confirmarTela(`Enviar ${novos.length} anúncio(s) para a fila de criação? Cada um é criado no Mercado Livre e pausado em seguida.`, 'Enviar'))) return;
+    const r = await api('/api/rascunhos/enviar', { method: 'POST', body: JSON.stringify({ ids: novos, loja: document.getElementById('rasc-loja').value }) });
+    return fica(r.erro || `${r.enviados} anúncio(s) enviado(s). ${r.aviso}`, !r.erro && !r.travado); }
+  if (a === 'fila-reenviar') { if (!(await confirmarTela('Tentar de novo este envio bloqueado?', 'Tentar de novo'))) return;
+    const r = await api('/api/fila/reenviar', { method: 'POST', body: JSON.stringify({ ids: [b.dataset.id] }) }); window.__MFILA = { t: r.erro || 'Envio de volta para a fila.', ok: !r.erro }; return rotear(); }
+  if (a === 'loja-trava') { const liga = b.dataset.valor === '1', campo = b.dataset.campo, nome = b.dataset.nome;
+    const txt = campo === 'escrita' ? (liga ? `Liberar a ESCRITA no Mercado Livre para a loja ${nome}? O portal passa a poder criar e alterar anúncios dela.` : `Desligar a escrita da loja ${nome}?`)
+      : (liga ? `Ligar a sincronização (leitura) da loja ${nome}?` : `Desligar a sincronização da loja ${nome}? O portal para de ler os dados dela.`);
+    if (!(await confirmarTela(txt, liga ? 'Ligar' : 'Desligar'))) return;
+    const r = await api('/api/admin/loja', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja, [campo]: liga }) }); window.__MLOJA = { t: r.erro || 'Salvo.', ok: !r.erro }; return rotear(); }
   if (a === 'ir-raiox') { window.__RAIOX = b.dataset.id; }
   if (a === 'raiox-atualizar') { window.__RAIOX = b.dataset.id; raioX(b.dataset.id, true); }
   if (a === 'consultar-promo') { const d = await consultar('promocoes', {}, 'rpromo'); if (!d) return; const l = d.results || d || [];

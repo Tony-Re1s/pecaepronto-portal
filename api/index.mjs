@@ -734,6 +734,14 @@ async function donosDo(uid, min) {
   const r = await q(`select distinct l.dono_id::text id from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 and ${NIVEL_SQL} >= $2 order by 1`, [uid, min]);
   return r.map((x) => x.id);
 }
+// diz, em português, qual trava de escrita está desligada para essas lojas ('' = tudo liberado)
+async function travasDesligadas(lojas) {
+  const partes = [];
+  if ((await cfg('fila_escrita_ativa')) !== 'sim') partes.push('a trava geral de escrita está desligada');
+  const t = await q(`select coalesce(apelido, ml_user_id::text) n from lojas where ml_user_id = any($1::bigint[]) and not coalesce(escrita_ativa,false)`, ['{' + lojas.map((x) => String(x).replace(/\D/g, '') || '0').join(',') + '}']);
+  if (t.length) partes.push('a escrita da loja ' + t.map((x) => x.n).join(', ') + ' está desligada');
+  return partes.length ? partes.join(' e ') + ' (ligue no Admin).' : '';
+}
 async function lojasSyncPortal() { return String((await cfg('sync_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); }
 // custo unitário por SKU: PP-BP-0051_Gol… → PP-BP-0051 → código do fornecedor → custo; também SKU = código, de-para (sku_mapa) e kits
 async function custoPorSku(lista, detalhe = false) {
@@ -857,8 +865,21 @@ const ROTAS = {
   },
   async 'GET /api/fila'(u) {
     const ids = (await lojasDo(u.uid, u.loja)).map((l) => l.id);
-    return q(`select id, criado_em, tipo, referencia, metodo, status, tentativas, http_status, concluido_em
+    return q(`select id::text id, criado_em, tipo, referencia, metodo, status, tentativas, http_status, concluido_em, case when status='bloqueado' then left(resposta, 120) end motivo
               from ml_jobs where ml_user_id = any($1::bigint[]) order by id desc limit 100`, [ids]);
+  },
+  async 'POST /api/fila/reenviar'(u, url, req) {
+    // devolve para a fila o que ficou bloqueado pela trava; só anda se as duas travas (geral e da loja) estiverem ligadas
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 5);
+    const sel = (Array.isArray(b.ids) ? b.ids : []).map((x) => String(x)).filter((x) => /^\d{1,18}$/.test(x)).slice(0, 500);
+    if (!sel.length) return { erro: 'Escolha o que tentar de novo.' };
+    const jobs = await q(`select id::text id, ml_user_id::text loja from ml_jobs where id = any($1::bigint[]) and ml_user_id = any($2::bigint[]) and status='bloqueado'`, ['{' + sel.join(',') + '}', ids]);
+    if (!jobs.length) return { erro: 'Nada bloqueado nessa seleção (só dono/sócio da loja reenvia).' };
+    const falta = await travasDesligadas([...new Set(jobs.map((j) => j.loja))]);
+    if (falta) return { erro: 'Ainda não dá para reenviar: ' + falta };
+    await q(`update ml_jobs set status='pendente', resposta=null, http_status=null, tentativas=0, tentar_apos=null, iniciado_em=null, concluido_em=null where id = any($1::bigint[]) and status='bloqueado'`, ['{' + jobs.map((j) => j.id).join(',') + '}']);
+    return { ok: true, reenviados: jobs.length };
   },
   async 'GET /api/historico'(u) {
     const ids = (await lojasDo(u.uid, u.loja)).map((l) => l.id);
@@ -1875,7 +1896,23 @@ const ROTAS = {
     const chaves = Object.keys(PARAMS);
     const r = await q('select chave, valor from app_config where chave = any($1::text[])', ['{' + chaves.join(',') + '}']);
     const usuarios = await q(`select us.id::text id, us.email, us.nome, us.admin_sistema, us.criado_em, (select count(*)::int from acessos a where a.usuario_id=us.id) lojas from usuarios us order by us.id`);
-    return { parametros: chaves.map((k) => ({ chave: k, ...PARAMS[k], valor: r.find((x) => x.chave === k)?.valor ?? PARAMS[k].padrao })), usuarios };
+    const sinc = await lojasSyncPortal();
+    const lojas = (await q(`select ml_user_id::text id, coalesce(apelido, 'Loja ' || ml_user_id) apelido, coalesce(escrita_ativa,false) escrita from lojas where desconectada_em is null order by apelido`)).map((l) => ({ ...l, sincroniza: sinc.includes(l.id) }));
+    return { parametros: chaves.map((k) => ({ chave: k, ...PARAMS[k], valor: r.find((x) => x.chave === k)?.valor ?? PARAMS[k].padrao })), usuarios, lojas };
+  },
+  async 'POST /api/admin/loja'(u, url, req) {
+    // travas por loja: escrita no ML (lojas.escrita_ativa) e leitura/sincronização (app_config.sync_lojas)
+    if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
+    const b = await req.json().catch(() => ({}));
+    const [loja] = await q(`select ml_user_id::text id from lojas where ml_user_id::text=$1 and desconectada_em is null`, [String(b.loja || '')]);
+    if (!loja) return { erro: 'Loja não encontrada.' };
+    if (typeof b.escrita === 'boolean') await q('update lojas set escrita_ativa=$1 where ml_user_id=$2', [b.escrita, loja.id]);
+    if (typeof b.sincroniza === 'boolean') {
+      const atual = (await lojasSyncPortal()).filter((x) => x !== loja.id);
+      if (b.sincroniza) atual.push(loja.id);
+      await q(`insert into app_config (chave, valor) values ('sync_lojas',$1) on conflict (chave) do update set valor=excluded.valor`, [atual.join(',')]);
+    }
+    return { ok: true };
   },
   async 'POST /api/admin/parametros'(u, url, req) {
     if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
@@ -2176,7 +2213,12 @@ Responda só com o texto da resposta.`;
   },
   async 'GET /api/rascunhos'(u) {
     const donos = await donosDo(u.uid, 3);
-    return q(`select id::text id, sku, titulo, preco, grupo, capa, situacao, job_id::text job_id, (select status from ml_jobs j where j.id=r.job_id) job_status from rascunhos r where dono_id = any($1::bigint[]) order by grupo, sku limit 2000`, [donos]);
+    return q(`select id::text id, sku, titulo, preco, grupo, capa, situacao, job_id::text job_id, (select status from ml_jobs j where j.id=r.job_id) job_status,
+        (corpo->>'available_quantity')::int estoque, corpo->>'listing_type_id' tipo, jsonb_array_length(coalesce(corpo->'pictures','[]'::jsonb)) fotos, corpo->'pictures'->0->>'source' capa_url,
+        length(coalesce(corpo->'description'->>'plain_text','')) descricao_tam, (corpo->'shipping'->>'free_shipping')::boolean frete_gratis,
+        (select a->>'value_name' from jsonb_array_elements(corpo->'attributes') a where a->>'id'='BRAND') marca,
+        (select a->>'value_name' from jsonb_array_elements(corpo->'attributes') a where a->>'id'='PART_NUMBER') part_number
+        from rascunhos r where dono_id = any($1::bigint[]) order by grupo, sku limit 2000`, [donos]);
   },
   async 'POST /api/rascunhos/importar'(u, url, req) {
     // linhas lidas no navegador da planilha de carga do ML (mesmo arquivo do upload em massa); o corpo do anúncio é montado aqui
@@ -2188,7 +2230,7 @@ Responda só com o texto da resposta.`;
     const cat = /^MLB\d{3,9}$/.test(String(b.categoria || '')) ? b.categoria : 'MLB191717';
     let n = 0; const erros = [];
     for (const l of linhas) {
-      const sku = limpaSku(l.sku), titulo = String(l.titulo || '').trim().slice(0, 200), preco = numQtd(l.preco);
+      const sku = String(l.sku || '').trim().slice(0, 60), titulo = String(l.titulo || '').trim().slice(0, 200), preco = numQtd(l.preco); // SKU fica como está na planilha (maiúsculas e minúsculas)
       if (!sku || !titulo || !(preco > 0)) { erros.push((sku || titulo || '?') + ': falta SKU, título ou preço'); continue; }
       const fotos = String(l.fotos || '').split(/[,;\s]+/).filter((x) => /^https:\/\//.test(x)).slice(0, 12);
       if (!fotos.length) { erros.push(sku + ': sem foto'); continue; }
@@ -2214,7 +2256,11 @@ Responda só com o texto da resposta.`;
   async 'POST /api/rascunhos/apagar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
     const donos = await donosDo(u.uid, 5);
-    const r = await q(`delete from rascunhos where id = any($1::bigint[]) and dono_id = any($2::bigint[]) and job_id is null returning 1`, [Array.isArray(b.ids) ? b.ids.slice(0, 2000) : [], donos]);
+    // apaga rascunho que ainda não foi enviado ou cujo envio ficou bloqueado pela trava (o envio bloqueado é cancelado junto)
+    const r = await q(`delete from rascunhos r where id = any($1::bigint[]) and dono_id = any($2::bigint[])
+        and (job_id is null or exists (select 1 from ml_jobs j where j.id=r.job_id and j.status='bloqueado')) returning job_id`, [Array.isArray(b.ids) ? b.ids.slice(0, 2000) : [], donos]);
+    const jobs = r.map((x) => x.job_id).filter(Boolean);
+    if (jobs.length) await q(`update ml_jobs set status='cancelado', resposta='rascunho apagado', concluido_em=now() where id = any($1::bigint[]) and status='bloqueado'`, ['{' + jobs.join(',') + '}']);
     return { ok: true, apagados: r.length };
   },
   async 'POST /api/rascunhos/enviar'(u, url, req) {
@@ -2230,7 +2276,8 @@ Responda só com o texto da resposta.`;
       const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('criar_pausado',$1,'POST','/items',$2::jsonb,'pendente',$3,$4) returning id`, [r.sku, JSON.stringify(r.corpo), loja, u.uid]);
       await q(`update rascunhos set job_id=$1, situacao='na fila' where id=$2`, [j.id, r.id]); n++;
     }
-    return { ok: true, enviados: n, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila: cada anúncio é criado e pausado em seguida.' : 'Na fila, mas a trava de escrita está desligada: nada é criado até liberar no Admin.' };
+    const falta = await travasDesligadas([loja]);
+    return { ok: true, enviados: n, travado: !!falta, aviso: falta ? 'Guardado na fila, mas nada é criado no Mercado Livre agora: ' + falta + ' Depois de ligar, use "Tentar de novo" em Fila e histórico.' : 'Na fila: cada anúncio é criado e pausado em seguida.' };
   },
   // infrações e qualidade: o que o portal deduz do anúncio + o que o próprio ML informa (moderação com motivo e correção, infrações, /performance)
   async 'GET /api/qualidade'(u) {
