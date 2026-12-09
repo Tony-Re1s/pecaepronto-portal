@@ -1138,6 +1138,8 @@ const TELAS = {
         <form id="fcvcolar" class="form-cert"><label>Colar códigos de veículo do catálogo (MLB…), separados por vírgula, espaço ou linha<textarea name="ids" rows="3" placeholder="MLB7425387, MLB7424484"></textarea></label><button class="btn">Adicionar à lista</button></form><div id="mcvcol"></div>
         <label class="chave"><span>Nota para todos (opcional)</span><input id="cv-nota" maxlength="500" placeholder="ex.: só 4 portas"></label>
         <button class="btn" type="button" data-acao="cv-limpar">Limpar lista</button></div></div>
+    <div class="bloco"><h2>Catálogo de veículos (dicionário)</h2><div class="sub-titulo">Carrega do Mercado Livre, uma única vez, todas as versões dos modelos listados e guarda no portal. Uma linha por modelo, com o código da marca e o do modelo separados por ponto e vírgula. Linha só com o código da marca carrega a lista de modelos dela. O que já está guardado não é consultado de novo.</div>
+      <form id="fveicarga" class="form-cert"><label>Marcas e modelos<textarea name="linhas" rows="4" placeholder="58955;389419"></textarea></label><button class="btn primario">Carregar catálogo</button></form><div id="mveicarga"></div></div>
     <div class="bloco"><h2>3. Anúncios</h2>
       <div class="filtros"><label>Mostrar<select id="cmp-tipo">${[['sem', 'sem compatibilidade'], ['inc', 'obrigatória faltando'], ['sug', 'com sugestões do ML'], ['pos', 'posição faltando'], ['com', 'com compatibilidade'], ['todos', 'todos']].map(([v, t]) => `<option value="${v}" ${f.tipo === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>Buscar<input id="cmp-busca" value="${esc(f.busca)}" placeholder="título, MLB ou SKU (Enter)"></label>
@@ -2484,6 +2486,19 @@ document.addEventListener('submit', async (ev) => {
     const o = cvLista(); let k = 0, cat = 0;
     for (const p of d.products || []) { const id = p.catalog_product_id || null; if (!id) { cat++; continue; } o[id] = p.catalog_product_name || p.name || id; k++; }
     cvSalvar(o); msg('mcvcop', `${k} veículo(s) copiados para a lista.${cat ? ` ${cat} do catálogo do ML não podem ser copiados.` : ''}`, true); }
+  if (id === 'fveicarga') { ev.preventDefault(); const marcas = [], modelos = [];
+    for (const l of String(f.linhas.value || '').split(/\n/)) { const p = l.split(/[;,\t ]+/).map((x) => x.trim()).filter((x) => /^\d{1,12}$/.test(x)); if (p.length >= 2) modelos.push({ marca: p[0], modelo: p[1] }); else if (p.length === 1) marcas.push(p[0]); }
+    if (!marcas.length && !modelos.length) return msg('mveicarga', 'Informe ao menos uma linha com códigos.');
+    for (let k = 0; k < 400; k++) {
+      const r = await api('/api/veiculos/carga', { method: 'POST', body: JSON.stringify({ marcas, modelos }) });
+      if (!document.getElementById('mveicarga')) return;
+      if (r.erro) return msg('mveicarga', r.erro);
+      const mc = (r.modelos || []).filter((x) => x.paginas && x.prontas >= x.paginas).length, pg = (r.modelos || []).reduce((t, x) => t + (x.prontas || 0), 0), pt = (r.modelos || []).reduce((t, x) => t + (x.paginas || 1), 0), bc = (r.marcas || []).filter((x) => x.modelos != null).length;
+      const fim = !r.novos && !r.na_fila;
+      msg('mveicarga', `${fim ? 'Terminado' : 'Carregando'}. Marcas: ${bc} de ${(r.marcas || []).length}. Modelos completos: ${mc} de ${(r.modelos || []).length}. Páginas guardadas: ${pg} de ${pt}${(r.modelos || []).some((x) => !x.paginas) ? ' (total ainda parcial)' : ''}. Na fila: ${r.na_fila}. Com falha: ${r.falhas}.`, fim && !r.falhas);
+      if (fim) return;
+      await new Promise((ok) => setTimeout(ok, 20000));
+    } }
   if (id === 'fcvcolar') { ev.preventDefault(); const ids = [...new Set(String(f.ids.value || '').toUpperCase().match(/MLB\d{4,14}/g) || [])];
     if (!ids.length) return msg('mcvcol', 'Nenhum código de veículo encontrado no texto.');
     const o = cvLista(); let k = 0; for (const x of ids) { if (!o[x]) { o[x] = x; k++; } }
