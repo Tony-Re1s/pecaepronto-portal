@@ -663,10 +663,10 @@ const TELAS = {
       ${r.parametros.map((x) => `<tr><td>${esc(x.nome)}<br><small>${esc(x.ajuda)}</small></td><td>${x.tipo === 'simnao' ? `<select id="par-${x.chave}"><option value="nao" ${x.valor !== 'sim' ? 'selected' : ''}>não</option><option value="sim" ${x.valor === 'sim' ? 'selected' : ''}>sim</option></select>` : `<input id="par-${x.chave}" inputmode="numeric" value="${esc(x.valor)}" size="5">`}</td>
         <td><button class="btn" data-acao="salvar-par" data-chave="${x.chave}">Salvar</button></td></tr>`).join('')}
     </tbody></table></div><div id="mpar"></div></div>
-    <div class="bloco"><h2>Travas por loja</h2><div class="sub-titulo">Escrita: o portal só cria ou altera anúncios de uma loja com a trava geral em “sim” e a escrita dessa loja ligada. Sincronização: só as lojas ligadas são lidas no Mercado Livre.</div>${avisoFixo('__MLOJA')}
-      <div class="tabela"><table><thead><tr><th>Loja</th><th>Escrita no ML</th><th>Sincronização (leitura)</th></tr></thead><tbody>
+    <div class="bloco"><h2>Travas por loja</h2><div class="sub-titulo">Escrita: o portal só cria ou altera anúncios de uma loja com a trava geral em “sim” e a escrita dessa loja ligada. Sincronização: só as lojas ligadas são lidas sozinhas pelo portal, de tempos em tempos. Consulta manual: deixa consultar um anúncio ou o catálogo de veículos quando alguém clica, uma consulta por clique, mesmo com a sincronização desligada.</div>${avisoFixo('__MLOJA')}
+      <div class="tabela"><table><thead><tr><th>Loja</th><th>Escrita no ML</th><th>Sincronização (leitura automática)</th><th>Consulta manual</th></tr></thead><tbody>
       ${(r.lojas || []).map((x) => { const bt = (campo, ligado) => `<span class="pill ${ligado ? 'ok' : ''}">${ligado ? 'ligada' : 'desligada'}</span> <button class="btn" data-acao="loja-trava" data-campo="${campo}" data-valor="${ligado ? 0 : 1}" data-loja="${esc(x.id)}" data-nome="${esc(x.apelido)}">${ligado ? 'Desligar' : 'Ligar'}</button>`;
-        return `<tr><td>${esc(x.apelido)}</td><td>${bt('escrita', x.escrita)}</td><td>${bt('sincroniza', x.sincroniza)}</td></tr>`; }).join('') || '<tr><td colspan="3" class="vazio">Nenhuma loja conectada.</td></tr>'}
+        return `<tr><td>${esc(x.apelido)}</td><td>${bt('escrita', x.escrita)}</td><td>${bt('sincroniza', x.sincroniza)}</td><td>${bt('consulta', x.consulta)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="vazio">Nenhuma loja conectada.</td></tr>'}
     </tbody></table></div></div>
     <div class="bloco"><h2>Usuários</h2><div class="tabela"><table><thead><tr><th>#</th><th>E-mail</th><th>Nome</th><th>Lojas</th><th>Admin</th><th>Desde</th></tr></thead><tbody>
       ${r.usuarios.map((x) => `<tr><td>${x.id}</td><td>${esc(x.email)}</td><td>${esc(x.nome)}</td><td>${x.lojas}</td><td>${x.admin_sistema ? 'sim' : ''}</td><td>${dt(x.criado_em)}</td></tr>`).join('')}
@@ -2592,6 +2592,7 @@ document.addEventListener('click', async (ev) => {
     const r = await api('/api/fila/reenviar', { method: 'POST', body: JSON.stringify({ ids: [b.dataset.id] }) }); window.__MFILA = { t: r.erro || 'Envio de volta para a fila.', ok: !r.erro }; return rotear(); }
   if (a === 'loja-trava') { const liga = b.dataset.valor === '1', campo = b.dataset.campo, nome = b.dataset.nome;
     const txt = campo === 'escrita' ? (liga ? `Liberar a ESCRITA no Mercado Livre para a loja ${nome}? O portal passa a poder criar e alterar anúncios dela.` : `Desligar a escrita da loja ${nome}?`)
+      : campo === 'consulta' ? (liga ? `Ligar a consulta manual da loja ${nome}? O portal só consulta o Mercado Livre quando alguém clicar em consultar.` : `Desligar a consulta manual da loja ${nome}?`)
       : (liga ? `Ligar a sincronização (leitura) da loja ${nome}?` : `Desligar a sincronização da loja ${nome}? O portal para de ler os dados dela.`);
     if (!(await confirmarTela(txt, liga ? 'Ligar' : 'Desligar'))) return;
     const r = await api('/api/admin/loja', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja, [campo]: liga }) }); window.__MLOJA = { t: r.erro || 'Salvo.', ok: !r.erro }; return rotear(); }
