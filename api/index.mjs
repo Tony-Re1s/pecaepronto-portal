@@ -2432,12 +2432,15 @@ Responda só com o texto da resposta.`;
     const vistos = new Set();
     for (const x of (b.modelos || []).slice(0, 400)) {
       const ma = idv(x.marca), mo = idv(x.modelo); if (!ma || !mo || vistos.has(ma + ';' + mo)) continue; vistos.add(ma + ';' + mo);
-      const corpo = (offset, limit = 50) => ({ domain_id: DOM, site_id: 'MLB', limit, offset, known_attributes: [{ id: 'BRAND', value_ids: [ma] }, { id: 'MODEL', value_ids: [mo] }], sort: { attribute_id: 'VEHICLE_YEAR', order: 'desc' } });
+      // o ML ignora limit/offset no corpo desta busca e pagina pela query string; a primeira página (sem query) já guardada continua valendo
       const CH = '/catalog_compatibilities/products_search/chunks';
+      const filtro = { known_attributes: [{ id: 'BRAND', value_ids: [ma] }, { id: 'MODEL', value_ids: [mo] }], sort: { attribute_id: 'VEHICLE_YEAR', order: 'desc' } };
+      const req1 = (off, lim) => (off === 0 && lim === 50 ? [CH, { domain_id: DOM, site_id: 'MLB', limit: 50, offset: 0, ...filtro }] : [`${CH}?limit=${lim}&offset=${off}`, { domain_id: DOM, site_id: 'MLB', ...filtro }]);
       // faixa de 50 versões a partir de "off": inteira, ou em duas metades de 25 quando a inteira chegou cortada
       const pagina = async (off) => {
-        if (!cortadas.has('veic:' + CH + ':' + JSON.stringify(corpo(off)))) return pedir(CH, corpo(off));
-        const m1 = await pedir(CH, corpo(off, 25)), m2 = await pedir(CH, corpo(off + 25, 25));
+        const [c, k] = req1(off, 50);
+        if (!cortadas.has('veic:' + c + ':' + JSON.stringify(k))) return pedir(c, k);
+        const m1 = await pedir(...req1(off, 25)), m2 = await pedir(...req1(off + 25, 25));
         return m1 != null && m2 != null ? m1 : null;
       };
       const d0 = await pagina(0);
