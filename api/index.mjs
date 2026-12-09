@@ -2393,6 +2393,40 @@ Responda só com o texto da resposta.`;
         (select max(j.concluido_em) from ml_jobs j where j.tipo='compat_aplicar' and j.referencia = i.id and j.status='ok') aplicado_em
         from ml_itens i where i.ml_user_id = any($1::bigint[]) order by incompleta desc, sugestoes desc, compat, i.vendidos desc nulls last, i.titulo limit 5000`, [ids]);
   },
+  // exclusão em massa de anúncios no ML, uma loja por vez: encerra (status closed) e depois apaga (deleted true), como manda a documentação.
+  // Só admin que é dono da loja. "simular" só conta. Cada chamada registra o que a fila já fez e pede o próximo lote; não repete o que deu erro por 6 horas.
+  async 'POST /api/anuncios/excluir-lote'(u, url, req) {
+    if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || '').replace(/\D/g, '');
+    const [lj] = await q(`select l.ml_user_id::text id, coalesce(l.apelido, l.ml_user_id::text) apelido from lojas l join acessos a on a.ml_user_id=l.ml_user_id
+        where l.ml_user_id::text=$1 and a.usuario_id=$2 and a.papel='dono' and l.desconectada_em is null`, [loja, u.uid]);
+    if (!lj) return { erro: 'Escolha uma loja da qual você é dono.' };
+    const ids = Array.isArray(b.ids) && b.ids.length ? [...new Set(b.ids.map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)))].slice(0, 5000) : null;
+    if (!ids && b.todos !== true) return { erro: 'Informe os códigos dos anúncios ou marque todos.' };
+    const alvo = ids ? '{' + ids.join(',') + '}' : null;
+    const conta = async () => (await q(`select count(*)::int n, count(*) filter (where status='closed')::int enc from ml_itens where ml_user_id=$1 and ($2::text[] is null or id = any($2::text[]))`, [lj.id, alvo]))[0];
+    if (b.simular) { const c = await conta(); return { ok: true, simulado: true, loja: lj.apelido, restantes: c.n }; }
+    if (String(b.confirma || '') !== lj.apelido) return { erro: 'Confirmação da loja não confere.' };
+    const trava = await travasDesligadas([lj.id]);
+    if (trava) return { erro: 'Nada foi enviado: ' + trava };
+    // registra no portal o que a fila já concluiu
+    const apag = await q(`delete from ml_itens i using ml_jobs j where i.ml_user_id=$1 and j.tipo='excluir_apagar' and j.referencia=i.id and j.ml_user_id=i.ml_user_id and j.status='ok' returning i.id`, [lj.id]);
+    await q(`update ml_itens i set status='closed' from ml_jobs j where i.ml_user_id=$1 and j.tipo='excluir_fechar' and j.referencia=i.id and j.ml_user_id=i.ml_user_id and j.status='ok' and i.status<>'closed'`, [lj.id]);
+    const semJob = (tipo) => `not exists (select 1 from ml_jobs j where j.tipo='${tipo}' and j.referencia=i.id and j.ml_user_id=i.ml_user_id and (j.status in ('pendente','executando','ok') or (j.status in ('erro','bloqueado') and j.criado_em > now() - interval '6 hours')))`;
+    const f1 = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id)
+        select 'excluir_fechar', i.id, 'PUT', '/items/' || i.id, '{"status":"closed"}'::jsonb, 'pendente', i.ml_user_id, $3 from ml_itens i
+        where i.ml_user_id=$1 and ($2::text[] is null or i.id = any($2::text[])) and i.status<>'closed' and ${semJob('excluir_fechar')} order by i.id limit 150 returning referencia`, [lj.id, alvo, u.uid]);
+    const f2 = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id)
+        select 'excluir_apagar', i.id, 'PUT', '/items/' || i.id, '{"deleted":"true"}'::jsonb, 'pendente', i.ml_user_id, $3 from ml_itens i
+        where i.ml_user_id=$1 and ($2::text[] is null or i.id = any($2::text[])) and i.status='closed' and ${semJob('excluir_apagar')} order by i.id limit 150 returning referencia`, [lj.id, alvo, u.uid]);
+    const c = await conta();
+    const [fl] = await q(`select count(*) filter (where status in ('pendente','executando'))::int na_fila,
+        count(distinct referencia) filter (where status in ('erro','bloqueado') and criado_em > now() - interval '6 hours')::int falhas,
+        count(distinct referencia) filter (where tipo='excluir_apagar' and status='ok')::int apagados
+        from ml_jobs where ml_user_id=$1 and tipo in ('excluir_fechar','excluir_apagar')`, [lj.id]);
+    return { ok: true, loja: lj.apelido, restantes: c.n, encerrados: c.enc, apagados_agora: apag.length, apagados: fl.apagados, novos: f1.length + f2.length, na_fila: fl.na_fila, falhas: fl.falhas };
+  },
   // catálogo de veículos do ML em massa (dicionário de compatibilidade): guarda o que a fila já trouxe e pede o que falta, sem repetir consulta
   async 'POST /api/veiculos/carga'(u, url, req) {
     if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
