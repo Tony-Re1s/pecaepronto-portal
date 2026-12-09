@@ -2237,7 +2237,8 @@ Responda só com o texto da resposta.`;
       const at = (id, v) => (v === undefined || v === null || v === '' || v === 'Selecionar' ? null : { id, value_name: String(v).slice(0, 255) });
       const comp = numQtd(l.comprimento);
       const corpo = {
-        family_name: titulo, category_id: cat, price: preco, // conta no modelo User Products: o ML exige family_name (até 200) e monta o título a partir dele; "title" não é enviado currency_id: 'BRL', available_quantity: Math.max(1, Math.floor(numQtd(l.estoque) || 0)),
+        // conta no modelo User Products: o ML exige family_name (até 200) e monta o título a partir dele; "title" não é enviado
+        family_name: titulo, category_id: cat, price: preco, currency_id: 'BRL', available_quantity: Math.max(1, Math.floor(numQtd(l.estoque) || 0)),
         buying_mode: 'buy_it_now', condition: /usad/i.test(l.condicao || '') ? 'used' : 'new', listing_type_id: /cl[aá]ssic/i.test(l.tipo || '') ? 'gold_special' : 'gold_pro',
         pictures: fotos.map((source) => ({ source })),
         description: { plain_text: String(l.descricao || '').slice(0, 50000) },
