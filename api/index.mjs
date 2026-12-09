@@ -2390,7 +2390,7 @@ Responda só com o texto da resposta.`;
         coalesce(i.dados->'attributes' @> '[{"id":"HAS_COMPATIBILITIES","v":"Sim"}]', false) compat,
         coalesce(i.dados->'tags' ? 'incomplete_compatibilities', false) incompleta, coalesce(i.dados->'tags' ? 'pending_compatibilities', false) sugestoes,
         coalesce(i.dados->'tags' ? 'incomplete_position_compatibilities', false) posicao,
-        (select max(j.concluido_em) from ml_jobs j where j.tipo='compat_aplicar' and j.caminho = '/items/' || i.id || '/compatibilities' and j.status='ok') aplicado_em
+        (select max(j.concluido_em) from ml_jobs j where j.tipo='compat_aplicar' and j.referencia = i.id and j.status='ok') aplicado_em
         from ml_itens i where i.ml_user_id = any($1::bigint[]) order by incompleta desc, sugestoes desc, compat, i.vendidos desc nulls last, i.titulo limit 5000`, [ids]);
   },
   async 'POST /api/compat/aplicar'(u, url, req) {
@@ -2401,14 +2401,18 @@ Responda só com o texto da resposta.`;
     if (!prods.length) return { erro: 'Escolha os veículos.' };
     const nota = String(b.nota || '').trim().slice(0, 500);
     const ids = await idsNivel(u, 3);
-    const meus = await q(`select id, ml_user_id::text loja from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [itens, ids]);
+    const meus = await q(`select id, ml_user_id::text loja, user_product_id up, categoria from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [itens, ids]);
     if (meus.length !== itens.length) return { erro: 'Algum anúncio não é de uma loja que você gerencia.' };
     const travadas = await q(`select coalesce(apelido, ml_user_id::text) n from lojas where ml_user_id = any($1::bigint[]) and not coalesce(escrita_ativa,false)`, ['{' + [...new Set(meus.map((x) => x.loja))].join(',') + '}']);
     if ((await cfg('fila_escrita_ativa')) !== 'sim' || travadas.length) return { erro: 'A gravação no Mercado Livre está travada' + (travadas.length ? ' para ' + travadas.map((x) => x.n).join(', ') : '') + '. Nada foi enviado. Libere no Admin quando for a hora.' };
     let n = 0;
     for (const it of meus) for (let k = 0; k < prods.length; k += 200) {
-      const corpo = { products: prods.slice(k, k + 200).map((id) => (nota ? { id, note: nota } : { id })) };
-      await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('compat_aplicar',$1,'POST',$2,$3::jsonb,'pendente',$4,$5)`, [it.id, '/items/' + it.id + '/compatibilities', JSON.stringify(corpo), it.loja, u.uid]);
+      const lista = prods.slice(k, k + 200).map((id) => (nota ? { id, creation_source: 'DEFAULT', note: nota } : { id, creation_source: 'DEFAULT' }));
+      // conta no modelo User Products: o ML recusa /items/{id}/compatibilities e exige o caminho do user product, com domain_id fora da lista
+      const porUp = /^MLBU\d{4,14}$/.test(String(it.up || ''));
+      const corpo = porUp ? { domain_id: 'MLB-CARS_AND_VANS', category_id: it.categoria, products: lista } : { products: lista };
+      const cam = porUp ? '/user-products/' + it.up + '/compatibilities' : '/items/' + it.id + '/compatibilities';
+      await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('compat_aplicar',$1,'POST',$2,$3::jsonb,'pendente',$4,$5)`, [it.id, cam, JSON.stringify(corpo), it.loja, u.uid]);
       n++;
     }
     return { ok: true, enviados: n, aviso: `${n} envio(s) na fila: ${prods.length} veículo(s) em ${meus.length} anúncio(s).` };

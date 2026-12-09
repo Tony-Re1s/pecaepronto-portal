@@ -1135,6 +1135,7 @@ const TELAS = {
       <div id="cv-res"></div></div>
       <div class="bloco"><h2>2. Lista para aplicar <small id="cv-qtd"></small></h2><div id="cv-lista"></div>
         <form id="fcvcopiar" class="form-cert"><label>Copiar de um anúncio (MLB)<input name="item" placeholder="MLB1234567890"></label><button class="btn">Copiar veículos</button></form><div id="mcvcop"></div>
+        <form id="fcvcolar" class="form-cert"><label>Colar códigos de veículo do catálogo (MLB…), separados por vírgula, espaço ou linha<textarea name="ids" rows="3" placeholder="MLB7425387, MLB7424484"></textarea></label><button class="btn">Adicionar à lista</button></form><div id="mcvcol"></div>
         <label class="chave"><span>Nota para todos (opcional)</span><input id="cv-nota" maxlength="500" placeholder="ex.: só 4 portas"></label>
         <button class="btn" type="button" data-acao="cv-limpar">Limpar lista</button></div></div>
     <div class="bloco"><h2>3. Anúncios</h2>
@@ -2483,6 +2484,10 @@ document.addEventListener('submit', async (ev) => {
     const o = cvLista(); let k = 0, cat = 0;
     for (const p of d.products || []) { const id = p.catalog_product_id || null; if (!id) { cat++; continue; } o[id] = p.catalog_product_name || p.name || id; k++; }
     cvSalvar(o); msg('mcvcop', `${k} veículo(s) copiados para a lista.${cat ? ` ${cat} do catálogo do ML não podem ser copiados.` : ''}`, true); }
+  if (id === 'fcvcolar') { ev.preventDefault(); const ids = [...new Set(String(f.ids.value || '').toUpperCase().match(/MLB\d{4,14}/g) || [])];
+    if (!ids.length) return msg('mcvcol', 'Nenhum código de veículo encontrado no texto.');
+    const o = cvLista(); let k = 0; for (const x of ids) { if (!o[x]) { o[x] = x; k++; } }
+    cvSalvar(o); f.ids.value = ''; msg('mcvcol', `${k} veículo(s) adicionados à lista${ids.length > k ? `; ${ids.length - k} já estavam nela` : ''}.`, true); }
   if (id === 'fcompat') { ev.preventDefault(); const d = await consultar('compat', { item: f.item.value }, 'rcompat'); if (!d) return;
     const prods = d.products || [];
     document.getElementById('rcompat').innerHTML = prods.length ? `<div class="sub-titulo">${n(prods.length)} veículo(s) compatível(is)</div><div class="tabela"><table><tbody>${prods.slice(0, 500).map((p) => `<tr><td>${esc(p.catalog_product_name || p.name || p.id)}</td><td><small>${esc(p.restrictions?.length ? 'com restrições' : '')}</small></td></tr>`).join('')}</tbody></table></div>`
