@@ -743,6 +743,8 @@ async function travasDesligadas(lojas) {
   return partes.length ? partes.join(' e ') + ' (ligue no Admin).' : '';
 }
 async function lojasSyncPortal() { return String((await cfg('sync_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); }
+// consultas manuais (uma por clique, pela fila): lojas com a sincronização ligada ou com a consulta manual ligada
+async function lojasConsultaPortal() { const m = String((await cfg('consulta_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); return [...new Set([...(await lojasSyncPortal()), ...m])]; }
 // custo unitário por SKU: PP-BP-0051_Gol… → PP-BP-0051 → código do fornecedor → custo; também SKU = código, de-para (sku_mapa) e kits
 async function custoPorSku(lista, detalhe = false) {
   const pares = new Set();
@@ -1897,11 +1899,12 @@ const ROTAS = {
     const r = await q('select chave, valor from app_config where chave = any($1::text[])', ['{' + chaves.join(',') + '}']);
     const usuarios = await q(`select us.id::text id, us.email, us.nome, us.admin_sistema, us.criado_em, (select count(*)::int from acessos a where a.usuario_id=us.id) lojas from usuarios us order by us.id`);
     const sinc = await lojasSyncPortal();
-    const lojas = (await q(`select ml_user_id::text id, coalesce(apelido, 'Loja ' || ml_user_id) apelido, coalesce(escrita_ativa,false) escrita from lojas where desconectada_em is null order by apelido`)).map((l) => ({ ...l, sincroniza: sinc.includes(l.id) }));
+    const cons = String((await cfg('consulta_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const lojas = (await q(`select ml_user_id::text id, coalesce(apelido, 'Loja ' || ml_user_id) apelido, coalesce(escrita_ativa,false) escrita from lojas where desconectada_em is null order by apelido`)).map((l) => ({ ...l, sincroniza: sinc.includes(l.id), consulta: cons.includes(l.id) }));
     return { parametros: chaves.map((k) => ({ chave: k, ...PARAMS[k], valor: r.find((x) => x.chave === k)?.valor ?? PARAMS[k].padrao })), usuarios, lojas };
   },
   async 'POST /api/admin/loja'(u, url, req) {
-    // travas por loja: escrita no ML (lojas.escrita_ativa) e leitura/sincronização (app_config.sync_lojas)
+    // travas por loja: escrita no ML (lojas.escrita_ativa), sincronização automática (app_config.sync_lojas) e consulta manual (app_config.consulta_lojas)
     if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
     const b = await req.json().catch(() => ({}));
     const [loja] = await q(`select ml_user_id::text id from lojas where ml_user_id::text=$1 and desconectada_em is null`, [String(b.loja || '')]);
@@ -1911,6 +1914,11 @@ const ROTAS = {
       const atual = (await lojasSyncPortal()).filter((x) => x !== loja.id);
       if (b.sincroniza) atual.push(loja.id);
       await q(`insert into app_config (chave, valor) values ('sync_lojas',$1) on conflict (chave) do update set valor=excluded.valor`, [atual.join(',')]);
+    }
+    if (typeof b.consulta === 'boolean') {
+      const atual = String((await cfg('consulta_lojas')) || '').split(',').map((x) => x.trim()).filter((x) => x && x !== loja.id);
+      if (b.consulta) atual.push(loja.id);
+      await q(`insert into app_config (chave, valor) values ('consulta_lojas',$1) on conflict (chave) do update set valor=excluded.valor`, [atual.join(',')]);
     }
     return { ok: true };
   },
@@ -2321,13 +2329,13 @@ Responda só com o texto da resposta.`;
     const b = await req.json().catch(() => ({}));
     let loja = String(b.loja || (u.loja?.length === 1 ? u.loja[0] : '') || '');
     // o catálogo de veículos é o mesmo para todos: usa qualquer loja liberada da pessoa
-    if (/^veic_/.test(String(b.tipo)) && !(await lojasSyncPortal()).includes(loja)) {
-      const sy = await lojasSyncPortal();
+    if (/^veic_/.test(String(b.tipo)) && !(await lojasConsultaPortal()).includes(loja)) {
+      const sy = await lojasConsultaPortal();
       const [x] = await q(`select ml_user_id::text id from acessos where usuario_id=$1 and ml_user_id::text = any($2::text[]) limit 1`, [u.uid, '{' + sy.join(',') + '}']);
       if (x) loja = x.id;
     }
     if ((await nivelLoja(u.uid, loja)) < 1) return { erro: 'Escolha uma loja sua no topo.' };
-    if (!(await lojasSyncPortal()).includes(loja)) return { erro: 'Esta loja ainda não está liberada para consultas.' };
+    if (!(await lojasConsultaPortal()).includes(loja)) return { erro: 'Esta loja não está liberada para consultas. Ligue a consulta manual ou a sincronização dela no Admin.' };
     const item = String(b.item || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const caminhos = {
       item: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}?include_attributes=all`,
