@@ -663,6 +663,9 @@ const TELAS = {
       ${r.parametros.map((x) => `<tr><td>${esc(x.nome)}<br><small>${esc(x.ajuda)}</small></td><td>${x.tipo === 'simnao' ? `<select id="par-${x.chave}"><option value="nao" ${x.valor !== 'sim' ? 'selected' : ''}>não</option><option value="sim" ${x.valor === 'sim' ? 'selected' : ''}>sim</option></select>` : `<input id="par-${x.chave}" inputmode="numeric" value="${esc(x.valor)}" size="5">`}</td>
         <td><button class="btn" data-acao="salvar-par" data-chave="${x.chave}">Salvar</button></td></tr>`).join('')}
     </tbody></table></div><div id="mpar"></div></div>
+    <div class="bloco"><h2>Excluir anúncios do Mercado Livre</h2><div class="sub-titulo">Encerra e depois apaga os anúncios da loja escolhida, pela fila. Não tem volta: o anúncio some do Mercado Livre e o código dele (MLB) não volta. Precisa da escrita da loja ligada. Deixe a página aberta até aparecer “Terminado”.</div>
+      <form id="fexcluirml" class="form-cert"><label>Loja<select name="loja" required><option value="">— escolha a loja —</option>${(r.lojas || []).map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select></label>
+        <label>Códigos dos anúncios (MLB…), separados por vírgula, espaço ou linha. Vazio = TODOS os anúncios da loja<textarea name="ids" rows="3" placeholder="MLB1234567890"></textarea></label><button class="btn">Excluir do Mercado Livre</button></form><div id="mexcluirml"></div></div>
     <div class="bloco"><h2>Travas por loja</h2><div class="sub-titulo">Escrita: o portal só cria ou altera anúncios de uma loja com a trava geral em “sim” e a escrita dessa loja ligada. Sincronização: só as lojas ligadas são lidas sozinhas pelo portal, de tempos em tempos. Consulta manual: deixa consultar um anúncio ou o catálogo de veículos quando alguém clica, uma consulta por clique, mesmo com a sincronização desligada.</div>${avisoFixo('__MLOJA')}
       <div class="tabela"><table><thead><tr><th>Loja</th><th>Escrita no ML</th><th>Sincronização (leitura automática)</th><th>Consulta manual</th></tr></thead><tbody>
       ${(r.lojas || []).map((x) => { const bt = (campo, ligado) => `<span class="pill ${ligado ? 'ok' : ''}">${ligado ? 'ligada' : 'desligada'}</span> <button class="btn" data-acao="loja-trava" data-campo="${campo}" data-valor="${ligado ? 0 : 1}" data-loja="${esc(x.id)}" data-nome="${esc(x.apelido)}">${ligado ? 'Desligar' : 'Ligar'}</button>`;
@@ -2486,6 +2489,22 @@ document.addEventListener('submit', async (ev) => {
     const o = cvLista(); let k = 0, cat = 0;
     for (const p of d.products || []) { const id = p.catalog_product_id || null; if (!id) { cat++; continue; } o[id] = p.catalog_product_name || p.name || id; k++; }
     cvSalvar(o); msg('mcvcop', `${k} veículo(s) copiados para a lista.${cat ? ` ${cat} do catálogo do ML não podem ser copiados.` : ''}`, true); }
+  if (id === 'fexcluirml') { ev.preventDefault(); const ids = [...new Set(String(f.ids.value || '').toUpperCase().match(/MLB\d{6,14}/g) || [])];
+    if (String(f.ids.value || '').trim() && !ids.length) return msg('mexcluirml', 'Nenhum código de anúncio encontrado no texto.');
+    const base = { loja: f.loja.value, ...(ids.length ? { ids } : { todos: true }) };
+    const s0 = await api('/api/anuncios/excluir-lote', { method: 'POST', body: JSON.stringify({ ...base, simular: true }) });
+    if (s0.erro) return msg('mexcluirml', s0.erro);
+    if (!s0.restantes) return msg('mexcluirml', 'Nenhum anúncio para excluir nesta loja.');
+    if (!(await confirmarTela(`Excluir ${s0.restantes} anúncio(s) da loja ${s0.loja} do Mercado Livre? ${ids.length ? '' : 'São TODOS os anúncios da loja. '}Não tem volta.`, 'Excluir'))) return;
+    for (let k = 0; k < 1500; k++) {
+      const r = await api('/api/anuncios/excluir-lote', { method: 'POST', body: JSON.stringify({ ...base, confirma: s0.loja }) });
+      if (!document.getElementById('mexcluirml')) return;
+      if (r.erro) return msg('mexcluirml', r.erro);
+      const fim = !r.novos && !r.na_fila;
+      msg('mexcluirml', `${fim ? 'Terminado' : 'Excluindo'}. Apagados: ${r.apagados}. Encerrados aguardando apagar: ${r.encerrados}. Ainda no portal: ${r.restantes}. Na fila: ${r.na_fila}. Com falha: ${r.falhas}.`, fim && !r.falhas);
+      if (fim) return;
+      await new Promise((ok) => setTimeout(ok, 20000));
+    } }
   if (id === 'fveicarga') { ev.preventDefault(); const marcas = [], modelos = [];
     for (const l of String(f.linhas.value || '').split(/\n/)) { const p = l.split(/[;,\t ]+/).map((x) => x.trim()).filter((x) => /^\d{1,12}$/.test(x)); if (p.length >= 2) modelos.push({ marca: p[0], modelo: p[1] }); else if (p.length === 1) marcas.push(p[0]); }
     if (!marcas.length && !modelos.length) return msg('mveicarga', 'Informe ao menos uma linha com códigos.');
