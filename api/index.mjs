@@ -2403,7 +2403,7 @@ Responda só com o texto da resposta.`;
     const [lj] = await q(`select ml_user_id::text id from acessos where usuario_id=$1 and ml_user_id::text = any($2::text[]) limit 1`, [u.uid, '{' + cons.join(',') + '}']);
     if (!lj) return { erro: 'Nenhuma loja sua está liberada para consultas. Ligue a consulta manual no Admin.' };
     await q(`insert into cache_ml (chave, dados, em) select distinct on (j.referencia) j.referencia, j.resposta::jsonb, now() from ml_jobs j
-      where j.tipo='consulta' and j.status='ok' and j.http_status=200 and j.referencia like 'veic:%' and j.criado_em > now() - interval '3 days' and left(j.resposta,1) in ('{','[')
+      where j.tipo='consulta' and j.status='ok' and j.http_status=200 and j.referencia like 'veic:%' and j.criado_em > now() - interval '3 days' and left(j.resposta,1) in ('{','[') and length(j.resposta) < 200000
         and not exists (select 1 from cache_ml c where c.chave=j.referencia and c.em >= j.concluido_em)
       order by j.referencia, j.id desc on conflict (chave) do update set dados=excluded.dados, em=now()`);
     let novos = 0, falhas = 0;
@@ -2411,10 +2411,13 @@ Responda só com o texto da resposta.`;
     // uma leitura só do que já está guardado e do que já está na fila, para não consultar o banco a cada página
     const guard = new Map((await q(`select chave, case when jsonb_typeof(dados)='array' then jsonb_array_length(dados) else coalesce((dados->>'total')::int, jsonb_array_length(dados->'results')) end n from cache_ml where chave like 'veic:%' and em > now() - interval '30 days'`)).map((x) => [x.chave, Number(x.n) || 0]));
     const fila = new Map((await q(`select distinct on (referencia) referencia, status from ml_jobs where tipo='consulta' and referencia like 'veic:%' and (status in ('pendente','executando') or (status in ('erro','bloqueado') and criado_em > now() - interval '6 hours')) order by referencia, id desc`)).map((x) => [x.referencia, x.status]));
+    // a fila guarda no máximo 200 mil caracteres por resposta: página que passou disso chegou cortada e não serve
+    const cortadas = new Set((await q(`select distinct referencia from ml_jobs where tipo='consulta' and status='ok' and referencia like 'veic:%' and length(resposta) >= 200000 and criado_em > now() - interval '30 days'`)).map((x) => x.referencia));
     // devolve a quantidade guardada (modelos da marca ou total de versões) ou null se ainda não chegou
     const pedir = async (cam, corpo) => {
       const chave = 'veic:' + cam + ':' + JSON.stringify(corpo);
       if (guard.has(chave)) return guard.get(chave);
+      if (cortadas.has(chave)) { falhas++; return null; }
       const st = fila.get(chave);
       if (st) { if (st === 'erro' || st === 'bloqueado') falhas++; return null; }
       if (novos < LIM) { await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('consulta',$1,'POST',$2,$3::jsonb,'pendente',$4,$5)`, [chave, cam, JSON.stringify(corpo), lj.id, u.uid]); novos++; fila.set(chave, 'pendente'); }
@@ -2429,12 +2432,19 @@ Responda só com o texto da resposta.`;
     const vistos = new Set();
     for (const x of (b.modelos || []).slice(0, 400)) {
       const ma = idv(x.marca), mo = idv(x.modelo); if (!ma || !mo || vistos.has(ma + ';' + mo)) continue; vistos.add(ma + ';' + mo);
-      const corpo = (offset) => ({ domain_id: DOM, site_id: 'MLB', limit: 50, offset, known_attributes: [{ id: 'BRAND', value_ids: [ma] }, { id: 'MODEL', value_ids: [mo] }], sort: { attribute_id: 'VEHICLE_YEAR', order: 'desc' } });
-      const d0 = await pedir('/catalog_compatibilities/products_search/chunks', corpo(0));
+      const corpo = (offset, limit = 50) => ({ domain_id: DOM, site_id: 'MLB', limit, offset, known_attributes: [{ id: 'BRAND', value_ids: [ma] }, { id: 'MODEL', value_ids: [mo] }], sort: { attribute_id: 'VEHICLE_YEAR', order: 'desc' } });
+      const CH = '/catalog_compatibilities/products_search/chunks';
+      // faixa de 50 versões a partir de "off": inteira, ou em duas metades de 25 quando a inteira chegou cortada
+      const pagina = async (off) => {
+        if (!cortadas.has('veic:' + CH + ':' + JSON.stringify(corpo(off)))) return pedir(CH, corpo(off));
+        const m1 = await pedir(CH, corpo(off, 25)), m2 = await pedir(CH, corpo(off + 25, 25));
+        return m1 != null && m2 != null ? m1 : null;
+      };
+      const d0 = await pagina(0);
       if (d0 == null) { modelos.push({ marca: ma, modelo: mo, total: null, paginas: null, prontas: 0 }); continue; }
       const total = Math.min(5000, d0), paginas = Math.max(1, Math.ceil(total / 50));
       let prontas = 1;
-      for (let k = 1; k < paginas; k++) if ((await pedir('/catalog_compatibilities/products_search/chunks', corpo(k * 50))) != null) prontas++;
+      for (let k = 1; k < paginas; k++) if ((await pagina(k * 50)) != null) prontas++;
       modelos.push({ marca: ma, modelo: mo, total, paginas, prontas });
     }
     const [f] = await q(`select count(*)::int n from ml_jobs where tipo='consulta' and referencia like 'veic:%' and status in ('pendente','executando')`);
