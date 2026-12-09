@@ -865,8 +865,8 @@ const ROTAS = {
   },
   async 'GET /api/fila'(u) {
     const ids = (await lojasDo(u.uid, u.loja)).map((l) => l.id);
-    return q(`select id::text id, criado_em, tipo, referencia, metodo, status, tentativas, http_status, concluido_em, case when status='bloqueado' then left(resposta, 120) end motivo
-              from ml_jobs where ml_user_id = any($1::bigint[]) order by id desc limit 100`, [ids]);
+    return q(`select id::text id, criado_em, tipo, referencia, metodo, status, tentativas, http_status, concluido_em, case when status='bloqueado' then left(resposta, 120) when status='erro' and metodo<>'GET' then left(resposta, 200) end motivo
+              from ml_jobs j where ml_user_id = any($1::bigint[]) order by j.id desc limit 100`, [ids]);
   },
   async 'POST /api/fila/reenviar'(u, url, req) {
     // devolve para a fila o que ficou bloqueado pela trava; só anda se as duas travas (geral e da loja) estiverem ligadas
@@ -2213,7 +2213,7 @@ Responda só com o texto da resposta.`;
   },
   async 'GET /api/rascunhos'(u) {
     const donos = await donosDo(u.uid, 3);
-    return q(`select id::text id, sku, titulo, preco, grupo, capa, situacao, job_id::text job_id, (select status from ml_jobs j where j.id=r.job_id) job_status,
+    return q(`select id::text id, sku, titulo, preco, grupo, capa, situacao, job_id::text job_id, (select status from ml_jobs j where j.id=r.job_id) job_status, (select left(j.resposta, 300) from ml_jobs j where j.id=r.job_id and j.status='erro') job_erro,
         (corpo->>'available_quantity')::int estoque, corpo->>'listing_type_id' tipo, jsonb_array_length(coalesce(corpo->'pictures','[]'::jsonb)) fotos, corpo->'pictures'->0->>'source' capa_url,
         length(coalesce(corpo->'description'->>'plain_text','')) descricao_tam, (corpo->'shipping'->>'free_shipping')::boolean frete_gratis,
         (select a->>'value_name' from jsonb_array_elements(corpo->'attributes') a where a->>'id'='BRAND') marca,
@@ -2237,7 +2237,7 @@ Responda só com o texto da resposta.`;
       const at = (id, v) => (v === undefined || v === null || v === '' || v === 'Selecionar' ? null : { id, value_name: String(v).slice(0, 255) });
       const comp = numQtd(l.comprimento);
       const corpo = {
-        title: titulo, category_id: cat, price: preco, currency_id: 'BRL', available_quantity: Math.max(1, Math.floor(numQtd(l.estoque) || 0)),
+        family_name: titulo, category_id: cat, price: preco, // conta no modelo User Products: o ML exige family_name (até 200) e monta o título a partir dele; "title" não é enviado currency_id: 'BRL', available_quantity: Math.max(1, Math.floor(numQtd(l.estoque) || 0)),
         buying_mode: 'buy_it_now', condition: /usad/i.test(l.condicao || '') ? 'used' : 'new', listing_type_id: /cl[aá]ssic/i.test(l.tipo || '') ? 'gold_special' : 'gold_pro',
         pictures: fotos.map((source) => ({ source })),
         description: { plain_text: String(l.descricao || '').slice(0, 50000) },
@@ -2256,9 +2256,9 @@ Responda só com o texto da resposta.`;
   async 'POST /api/rascunhos/apagar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
     const donos = await donosDo(u.uid, 5);
-    // apaga rascunho que ainda não foi enviado ou cujo envio ficou bloqueado pela trava (o envio bloqueado é cancelado junto)
+    // apaga rascunho que ainda não foi enviado, ou cujo envio ficou bloqueado pela trava (cancelado junto) ou deu erro no ML (nada foi criado)
     const r = await q(`delete from rascunhos r where id = any($1::bigint[]) and dono_id = any($2::bigint[])
-        and (job_id is null or exists (select 1 from ml_jobs j where j.id=r.job_id and j.status='bloqueado')) returning job_id`, [Array.isArray(b.ids) ? b.ids.slice(0, 2000) : [], donos]);
+        and (job_id is null or exists (select 1 from ml_jobs j where j.id=r.job_id and j.status in ('bloqueado','erro'))) returning job_id`, [Array.isArray(b.ids) ? b.ids.slice(0, 2000) : [], donos]);
     const jobs = r.map((x) => x.job_id).filter(Boolean);
     if (jobs.length) await q(`update ml_jobs set status='cancelado', resposta='rascunho apagado', concluido_em=now() where id = any($1::bigint[]) and status='bloqueado'`, ['{' + jobs.join(',') + '}']);
     return { ok: true, apagados: r.length };
