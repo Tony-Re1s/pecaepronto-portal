@@ -2393,6 +2393,53 @@ Responda só com o texto da resposta.`;
         (select max(j.concluido_em) from ml_jobs j where j.tipo='compat_aplicar' and j.referencia = i.id and j.status='ok') aplicado_em
         from ml_itens i where i.ml_user_id = any($1::bigint[]) order by incompleta desc, sugestoes desc, compat, i.vendidos desc nulls last, i.titulo limit 5000`, [ids]);
   },
+  // catálogo de veículos do ML em massa (dicionário de compatibilidade): guarda o que a fila já trouxe e pede o que falta, sem repetir consulta
+  async 'POST /api/veiculos/carga'(u, url, req) {
+    if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
+    const b = await req.json().catch(() => ({}));
+    const idv = (x) => (/^\d{1,12}$/.test(String(x || '')) ? String(x) : null);
+    const DOM = 'MLB-CARS_AND_VANS';
+    const cons = await lojasConsultaPortal();
+    const [lj] = await q(`select ml_user_id::text id from acessos where usuario_id=$1 and ml_user_id::text = any($2::text[]) limit 1`, [u.uid, '{' + cons.join(',') + '}']);
+    if (!lj) return { erro: 'Nenhuma loja sua está liberada para consultas. Ligue a consulta manual no Admin.' };
+    await q(`insert into cache_ml (chave, dados, em) select distinct on (j.referencia) j.referencia, j.resposta::jsonb, now() from ml_jobs j
+      where j.tipo='consulta' and j.status='ok' and j.http_status=200 and j.referencia like 'veic:%' and j.criado_em > now() - interval '3 days' and left(j.resposta,1) in ('{','[')
+        and not exists (select 1 from cache_ml c where c.chave=j.referencia and c.em >= j.concluido_em)
+      order by j.referencia, j.id desc on conflict (chave) do update set dados=excluded.dados, em=now()`);
+    let novos = 0, falhas = 0;
+    const LIM = 60;
+    // uma leitura só do que já está guardado e do que já está na fila, para não consultar o banco a cada página
+    const guard = new Map((await q(`select chave, case when jsonb_typeof(dados)='array' then jsonb_array_length(dados) else coalesce((dados->>'total')::int, jsonb_array_length(dados->'results')) end n from cache_ml where chave like 'veic:%' and em > now() - interval '30 days'`)).map((x) => [x.chave, Number(x.n) || 0]));
+    const fila = new Map((await q(`select distinct on (referencia) referencia, status from ml_jobs where tipo='consulta' and referencia like 'veic:%' and (status in ('pendente','executando') or (status in ('erro','bloqueado') and criado_em > now() - interval '6 hours')) order by referencia, id desc`)).map((x) => [x.referencia, x.status]));
+    // devolve a quantidade guardada (modelos da marca ou total de versões) ou null se ainda não chegou
+    const pedir = async (cam, corpo) => {
+      const chave = 'veic:' + cam + ':' + JSON.stringify(corpo);
+      if (guard.has(chave)) return guard.get(chave);
+      const st = fila.get(chave);
+      if (st) { if (st === 'erro' || st === 'bloqueado') falhas++; return null; }
+      if (novos < LIM) { await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('consulta',$1,'POST',$2,$3::jsonb,'pendente',$4,$5)`, [chave, cam, JSON.stringify(corpo), lj.id, u.uid]); novos++; fila.set(chave, 'pendente'); }
+      return null;
+    };
+    const marcas = [];
+    for (const m of [...new Set((b.marcas || []).map(idv).filter(Boolean))].slice(0, 150)) {
+      const d = await pedir(`/catalog_domains/${DOM}/attributes/MODEL/top_values`, { known_attributes: [{ id: 'BRAND', value_id: m }] });
+      marcas.push({ marca: m, modelos: d });
+    }
+    const modelos = [];
+    const vistos = new Set();
+    for (const x of (b.modelos || []).slice(0, 400)) {
+      const ma = idv(x.marca), mo = idv(x.modelo); if (!ma || !mo || vistos.has(ma + ';' + mo)) continue; vistos.add(ma + ';' + mo);
+      const corpo = (offset) => ({ domain_id: DOM, site_id: 'MLB', limit: 50, offset, known_attributes: [{ id: 'BRAND', value_ids: [ma] }, { id: 'MODEL', value_ids: [mo] }], sort: { attribute_id: 'VEHICLE_YEAR', order: 'desc' } });
+      const d0 = await pedir('/catalog_compatibilities/products_search/chunks', corpo(0));
+      if (d0 == null) { modelos.push({ marca: ma, modelo: mo, total: null, paginas: null, prontas: 0 }); continue; }
+      const total = Math.min(5000, d0), paginas = Math.max(1, Math.ceil(total / 50));
+      let prontas = 1;
+      for (let k = 1; k < paginas; k++) if ((await pedir('/catalog_compatibilities/products_search/chunks', corpo(k * 50))) != null) prontas++;
+      modelos.push({ marca: ma, modelo: mo, total, paginas, prontas });
+    }
+    const [f] = await q(`select count(*)::int n from ml_jobs where tipo='consulta' and referencia like 'veic:%' and status in ('pendente','executando')`);
+    return { ok: true, marcas, modelos, novos, falhas, na_fila: f.n };
+  },
   async 'POST /api/compat/aplicar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
     const itens = [...new Set((b.itens || []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)))].slice(0, 500);
