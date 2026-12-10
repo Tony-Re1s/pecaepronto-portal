@@ -2113,10 +2113,19 @@ Responda só com o texto da resposta.`;
       const custo = it.custo === undefined || it.custo === '' ? null : numQtd(it.custo);
       const ncm = it.ncm === undefined ? undefined : String(it.ncm).replace(/\D/g, '').slice(0, 8);
       if (ncm && ncm.length !== 8) return { erro: 'NCM tem 8 dígitos (' + cod + ').' };
-      const r = await q(`update produtos set custo=coalesce($3::numeric, custo), ncm=coalesce($4, ncm), cfop=coalesce($5, cfop), origem=coalesce($6, origem), nome=coalesce($7, nome), atualizado_em=now()
-          where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null]);
+      const peso = it.peso === undefined || it.peso === '' ? null : numQtd(it.peso);
+      const estoque = it.estoque === undefined || it.estoque === '' ? null : Math.round(numQtd(it.estoque));
+      const ean = it.ean === undefined ? null : String(it.ean).replace(/\D/g, '').slice(0, 14) || null;
+      const r = await q(`update produtos set custo=coalesce($3::numeric, custo), ncm=coalesce($4, ncm), cfop=coalesce($5, cfop), origem=coalesce($6, origem), nome=coalesce($7, nome),
+            peso_kg=coalesce($8::numeric, peso_kg), estoque_fornecedor=coalesce($9::int, estoque_fornecedor), estoque_fornecedor_em=case when $9::int is null then estoque_fornecedor_em else now() end,
+            ean=coalesce($10, ean), marca=coalesce($11, marca), linha=coalesce($12, linha), atualizado_em=now()
+          where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null,
+          peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null]);
       if (!r.length && it.novo) {
-        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, atualizado_em) values($1,$2,$3,$4,$5,$6,$7,now()) on conflict do nothing`, [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : REGRAS_PADRAO.venda.dentro]);
+        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, peso_kg, estoque_fornecedor, estoque_fornecedor_em, ean, marca, linha, atualizado_em)
+            values($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::int,case when $9::int is null then null else now() end,$10,$11,$12,now()) on conflict do nothing`,
+          [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : null,
+           peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null]);
       }
       n++;
     }
@@ -2545,6 +2554,22 @@ Responda só com o texto da resposta.`;
         n++;
       } }
     return { ok: true, enviados: n, ...resumo, aviso: `${n} envio(s) na fila para ${fazer.length} anúncio(s).` };
+  },
+  async 'POST /api/anuncios/limpar-lista'(u, url, req) {
+    // tira da lista do portal os anúncios que não existem mais no ML (a sincronização só acrescenta e atualiza)
+    if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || '').replace(/\D/g, '');
+    const [lj] = await q(`select l.ml_user_id::text id, coalesce(l.apelido, l.ml_user_id::text) apelido from lojas l join acessos a on a.ml_user_id=l.ml_user_id
+        where l.ml_user_id::text=$1 and a.usuario_id=$2 and a.papel='dono' and l.desconectada_em is null`, [loja, u.uid]);
+    if (!lj) return { erro: 'Escolha uma loja da qual você é dono.' };
+    // o que o próprio portal criou continua na lista; o resto é a cópia velha
+    const criados = `select substring(j.resposta from '"id":"(MLB[0-9]+)"') from ml_jobs j where j.tipo='criar_pausado' and j.status='ok' and j.ml_user_id=$1`;
+    const [c] = await q(`select count(*)::int total, count(*) filter (where id not in (${criados}))::int apagar from ml_itens where ml_user_id=$1`, [lj.id]);
+    if (b.simular) return { ok: true, simulado: true, loja: lj.apelido, total: c.total, apagar: c.apagar, ficam: c.total - c.apagar };
+    if (String(b.confirma || '') !== lj.apelido) return { erro: 'Confirmação da loja não confere.' };
+    const r = await q(`delete from ml_itens where ml_user_id=$1 and id not in (${criados}) returning id`, [lj.id]);
+    return { ok: true, loja: lj.apelido, apagados: r.length, ficam: c.total - r.length, aviso: `${r.length} anúncio(s) saíram da lista do portal. Nada foi tocado no Mercado Livre.` };
   },
   async 'POST /api/fiscal/enviar-ml'(u, url, req) {
     // envia ao Mercado Livre os dados fiscais por SKU (POST /items/fiscal_information), usados pelo faturador do ML

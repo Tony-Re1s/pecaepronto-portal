@@ -663,7 +663,10 @@ const TELAS = {
       ${r.parametros.map((x) => `<tr><td>${esc(x.nome)}<br><small>${esc(x.ajuda)}</small></td><td>${x.tipo === 'simnao' ? `<select id="par-${x.chave}"><option value="nao" ${x.valor !== 'sim' ? 'selected' : ''}>não</option><option value="sim" ${x.valor === 'sim' ? 'selected' : ''}>sim</option></select>` : `<input id="par-${x.chave}" inputmode="numeric" value="${esc(x.valor)}" size="5">`}</td>
         <td><button class="btn" data-acao="salvar-par" data-chave="${x.chave}">Salvar</button></td></tr>`).join('')}
     </tbody></table></div><div id="mpar"></div></div>
-    <div class="bloco"><h2>Excluir anúncios do Mercado Livre</h2><div class="sub-titulo">Encerra e depois apaga os anúncios da loja escolhida, pela fila. Não tem volta: o anúncio some do Mercado Livre e o código dele (MLB) não volta. Precisa da escrita da loja ligada. Deixe a página aberta até aparecer “Terminado”.</div>
+    <div class="bloco"><h2>Limpar a lista de anúncios no portal</h2><div class="sub-titulo">Tira da lista do portal os anúncios que não existem mais no Mercado Livre. Os que este portal criou continuam. Não toca em nada no Mercado Livre.</div>
+      <form id="flimparlista" class="form-cert"><label>Loja<select name="loja" required><option value="">— escolha a loja —</option>${(r.lojas || []).map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select></label>
+      <button class="btn">Conferir e limpar</button><div id="mlimparlista"></div></form></div>
+      <div class="bloco"><h2>Excluir anúncios do Mercado Livre</h2><div class="sub-titulo">Encerra e depois apaga os anúncios da loja escolhida, pela fila. Não tem volta: o anúncio some do Mercado Livre e o código dele (MLB) não volta. Precisa da escrita da loja ligada. Deixe a página aberta até aparecer “Terminado”.</div>
       <form id="fexcluirml" class="form-cert"><label>Loja<select name="loja" required><option value="">— escolha a loja —</option>${(r.lojas || []).map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select></label>
         <label>Códigos dos anúncios (MLB…), separados por vírgula, espaço ou linha. Vazio = TODOS os anúncios da loja<textarea name="ids" rows="3" placeholder="MLB1234567890"></textarea></label><button class="btn">Excluir do Mercado Livre</button></form><div id="mexcluirml"></div></div>
     <div class="bloco"><h2>Travas por loja</h2><div class="sub-titulo">Escrita: o portal só cria ou altera anúncios de uma loja com a trava geral em “sim” e a escrita dessa loja ligada. Sincronização: só as lojas ligadas são lidas sozinhas pelo portal, de tempos em tempos. Consulta manual: deixa consultar um anúncio ou o catálogo de veículos quando alguém clica, uma consulta por clique, mesmo com a sincronização desligada.</div>${avisoFixo('__MLOJA')}
@@ -1022,6 +1025,8 @@ const TELAS = {
       <div class="kpi"><span>Vendidos (90 dias)</span><strong>${n(l.reduce((s, p) => s + Number(p.vendas90 || 0), 0))}</strong><small>${n(l.filter((p) => p.vendas90 > 0).length)} produtos venderam</small></div>
       <div class="kpi"><span>Sem anúncio ativo</span><strong>${n(l.filter((p) => !p.ativos).length)}</strong><small>com estoque: ${n(l.filter((p) => !p.ativos && sitF(p) === 'firme').length)}</small></div>
     </div>
+    <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Arquivo .csv com ponto e vírgula, uma linha por produto e esta ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor. Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
+      <form id="fprodcsv" class="form-cert"><label>Arquivo (.csv)<input type="file" name="arq" accept=".csv,.txt" required></label><button class="btn primario">Conferir e cadastrar</button><div id="mprodcsv"></div></form></div>
     <div class="bloco"><h2>Fornecedores</h2><div class="sub-titulo">Consulta automática de estoque pela API do fornecedor: ligue por fornecedor; no produto dá para fazer exceção. Giro = vendas de 90 dias ÷ estoque do fornecedor.</div>
       <div class="tabela"><table class="sem-ordem"><thead><tr><th>Fornecedor</th><th>Produtos</th><th>Com estoque</th><th>Estoque baixo</th><th>Estoque total</th><th>Vendas 90 d</th><th>Giro</th><th>Estoque automático (API)</th><th>Última consulta</th></tr></thead><tbody>
       ${fornOrd.map((f, k) => `<tr><td>${esc(f.nome)}${F.length > 1 && k === 0 ? ' <span class="pill ok">maior giro</span>' : ''}${F.length > 1 && k === fornOrd.length - 1 ? ' <span class="pill alerta">menor giro</span>' : ''}</td><td>${n(f.produtos)}</td><td>${n(f.com_estoque)}</td><td>${n(f.estoque_baixo)}</td><td>${n(f.estoque_total)}</td><td>${n(f.vendas90)}</td><td>${giroF(f).toFixed(3)}</td>
@@ -2488,6 +2493,20 @@ document.addEventListener('submit', async (ev) => {
     if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
     if (!(await confirmarTela(`Colocar ${itens.length} alteração(ões) na fila?`))) return;
     await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
+  if (id === 'fprodcsv') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
+    const COL = ['codigo', 'nome', 'custo', 'peso', 'estoque', 'ncm', 'ean', 'marca', 'linha', 'fornecedor'];
+    const itens = [];
+    for (const ln of (await arq.text()).split(/\r?\n/)) {
+      const p = ln.split(';').map((x) => x.trim()); if (!p[0] || /^c[oó]digo$/i.test(p[0])) continue;
+      const it = { novo: true }; COL.forEach((c, k) => { if (p[k] !== undefined && p[k] !== '') it[c] = p[k]; }); itens.push(it);
+    }
+    if (!itens.length) return msg('mprodcsv', 'Nenhuma linha válida. Ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor');
+    const jah = (window.__PRODS || []).map((x) => String(x.codigo));
+    const novos = itens.filter((i) => !jah.includes(String(i.codigo))).length;
+    if (!(await confirmarTela(`${itens.length} produto(s) no arquivo: ${novos} novo(s) e ${itens.length - novos} já cadastrado(s) para atualizar. Cadastrar agora?`, 'Cadastrar'))) return msg('mprodcsv', 'Nada foi feito.', true);
+    const r = await api('/api/produtos', { method: 'POST', body: JSON.stringify({ itens }) });
+    if (r.erro) return msg('mprodcsv', r.erro);
+    msg('mprodcsv', `${r.atualizados} produto(s) gravados.`, true); return rotear(); }
   if (id === 'ffiscalml') { ev.preventDefault();
     const dados = { loja: f.loja.value, ncm: f.ncm.value, csosn: f.csosn.value, cest: f.cest.value, origin_type: f.origin_type.value, origin_detail: f.origin_detail.value };
     msg('mfiscalml', 'Conferindo…', true);
@@ -2521,6 +2540,15 @@ document.addEventListener('submit', async (ev) => {
     const o = cvLista(); let k = 0, cat = 0;
     for (const p of d.products || []) { const id = p.catalog_product_id || null; if (!id) { cat++; continue; } o[id] = p.catalog_product_name || p.name || id; k++; }
     cvSalvar(o); msg('mcvcop', `${k} veículo(s) copiados para a lista.${cat ? ` ${cat} do catálogo do ML não podem ser copiados.` : ''}`, true); }
+  if (id === 'flimparlista') { ev.preventDefault(); const loja = f.loja.value; if (!loja) return;
+    msg('mlimparlista', 'Conferindo…', true);
+    const s1 = await api('/api/anuncios/limpar-lista', { method: 'POST', body: JSON.stringify({ loja, simular: true }) });
+    if (s1.erro) return msg('mlimparlista', s1.erro);
+    const res = `${s1.loja}: ${s1.total} na lista, ${s1.apagar} para tirar, ${s1.ficam} ficam.`;
+    if (!s1.apagar) return msg('mlimparlista', res);
+    if (!(await confirmarTela(res + ' Tirar esses anúncios da lista do portal? Nada é alterado no Mercado Livre.', 'Limpar'))) return msg('mlimparlista', res + ' Nada foi feito.', true);
+    const r = await api('/api/anuncios/limpar-lista', { method: 'POST', body: JSON.stringify({ loja, confirma: s1.loja }) });
+    return msg('mlimparlista', r.erro || r.aviso, !r.erro); }
   if (id === 'fexcluirml') { ev.preventDefault(); const ids = [...new Set(String(f.ids.value || '').toUpperCase().match(/MLB\d{6,14}/g) || [])];
     if (String(f.ids.value || '').trim() && !ids.length) return msg('mexcluirml', 'Nenhum código de anúncio encontrado no texto.');
     const base = { loja: f.loja.value, ...(ids.length ? { ids } : { todos: true }) };
