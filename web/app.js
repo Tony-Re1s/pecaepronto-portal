@@ -1094,6 +1094,9 @@ const TELAS = {
     return `<div><h1>Cadastro via API</h1><div class="sub-titulo">Importe a mesma planilha de carga do ML (upload em massa). Cada linha vira um rascunho; ao enviar, o anúncio é criado e pausado na hora. Compatibilidade de autopeças é obrigatória: preencha depois de criado.</div></div>
     <div class="bloco"><h2>Importar planilha</h2><form id="fcarga" class="form-cert"><label>Planilha (.xlsx do ML)<input type="file" name="arq" accept=".xlsx" required></label>
       <label>Categoria<input name="categoria" value="MLB191717" maxlength="12"></label><button class="btn primario">Ler e importar</button><div id="mcarga">${avisoFixo('__MCARGA')}</div></form></div>
+    ${lojas.length ? `<div class="bloco"><h2>Compatibilidade em massa</h2><div class="sub-titulo">Para anúncios já criados por esta tela. Arquivo .csv com uma linha por anúncio: SKU;MLB111,MLB222 (códigos de veículo do catálogo). Primeiro o portal confere e mostra o resumo; só grava depois de você confirmar.</div>
+      <form id="fcompatlote" class="form-cert"><label>Loja<select name="loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select></label>
+      <label>Arquivo (.csv)<input type="file" name="arq" accept=".csv,.txt" required></label><button class="btn primario">Conferir e gravar</button><div id="mcompatlote"></div></form></div>` : ''}
     <div class="bloco"><h2>Rascunhos (${n(l.length)})</h2>
       ${lojas.length ? `<div class="acoes"><select id="rasc-loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select>
       <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-reenviar">Tentar de novo (bloqueados)</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> todos</label></div><div id="mrasc">${avisoFixo('__MRASC')}</div>` : ''}
@@ -2477,6 +2480,17 @@ document.addEventListener('submit', async (ev) => {
     if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
     if (!(await confirmarTela(`Colocar ${itens.length} alteração(ões) na fila?`))) return;
     await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
+  if (id === 'fcompatlote') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
+    const linhas = []; for (const ln of (await arq.text()).split(/\r?\n/)) { const i = ln.indexOf(';'); if (i < 1) continue; const sku = ln.slice(0, i).trim(); const produtos = [...new Set(ln.slice(i + 1).toUpperCase().match(/MLB\d{4,14}/g) || [])]; if (sku && produtos.length) linhas.push({ sku, produtos }); }
+    if (!linhas.length) return msg('mcompatlote', 'Nenhuma linha válida no arquivo. Formato: SKU;MLB111,MLB222');
+    msg('mcompatlote', 'Conferindo…', true);
+    const s1 = await api('/api/compat/aplicar-lote', { method: 'POST', body: JSON.stringify({ loja: f.loja.value, linhas, simular: true }) });
+    if (s1.erro) return msg('mcompatlote', s1.erro);
+    const res = `${s1.linhas} linha(s) no arquivo: ${s1.para_gravar} anúncio(s) para gravar (${s1.veiculos} veículo(s) no total), ${s1.ja_gravados} já gravado(s), ${s1.sem_anuncio} SKU(s) sem anúncio criado pelo portal.`;
+    if (!s1.para_gravar) return msg('mcompatlote', res);
+    if (!(await confirmarTela(res + ' Gravar a compatibilidade no Mercado Livre agora?', 'Gravar'))) return msg('mcompatlote', res + ' Nada foi enviado.', true);
+    const r = await api('/api/compat/aplicar-lote', { method: 'POST', body: JSON.stringify({ loja: f.loja.value, linhas }) });
+    return msg('mcompatlote', r.erro || r.aviso, !r.erro); }
   if (id === 'fcarga') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
     msg('mcarga', 'Lendo a planilha…', true);
     let linhas; try { linhas = await lerPlanilhaCarga(arq); } catch { return msg('mcarga', 'Não consegui ler a planilha.'); }
