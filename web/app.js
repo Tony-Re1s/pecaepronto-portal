@@ -1094,6 +1094,14 @@ const TELAS = {
     return `<div><h1>Cadastro via API</h1><div class="sub-titulo">Importe a mesma planilha de carga do ML (upload em massa). Cada linha vira um rascunho; ao enviar, o anúncio é criado e pausado na hora. Compatibilidade de autopeças é obrigatória: preencha depois de criado.</div></div>
     <div class="bloco"><h2>Importar planilha</h2><form id="fcarga" class="form-cert"><label>Planilha (.xlsx do ML)<input type="file" name="arq" accept=".xlsx" required></label>
       <label>Categoria<input name="categoria" value="MLB191717" maxlength="12"></label><button class="btn primario">Ler e importar</button><div id="mcarga">${avisoFixo('__MCARGA')}</div></form></div>
+    ${lojas.length ? `<div class="bloco"><h2>Dados fiscais no Mercado Livre</h2><div class="sub-titulo">Envia por SKU o NCM, a origem, o CSOSN e o CEST dos anúncios criados por esta tela. O Mercado Livre usa isso no faturador. Quando o produto já tem NCM no cadastro do portal, vale o do cadastro.</div>
+      <form id="ffiscalml" class="form-cert"><label>Loja<select name="loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select></label>
+      <label>NCM padrão<input name="ncm" value="40169300" maxlength="10"></label>
+      <label>CSOSN<input name="csosn" value="102" maxlength="3"></label>
+      <label>CEST (deixe vazio se não houver)<input name="cest" value="0100700" maxlength="9"></label>
+      <label>Origem<select name="origin_type"><option value="reseller">Revenda (comprado de terceiros)</option><option value="manufacturer">Fabricação própria</option><option value="imported">Importado</option></select></label>
+      <label>Código de origem da NF-e (0 a 8)<input name="origin_detail" value="0" maxlength="1"></label>
+      <button class="btn primario">Conferir e enviar</button><div id="mfiscalml"></div></form></div>` : ''}
     ${lojas.length ? `<div class="bloco"><h2>Compatibilidade em massa</h2><div class="sub-titulo">Para anúncios já criados por esta tela. Arquivo .csv com uma linha por anúncio: SKU;MLB111,MLB222 (códigos de veículo do catálogo). Primeiro o portal confere e mostra o resumo; só grava depois de você confirmar.</div>
       <form id="fcompatlote" class="form-cert"><label>Loja<select name="loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select></label>
       <label>Arquivo (.csv)<input type="file" name="arq" accept=".csv,.txt" required></label><button class="btn primario">Conferir e gravar</button><div id="mcompatlote"></div></form></div>` : ''}
@@ -2480,6 +2488,16 @@ document.addEventListener('submit', async (ev) => {
     if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
     if (!(await confirmarTela(`Colocar ${itens.length} alteração(ões) na fila?`))) return;
     await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
+  if (id === 'ffiscalml') { ev.preventDefault();
+    const dados = { loja: f.loja.value, ncm: f.ncm.value, csosn: f.csosn.value, cest: f.cest.value, origin_type: f.origin_type.value, origin_detail: f.origin_detail.value };
+    msg('mfiscalml', 'Conferindo…', true);
+    const s1 = await api('/api/fiscal/enviar-ml', { method: 'POST', body: JSON.stringify({ ...dados, simular: true }) });
+    if (s1.erro) return msg('mfiscalml', s1.erro);
+    const res = `${s1.skus} SKU(s): ${s1.para_enviar} para enviar (${s1.com_custo} com custo), ${s1.ja_enviados} já enviado(s), ${s1.sem_ncm} sem NCM.`;
+    if (!s1.para_enviar) return msg('mfiscalml', res);
+    if (!(await confirmarTela(res + ' Enviar os dados fiscais ao Mercado Livre agora?', 'Enviar'))) return msg('mfiscalml', res + ' Nada foi enviado.', true);
+    const r = await api('/api/fiscal/enviar-ml', { method: 'POST', body: JSON.stringify(dados) });
+    return msg('mfiscalml', r.erro || r.aviso, !r.erro); }
   if (id === 'fcompatlote') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
     const linhas = []; for (const ln of (await arq.text()).split(/\r?\n/)) { const i = ln.indexOf(';'); if (i < 1) continue; const sku = ln.slice(0, i).trim(); const produtos = [...new Set(ln.slice(i + 1).toUpperCase().match(/MLB\d{4,14}/g) || [])]; if (sku && produtos.length) linhas.push({ sku, produtos }); }
     if (!linhas.length) return msg('mcompatlote', 'Nenhuma linha válida no arquivo. Formato: SKU;MLB111,MLB222');

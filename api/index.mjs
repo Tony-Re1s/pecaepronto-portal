@@ -2546,6 +2546,51 @@ Responda só com o texto da resposta.`;
       } }
     return { ok: true, enviados: n, ...resumo, aviso: `${n} envio(s) na fila para ${fazer.length} anúncio(s).` };
   },
+  async 'POST /api/fiscal/enviar-ml'(u, url, req) {
+    // envia ao Mercado Livre os dados fiscais por SKU (POST /items/fiscal_information), usados pelo faturador do ML
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || '').replace(/\D/g, '');
+    const ids = await idsNivel(u, 5);
+    if (!loja || !ids.map(String).includes(loja)) return { erro: 'Escolha uma loja da qual você é dono ou sócio.' };
+    const ncmPadrao = String(b.ncm || '').replace(/\D/g, '').slice(0, 8);
+    if (ncmPadrao && ncmPadrao.length !== 8) return { erro: 'NCM tem 8 dígitos.' };
+    const csosn = String(b.csosn || '').replace(/\D/g, '').slice(0, 3);
+    if (!/^(102|103|300|400|500|900)$/.test(csosn)) return { erro: 'CSOSN inválido. MEI aceita 102, 300, 400 ou 900.' };
+    const cest = String(b.cest || '').replace(/\D/g, '').slice(0, 7);
+    if (cest && cest.length !== 7) return { erro: 'CEST tem 7 dígitos.' };
+    const origemTipo = String(b.origin_type || 'reseller');
+    if (!['manufacturer', 'reseller', 'imported'].includes(origemTipo)) return { erro: 'Origem inválida.' };
+    const origemDet = String(b.origin_detail ?? '0').replace(/\D/g, '').slice(0, 1) || '0';
+    const linhas = await q(`select distinct on (r.sku) r.sku, r.titulo,
+        (select a->>'value_name' from jsonb_array_elements(r.corpo->'attributes') a where a->>'id'='PART_NUMBER' limit 1) codigo
+      from rascunhos r join ml_jobs j on j.id=r.job_id
+      where j.tipo='criar_pausado' and j.status='ok' and j.ml_user_id=$1 order by r.sku, r.id desc`, [loja]);
+    if (!linhas.length) return { erro: 'Nenhum anúncio criado por este portal nesta loja.' };
+    const cods = [...new Set(linhas.map((x) => x.codigo).filter(Boolean))];
+    const prods = cods.length ? await q(`select codigo, custo, ncm from produtos where codigo = any($1::text[])`, ['{' + cods.join(',') + '}']) : [];
+    const porCod = new Map(prods.map((p) => [p.codigo, p]));
+    const jaTem = new Set((await q(`select distinct referencia r from ml_jobs where tipo='fiscal_ml' and ml_user_id=$1 and (status in ('ok','pendente','executando') or (status in ('erro','bloqueado') and criado_em > now() - interval '6 hours'))`, [loja])).map((x) => x.r));
+    const monta = (x) => {
+      const pr = porCod.get(x.codigo) || {};
+      const ncm = String(pr.ncm || '').replace(/\D/g, '').length === 8 ? String(pr.ncm).replace(/\D/g, '') : ncmPadrao;
+      if (!ncm) return null;
+      const tax = { ncm, origin_type: origemTipo, origin_detail: origemDet, csosn };
+      if (cest) tax.cest = cest;
+      const corpo = { sku: x.sku, title: String(x.titulo || x.sku).slice(0, 120), type: 'single', measurement_unit: 'UN', tax_information: tax };
+      if (pr.custo != null) corpo.cost = Number(pr.custo);
+      return corpo;
+    };
+    const fazer = [], semNcm = [];
+    for (const x of linhas) { if (jaTem.has(x.sku)) continue; const c = monta(x); if (c) fazer.push([x.sku, c]); else semNcm.push(x.sku); }
+    const resumo = { skus: linhas.length, para_enviar: fazer.length, ja_enviados: linhas.length - fazer.length - semNcm.length, sem_ncm: semNcm.length, com_custo: fazer.filter(([, c]) => c.cost != null).length };
+    if (b.simular) return { ok: true, simulacao: true, ...resumo, exemplo: fazer.length ? fazer[0][1] : null };
+    if (!fazer.length) return { erro: 'Nada para enviar. ' + resumo.ja_enviados + ' já enviado(s), ' + resumo.sem_ncm + ' sem NCM.' };
+    const trava = await travasDesligadas([loja]);
+    if (trava) return { erro: 'Nada foi enviado: ' + trava };
+    for (const [sku, corpo] of fazer)
+      await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('fiscal_ml',$1,'POST','/items/fiscal_information',$2::jsonb,'pendente',$3,$4)`, [sku, JSON.stringify(corpo), loja, u.uid]);
+    return { ok: true, enviados: fazer.length, ...resumo, aviso: `${fazer.length} envio(s) de dados fiscais na fila.` };
+  },
   async 'GET /api/raiox'(u, url) {
     const ids = await idsNivel(u, 1);
     const id = String(url.searchParams.get('item') || '').toUpperCase();
