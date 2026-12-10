@@ -2113,10 +2113,19 @@ Responda só com o texto da resposta.`;
       const custo = it.custo === undefined || it.custo === '' ? null : numQtd(it.custo);
       const ncm = it.ncm === undefined ? undefined : String(it.ncm).replace(/\D/g, '').slice(0, 8);
       if (ncm && ncm.length !== 8) return { erro: 'NCM tem 8 dígitos (' + cod + ').' };
-      const r = await q(`update produtos set custo=coalesce($3::numeric, custo), ncm=coalesce($4, ncm), cfop=coalesce($5, cfop), origem=coalesce($6, origem), nome=coalesce($7, nome), atualizado_em=now()
-          where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null]);
+      const peso = it.peso === undefined || it.peso === '' ? null : numQtd(it.peso);
+      const estoque = it.estoque === undefined || it.estoque === '' ? null : Math.round(numQtd(it.estoque));
+      const ean = it.ean === undefined ? null : String(it.ean).replace(/\D/g, '').slice(0, 14) || null;
+      const r = await q(`update produtos set custo=coalesce($3::numeric, custo), ncm=coalesce($4, ncm), cfop=coalesce($5, cfop), origem=coalesce($6, origem), nome=coalesce($7, nome),
+            peso_kg=coalesce($8::numeric, peso_kg), estoque_fornecedor=coalesce($9::int, estoque_fornecedor), estoque_fornecedor_em=case when $9::int is null then estoque_fornecedor_em else now() end,
+            ean=coalesce($10, ean), marca=coalesce($11, marca), linha=coalesce($12, linha), atualizado_em=now()
+          where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null,
+          peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null]);
       if (!r.length && it.novo) {
-        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, atualizado_em) values($1,$2,$3,$4,$5,$6,$7,now()) on conflict do nothing`, [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : REGRAS_PADRAO.venda.dentro]);
+        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, peso_kg, estoque_fornecedor, estoque_fornecedor_em, ean, marca, linha, atualizado_em)
+            values($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::int,case when $9::int is null then null else now() end,$10,$11,$12,now()) on conflict do nothing`,
+          [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : null,
+           peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null]);
       }
       n++;
     }
@@ -2510,6 +2519,102 @@ Responda só com o texto da resposta.`;
       n++;
     }
     return { ok: true, enviados: n, aviso: `${n} envio(s) na fila: ${prods.length} veículo(s) em ${meus.length} anúncio(s).` };
+  },
+  async 'POST /api/compat/aplicar-lote'(u, url, req) {
+    // compatibilidade em massa para anúncios criados pelo portal: acha o anúncio pelo SKU na fila de criação (não depende da sincronização)
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || '');
+    if (!/^\d{3,18}$/.test(loja)) return { erro: 'Escolha a loja.' };
+    const ids = await idsNivel(u, 5);
+    if (!ids.map(String).includes(loja)) return { erro: 'Só dono ou sócio da loja grava compatibilidade em massa.' };
+    const mapa = new Map();
+    for (const l of (Array.isArray(b.linhas) ? b.linhas : []).slice(0, 2000)) {
+      const sku = String(l?.sku || '').trim().slice(0, 80);
+      const pr = [...new Set((Array.isArray(l?.produtos) ? l.produtos : []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{4,14}$/.test(x)))].slice(0, 2000);
+      if (sku && pr.length) mapa.set(sku, pr);
+    }
+    if (!mapa.size) return { erro: 'Nenhuma linha válida. Formato: SKU;MLB111,MLB222 (uma linha por anúncio).' };
+    const skus = [...mapa.keys()];
+    const criados = await q(`select distinct on (referencia) referencia sku, substring(resposta from '"id":"(MLB[0-9]+)"') item, substring(resposta from '"user_product_id":"(MLBU[0-9]+)"') up, coalesce(substring(resposta from '"category_id":"(MLB[0-9]+)"'),'MLB191717') cat
+      from ml_jobs where tipo='criar_pausado' and status='ok' and ml_user_id=$1 and referencia = any($2::text[]) order by referencia, id desc`, [loja, skus]);
+    const validos = criados.filter((x) => x.item && x.up);
+    const jaTem = new Set((await q(`select distinct referencia r from ml_jobs where tipo='compat_aplicar' and status in ('ok','pendente','executando') and ml_user_id=$1 and referencia = any($2::text[])`, [loja, validos.map((x) => x.item)])).map((x) => x.r));
+    const fazer = validos.filter((x) => !jaTem.has(x.item));
+    const achados = new Set(criados.map((x) => x.sku));
+    const resumo = { linhas: mapa.size, para_gravar: fazer.length, ja_gravados: validos.length - fazer.length, sem_anuncio: skus.filter((s) => !achados.has(s)).length, sem_dados: criados.length - validos.length, veiculos: fazer.reduce((a, x) => a + mapa.get(x.sku).length, 0) };
+    if (b.simular) return { ok: true, simulacao: true, ...resumo, exemplo_sem_anuncio: skus.filter((s) => !achados.has(s)).slice(0, 5) };
+    if (!fazer.length) return { erro: 'Nada para gravar: ' + (resumo.ja_gravados ? resumo.ja_gravados + ' já gravados; ' : '') + resumo.sem_anuncio + ' SKU(s) sem anúncio criado pelo portal.' };
+    const trav = await q(`select coalesce(apelido, ml_user_id::text) n from lojas where ml_user_id=$1 and not coalesce(escrita_ativa,false)`, [loja]);
+    if ((await cfg('fila_escrita_ativa')) !== 'sim' || trav.length) return { erro: 'A gravação no Mercado Livre está travada' + (trav.length ? ' para ' + trav[0].n : '') + '. Nada foi enviado. Libere no Admin quando for a hora.' };
+    let n = 0;
+    for (const it of fazer) { const prods = mapa.get(it.sku);
+      for (let k = 0; k < prods.length; k += 200) {
+        const corpo = { domain_id: 'MLB-CARS_AND_VANS', category_id: it.cat, products: prods.slice(k, k + 200).map((id) => ({ id, creation_source: 'DEFAULT' })) };
+        await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('compat_aplicar',$1,'POST',$2,$3::jsonb,'pendente',$4,$5)`, [it.item, '/user-products/' + it.up + '/compatibilities', JSON.stringify(corpo), loja, u.uid]);
+        n++;
+      } }
+    return { ok: true, enviados: n, ...resumo, aviso: `${n} envio(s) na fila para ${fazer.length} anúncio(s).` };
+  },
+  async 'POST /api/anuncios/limpar-lista'(u, url, req) {
+    // tira da lista do portal os anúncios que não existem mais no ML (a sincronização só acrescenta e atualiza)
+    if (!(await ehAdmin(u.uid))) return { erro: 'só admin' };
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || '').replace(/\D/g, '');
+    const [lj] = await q(`select l.ml_user_id::text id, coalesce(l.apelido, l.ml_user_id::text) apelido from lojas l join acessos a on a.ml_user_id=l.ml_user_id
+        where l.ml_user_id::text=$1 and a.usuario_id=$2 and a.papel='dono' and l.desconectada_em is null`, [loja, u.uid]);
+    if (!lj) return { erro: 'Escolha uma loja da qual você é dono.' };
+    // o que o próprio portal criou continua na lista; o resto é a cópia velha
+    const criados = `select substring(j.resposta from '"id":"(MLB[0-9]+)"') from ml_jobs j where j.tipo='criar_pausado' and j.status='ok' and j.ml_user_id=$1`;
+    const [c] = await q(`select count(*)::int total, count(*) filter (where id not in (${criados}))::int apagar from ml_itens where ml_user_id=$1`, [lj.id]);
+    if (b.simular) return { ok: true, simulado: true, loja: lj.apelido, total: c.total, apagar: c.apagar, ficam: c.total - c.apagar };
+    if (String(b.confirma || '') !== lj.apelido) return { erro: 'Confirmação da loja não confere.' };
+    const r = await q(`delete from ml_itens where ml_user_id=$1 and id not in (${criados}) returning id`, [lj.id]);
+    return { ok: true, loja: lj.apelido, apagados: r.length, ficam: c.total - r.length, aviso: `${r.length} anúncio(s) saíram da lista do portal. Nada foi tocado no Mercado Livre.` };
+  },
+  async 'POST /api/fiscal/enviar-ml'(u, url, req) {
+    // envia ao Mercado Livre os dados fiscais por SKU (POST /items/fiscal_information), usados pelo faturador do ML
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || '').replace(/\D/g, '');
+    const ids = await idsNivel(u, 5);
+    if (!loja || !ids.map(String).includes(loja)) return { erro: 'Escolha uma loja da qual você é dono ou sócio.' };
+    const ncmPadrao = String(b.ncm || '').replace(/\D/g, '').slice(0, 8);
+    if (ncmPadrao && ncmPadrao.length !== 8) return { erro: 'NCM tem 8 dígitos.' };
+    const csosn = String(b.csosn || '').replace(/\D/g, '').slice(0, 3);
+    if (!/^(102|103|300|400|500|900)$/.test(csosn)) return { erro: 'CSOSN inválido. MEI aceita 102, 300, 400 ou 900.' };
+    const cest = String(b.cest || '').replace(/\D/g, '').slice(0, 7);
+    if (cest && cest.length !== 7) return { erro: 'CEST tem 7 dígitos.' };
+    const origemTipo = String(b.origin_type || 'reseller');
+    if (!['manufacturer', 'reseller', 'imported'].includes(origemTipo)) return { erro: 'Origem inválida.' };
+    const origemDet = String(b.origin_detail ?? '0').replace(/\D/g, '').slice(0, 1) || '0';
+    const linhas = await q(`select distinct on (r.sku) r.sku, r.titulo,
+        (select a->>'value_name' from jsonb_array_elements(r.corpo->'attributes') a where a->>'id'='PART_NUMBER' limit 1) codigo
+      from rascunhos r join ml_jobs j on j.id=r.job_id
+      where j.tipo='criar_pausado' and j.status='ok' and j.ml_user_id=$1 order by r.sku, r.id desc`, [loja]);
+    if (!linhas.length) return { erro: 'Nenhum anúncio criado por este portal nesta loja.' };
+    const cods = [...new Set(linhas.map((x) => x.codigo).filter(Boolean))];
+    const prods = cods.length ? await q(`select codigo, custo, ncm from produtos where codigo = any($1::text[])`, ['{' + cods.join(',') + '}']) : [];
+    const porCod = new Map(prods.map((p) => [p.codigo, p]));
+    const jaTem = new Set((await q(`select distinct referencia r from ml_jobs where tipo='fiscal_ml' and ml_user_id=$1 and (status in ('ok','pendente','executando') or (status in ('erro','bloqueado') and criado_em > now() - interval '6 hours'))`, [loja])).map((x) => x.r));
+    const monta = (x) => {
+      const pr = porCod.get(x.codigo) || {};
+      const ncm = String(pr.ncm || '').replace(/\D/g, '').length === 8 ? String(pr.ncm).replace(/\D/g, '') : ncmPadrao;
+      if (!ncm) return null;
+      const tax = { ncm, origin_type: origemTipo, origin_detail: origemDet, csosn };
+      if (cest) tax.cest = cest;
+      const corpo = { sku: x.sku, title: String(x.titulo || x.sku).slice(0, 120), type: 'single', measurement_unit: 'UN', tax_information: tax };
+      if (pr.custo != null) corpo.cost = Number(pr.custo);
+      return corpo;
+    };
+    const fazer = [], semNcm = [];
+    for (const x of linhas) { if (jaTem.has(x.sku)) continue; const c = monta(x); if (c) fazer.push([x.sku, c]); else semNcm.push(x.sku); }
+    const resumo = { skus: linhas.length, para_enviar: fazer.length, ja_enviados: linhas.length - fazer.length - semNcm.length, sem_ncm: semNcm.length, com_custo: fazer.filter(([, c]) => c.cost != null).length };
+    if (b.simular) return { ok: true, simulacao: true, ...resumo, exemplo: fazer.length ? fazer[0][1] : null };
+    if (!fazer.length) return { erro: 'Nada para enviar. ' + resumo.ja_enviados + ' já enviado(s), ' + resumo.sem_ncm + ' sem NCM.' };
+    const trava = await travasDesligadas([loja]);
+    if (trava) return { erro: 'Nada foi enviado: ' + trava };
+    for (const [sku, corpo] of fazer)
+      await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('fiscal_ml',$1,'POST','/items/fiscal_information',$2::jsonb,'pendente',$3,$4)`, [sku, JSON.stringify(corpo), loja, u.uid]);
+    return { ok: true, enviados: fazer.length, ...resumo, aviso: `${fazer.length} envio(s) de dados fiscais na fila.` };
   },
   async 'GET /api/raiox'(u, url) {
     const ids = await idsNivel(u, 1);
