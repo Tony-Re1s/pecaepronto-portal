@@ -42,7 +42,8 @@ for slug, nomes in FUNCOES.items():
     try:
         with urllib.request.urlopen(req) as r:
             d = json.load(r)
-        print(f"{slug}: {d.get('status')} — variaveis agora: {sorted(d.get('environment') or [])}")
+        dep = d.get("active_deployment") or d.get("current_deployment") or d
+        print(f"{slug}: {dep.get('status')} — variaveis agora: {sorted(dep.get('environment') or [])}")
     except Exception as e:
         falhou = True
         print(f"{slug}: FALHOU ({e.__class__.__name__})")
