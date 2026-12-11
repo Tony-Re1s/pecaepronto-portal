@@ -1114,7 +1114,7 @@ const TELAS = {
       ${lojas.length ? `<div class="acoes"><select id="rasc-loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select>
       <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-reenviar">Tentar de novo (bloqueados)</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> todos</label></div><div id="mrasc">${avisoFixo('__MRASC')}</div>` : ''}
       <div class="tabela"><table><thead><tr><th></th><th>SKU</th><th>Título</th><th>Preço</th><th>Estoque</th><th>Ficha</th><th>Fotos</th><th>Origem</th><th>Situação</th></tr></thead><tbody>
-      ${l.map((r) => `<tr><td>${!r.job_id || r.job_status === 'bloqueado' || r.job_status === 'erro' ? `<input type="checkbox" class="rasc-sel" value="${esc(r.id)}" ${r.job_id ? `data-job="${esc(r.job_id)}"` : ''}>` : ''}</td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td>${n(r.estoque ?? 0)}</td>
+      ${l.map((r) => `<tr><td><input type="checkbox" class="rasc-sel" value="${esc(r.id)}" ${r.job_id ? `data-job="${esc(r.job_id)}"` : ''} ${r.job_status === 'ok' ? 'data-enviado="1"' : ''}></td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td>${n(r.estoque ?? 0)}</td>
         <td><small>${esc(r.marca || 'sem marca')} · peça ${esc(r.part_number || '—')}<br>${r.tipo === 'gold_pro' ? 'Premium' : 'Clássico'} · ${r.frete_gratis ? 'frete grátis' : 'frete pago'} · ${r.descricao_tam ? 'com descrição' : 'sem descrição'}</small></td>
         <td>${/^https:\/\//.test(r.capa_url || '') ? `<img src="${esc(r.capa_url)}" alt="capa" loading="lazy" style="width:56px;height:56px;object-fit:cover;border-radius:8px;display:block">` : ''}<small>${n(r.fotos || 0)} foto(s)</small></td><td><small>${esc(r.grupo)}</small></td>
         <td>${r.job_status ? pillStatus(r.job_status) : `<span class="pill">${esc(r.situacao)}</span>`}${r.job_erro ? `<br><small>Resposta do ML: ${esc(r.job_erro)}</small>` : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum rascunho. Importe a planilha de carga.</td></tr>'}
@@ -2487,7 +2487,8 @@ document.addEventListener('submit', async (ev) => {
     if (ncm.length !== 8) return msg('mncm', 'NCM tem 8 dígitos.');
     const itens = [...document.querySelectorAll('.ed-fiscal[data-campo="ncm"]')].filter((i) => !i.value.trim()).map((i) => ({ codigo: i.dataset.cod, ncm, cfop: d.cfop, origem: d.origem }));
     if (!itens.length) return msg('mncm', 'Nenhum produto sem NCM.');
-    if (!confirm(`Aplicar NCM ${d.ncm} em ${itens.length} produtos sem NCM?`)) return;
+    const amostra = itens.slice(0, 6).map((i) => i.codigo).join(', ') + (itens.length > 6 ? ` e mais ${itens.length - 6}` : '');
+    if (!(await confirmarTela(`Aplicar o NCM ${d.ncm} em ${itens.length} produto(s) que estão sem NCM nesta lista: ${amostra}. Confirma?`, 'Aplicar'))) return;
     await enviar('/api/produtos', { itens }, 'mncm'); }
   if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('.massa-sel:checked')].map((c) => c.value);
     if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
@@ -2678,8 +2679,10 @@ document.addEventListener('click', async (ev) => {
     if (!marc.length) return msg('mrasc', 'Marque os rascunhos.');
     const ids = marc.map((c) => c.value), novos = marc.filter((c) => !c.dataset.job).map((c) => c.value), jobs = marc.filter((c) => c.dataset.job).map((c) => c.dataset.job);
     const fica = (t, ok) => { window.__MRASC = { t, ok }; return rotear(); };
-    if (a === 'rasc-apagar') { if (!(await confirmarTela(`Apagar ${ids.length} rascunho(s)?`, 'Apagar'))) return;
-      const r = await api('/api/rascunhos/apagar', { method: 'POST', body: JSON.stringify({ ids }) }); return fica(r.erro || `${r.apagados} rascunho(s) apagado(s).`, !r.erro); }
+    if (a === 'rasc-apagar') { const env = marc.filter((c) => c.dataset.enviado).length;
+      const txt = env ? `Apagar ${ids.length} rascunho(s), sendo ${env} já enviado(s) ao Mercado Livre? O anúncio no Mercado Livre NÃO é apagado: sai só desta lista do portal, e com ele a referência usada no envio dos dados fiscais.` : `Apagar ${ids.length} rascunho(s)?`;
+      if (!(await confirmarTela(txt, 'Apagar'))) return;
+      const r = await api('/api/rascunhos/apagar', { method: 'POST', body: JSON.stringify({ ids, enviados: env > 0 }) }); return fica(r.erro || `${r.apagados} rascunho(s) apagado(s).`, !r.erro); }
     if (a === 'rasc-reenviar') { if (!jobs.length) return msg('mrasc', 'Marque rascunhos com envio bloqueado.');
       if (!(await confirmarTela(`Tentar de novo o envio de ${jobs.length} anúncio(s)? Cada um é criado no Mercado Livre e pausado em seguida.`, 'Tentar de novo'))) return;
       const r = await api('/api/fila/reenviar', { method: 'POST', body: JSON.stringify({ ids: jobs }) }); return fica(r.erro || `${r.reenviados} envio(s) de volta para a fila.`, !r.erro); }
@@ -2745,6 +2748,7 @@ async function rotear() {
     prepararOrdenacao();
     enfeitarKpis();
     arrumarLayout();
+    if (rota === 'compat') cvMostrar();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();
     if (rota === 'notas') { nfAjustarForm(); const ch = sessionStorage.getItem('pp_dev_forn'); if (ch) { sessionStorage.removeItem('pp_dev_forn'); const f = document.getElementById('fnota'); if (f) { f.tipo.value = 'devolucao_fornecedor'; nfAjustarForm(); document.getElementById('nf-compra').value = ch; document.querySelector('[data-acao="nf-compra"]').click(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' }); } } }

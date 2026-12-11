@@ -2275,8 +2275,10 @@ Responda só com o texto da resposta.`;
     const b = await req.json().catch(() => ({}));
     const donos = await donosDo(u.uid, 5);
     // apaga rascunho que ainda não foi enviado, ou cujo envio ficou bloqueado pela trava (cancelado junto) ou deu erro no ML (nada foi criado)
+    // com enviados=true o dono pode tirar da lista o rascunho já criado no ML (o anúncio lá não é tocado)
+    const sts = b.enviados ? ['bloqueado', 'erro', 'ok'] : ['bloqueado', 'erro'];
     const r = await q(`delete from rascunhos r where id = any($1::bigint[]) and dono_id = any($2::bigint[])
-        and (job_id is null or exists (select 1 from ml_jobs j where j.id=r.job_id and j.status in ('bloqueado','erro'))) returning job_id`, [Array.isArray(b.ids) ? b.ids.slice(0, 2000) : [], donos]);
+        and (job_id is null or exists (select 1 from ml_jobs j where j.id=r.job_id and j.status = any($3::text[]))) returning job_id`, [Array.isArray(b.ids) ? b.ids.slice(0, 2000) : [], donos, sts]);
     const jobs = r.map((x) => x.job_id).filter(Boolean);
     if (jobs.length) await q(`update ml_jobs set status='cancelado', resposta='rascunho apagado', concluido_em=now() where id = any($1::bigint[]) and status='bloqueado'`, ['{' + jobs.join(',') + '}']);
     return { ok: true, apagados: r.length };
