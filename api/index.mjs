@@ -2420,9 +2420,12 @@ Responda só com o texto da resposta.`;
         where l.ml_user_id::text=$1 and a.usuario_id=$2 and a.papel='dono' and l.desconectada_em is null`, [loja, u.uid]);
     if (!lj) return { erro: 'Escolha uma loja da qual você é dono.' };
     const ids = Array.isArray(b.ids) && b.ids.length ? [...new Set(b.ids.map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)))].slice(0, 5000) : null;
-    if (!ids && b.todos !== true) return { erro: 'Informe os códigos dos anúncios ou marque todos.' };
+    // só os encerrados: alvo seguro para limpar lote antigo sem precisar colar centenas de códigos
+    const soEnc = b.so_encerrados === true;
+    if (!ids && !soEnc && b.todos !== true) return { erro: 'Informe os códigos dos anúncios, marque só os encerrados ou marque todos.' };
     const alvo = ids ? '{' + ids.join(',') + '}' : null;
-    const conta = async () => (await q(`select count(*)::int n, count(*) filter (where status='closed')::int enc from ml_itens where ml_user_id=$1 and ($2::text[] is null or id = any($2::text[]))`, [lj.id, alvo]))[0];
+    const filtro = soEnc ? ` and i.status='closed'` : '';
+    const conta = async () => (await q(`select count(*)::int n, count(*) filter (where status='closed')::int enc from ml_itens i where ml_user_id=$1 and ($2::text[] is null or id = any($2::text[]))${soEnc ? ` and status='closed'` : ''}`, [lj.id, alvo]))[0];
     if (b.simular) { const c = await conta(); return { ok: true, simulado: true, loja: lj.apelido, restantes: c.n }; }
     if (String(b.confirma || '') !== lj.apelido) return { erro: 'Confirmação da loja não confere.' };
     const trava = await travasDesligadas([lj.id]);
@@ -2433,10 +2436,10 @@ Responda só com o texto da resposta.`;
     const semJob = (tipo) => `not exists (select 1 from ml_jobs j where j.tipo='${tipo}' and j.referencia=i.id and j.ml_user_id=i.ml_user_id and (j.status in ('pendente','executando','ok') or (j.status in ('erro','bloqueado') and j.criado_em > now() - interval '6 hours')))`;
     const f1 = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id)
         select 'excluir_fechar', i.id, 'PUT', '/items/' || i.id, '{"status":"closed"}'::jsonb, 'pendente', i.ml_user_id, $3 from ml_itens i
-        where i.ml_user_id=$1 and ($2::text[] is null or i.id = any($2::text[])) and i.status<>'closed' and ${semJob('excluir_fechar')} order by i.id limit 150 returning referencia`, [lj.id, alvo, u.uid]);
+        where i.ml_user_id=$1 and ($2::text[] is null or i.id = any($2::text[]))${filtro} and i.status<>'closed' and ${semJob('excluir_fechar')} order by i.id limit 150 returning referencia`, [lj.id, alvo, u.uid]);
     const f2 = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id)
         select 'excluir_apagar', i.id, 'PUT', '/items/' || i.id, '{"deleted":"true"}'::jsonb, 'pendente', i.ml_user_id, $3 from ml_itens i
-        where i.ml_user_id=$1 and ($2::text[] is null or i.id = any($2::text[])) and i.status='closed' and ${semJob('excluir_apagar')} order by i.id limit 150 returning referencia`, [lj.id, alvo, u.uid]);
+        where i.ml_user_id=$1 and ($2::text[] is null or i.id = any($2::text[]))${filtro} and i.status='closed' and ${semJob('excluir_apagar')} order by i.id limit 150 returning referencia`, [lj.id, alvo, u.uid]);
     const c = await conta();
     const [fl] = await q(`select count(*) filter (where status in ('pendente','executando'))::int na_fila,
         count(distinct referencia) filter (where status in ('erro','bloqueado') and criado_em > now() - interval '6 hours')::int falhas,
