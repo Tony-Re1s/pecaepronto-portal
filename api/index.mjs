@@ -2106,7 +2106,7 @@ Responda só com o texto da resposta.`;
     const donos = await donosDo(u.uid, 3);
     if (!donos.length) return { erro: 'Sem permissão.' };
     const lista = Array.isArray(b.itens) ? b.itens.slice(0, 500) : [b];
-    let n = 0;
+    let n = 0, nPp = 0;
     for (const it of lista) {
       const cod = String(it.codigo || '').trim().slice(0, 40);
       if (!cod) continue;
@@ -2127,9 +2127,15 @@ Responda só com o texto da resposta.`;
           [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : null,
            peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null]);
       }
+      const pp = String(it.pp || '').trim().toUpperCase().slice(0, 40);
+      if (pp) {
+        await q(`insert into pp_codigo(dono_id, pp, codigo) values($1,$2,$3)
+            on conflict (dono_id, pp) do update set codigo=excluded.codigo`, [donos[0], pp, cod]);
+        nPp++;
+      }
       n++;
     }
-    return { ok: true, atualizados: n };
+    return { ok: true, atualizados: n, pp: nPp };
   },
   async 'GET /api/kits'(u) {
     const donos = await donosDo(u.uid, 3);
