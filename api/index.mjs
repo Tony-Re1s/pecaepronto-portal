@@ -21,6 +21,26 @@ async function q(query, params = []) {
 }
 const cfg = async (k) => (await q('select valor from app_config where chave=$1', [k]))[0]?.valor;
 
+// ---------- segredos ----------
+// Chaves e tokens NAO ficam no banco: cada um e uma variavel secreta da funcao no Neon.
+// O banco (app_config) so e consultado como ponte enquanto a migracao nao termina;
+// assim que a variavel existir, ela manda. Quando todas estiverem no Neon, as linhas
+// correspondentes de app_config devem ser apagadas.
+const ENV_SEGREDO = {
+  admin_key: 'ADMIN_KEY',
+  anthropic_api_key: 'ANTHROPIC_API_KEY',
+  openai_api_key: 'OPENAI_API_KEY',
+  gemini_api_key: 'GEMINI_API_KEY',
+  ml_client_id: 'ML_CLIENT_ID',
+  ml_client_secret: 'ML_CLIENT_SECRET',
+  ml_redirect_uri: 'ML_REDIRECT_URI',
+  telegram_bot_token: 'TELEGRAM_BOT_TOKEN',
+  telegram_webhook_secret: 'TELEGRAM_WEBHOOK_SECRET',
+  google_client_id: 'GOOGLE_CLIENT_ID',
+};
+const seg = async (k) => process.env[ENV_SEGREDO[k]] || (await cfg(k));
+
+
 // ---------- sessão ----------
 const b64u = (b) => Buffer.from(b).toString('base64url');
 // Chave mestra: variável secreta da função (PORTAL_CHAVE_MESTRA), criada pelo dono no console do Neon.
@@ -80,7 +100,7 @@ async function verificarGoogle(idToken) {
   const key = await chaveGoogle(head.kid);
   if (!key || head.alg !== 'RS256') throw new Error('chave');
   const ok = crypto.verify('RSA-SHA256', Buffer.from(`${h}.${p}`), key, Buffer.from(s, 'base64url'));
-  const cid = await cfg('google_client_id');
+  const cid = await seg('google_client_id');
   if (!ok || body.aud !== cid || !['accounts.google.com', 'https://accounts.google.com'].includes(body.iss)
       || body.exp * 1000 < Date.now() || !body.email_verified) throw new Error('token');
   return body;
@@ -810,7 +830,7 @@ async function parametrosDre(dono) {
 }
 // IA de texto: chave própria do app_config (Anthropic/OpenAI/Gemini) ou o AI Gateway do Neon
 async function iaTexto(prompt) {
-  const kA = await cfg('anthropic_api_key'), kO = await cfg('openai_api_key'), kG = await cfg('gemini_api_key');
+  const kA = await seg('anthropic_api_key'), kO = await seg('openai_api_key'), kG = await seg('gemini_api_key');
   const AI_URL = process.env.NEON_AI_GATEWAY_BASE_URL, AI_TOKEN = process.env.NEON_AI_GATEWAY_TOKEN;
   if (kA || (!kO && !kG)) {
     if (!kA && !AI_URL) throw new Error('nenhuma IA configurada');
@@ -836,7 +856,7 @@ async function iaTexto(prompt) {
 // ---------- rotas ----------
 const ROTAS = {
   async 'GET /api/config'() {
-    return { google_client_id: (await cfg('google_client_id')) || null };
+    return { google_client_id: (await seg('google_client_id')) || null };
   },
   async 'GET /api/me'(u) {
     const [me] = await q('select id, email, nome, admin_sistema from usuarios where id=$1', [u.uid]);
@@ -1042,7 +1062,7 @@ const ROTAS = {
     const b = await req.json();
     const loja = (await lojasDo(u.uid)).find((l) => l.id === String(b.loja) && l.papel === 'dono');
     if (!loja) return { erro: 'Só o dono da loja pode desconectar.' };
-    const cid = await cfg('ml_client_id');
+    const cid = await seg('ml_client_id');
     // Marca a loja, tira o acesso de todos menos do dono, cancela a fila da loja e pede ao ML para revogar a autorização.
     await q(`with m as (update lojas set desconectada_em=now(), escrita_ativa=false where ml_user_id=$1 and desconectada_em is null returning ml_user_id),
         a as (delete from acessos where ml_user_id in (select ml_user_id from m) and papel<>'dono'),
@@ -1618,7 +1638,7 @@ const ROTAS = {
     const state = crypto.randomBytes(24).toString('base64url');
     await q("delete from ml_oauth_state where criado_em < now() - interval '1 day'");
     await q('insert into ml_oauth_state (state, usuario_id) values ($1, $2)', [state, u.uid]);
-    const cid = await cfg('ml_client_id'), redir = await cfg('ml_redirect_uri');
+    const cid = await seg('ml_client_id'), redir = await seg('ml_redirect_uri');
     return { url: 'https://auth.mercadolivre.com.br/authorization?' + new URLSearchParams({ response_type: 'code', client_id: cid, redirect_uri: redir, state }) };
   },
 

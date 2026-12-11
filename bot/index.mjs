@@ -17,9 +17,29 @@ async function q(query, params = []) {
 }
 const cfg = async (k) => (await q('select valor from app_config where chave=$1', [k]))[0]?.valor;
 
+// ---------- segredos ----------
+// Chaves e tokens NAO ficam no banco: cada um e uma variavel secreta da funcao no Neon.
+// O banco (app_config) so e consultado como ponte enquanto a migracao nao termina;
+// assim que a variavel existir, ela manda. Quando todas estiverem no Neon, as linhas
+// correspondentes de app_config devem ser apagadas.
+const ENV_SEGREDO = {
+  admin_key: 'ADMIN_KEY',
+  anthropic_api_key: 'ANTHROPIC_API_KEY',
+  openai_api_key: 'OPENAI_API_KEY',
+  gemini_api_key: 'GEMINI_API_KEY',
+  ml_client_id: 'ML_CLIENT_ID',
+  ml_client_secret: 'ML_CLIENT_SECRET',
+  ml_redirect_uri: 'ML_REDIRECT_URI',
+  telegram_bot_token: 'TELEGRAM_BOT_TOKEN',
+  telegram_webhook_secret: 'TELEGRAM_WEBHOOK_SECRET',
+  google_client_id: 'GOOGLE_CLIENT_ID',
+};
+const seg = async (k) => process.env[ENV_SEGREDO[k]] || (await cfg(k));
+
+
 let TOKEN = null;
 async function tg(method, body) {
-  TOKEN = TOKEN || (await cfg('telegram_bot_token'));
+  TOKEN = TOKEN || (await seg('telegram_bot_token'));
   const r = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
@@ -93,7 +113,7 @@ async function lerEtiquetaComRetentativa(b64, mime, aoRepetir) {
 // Usa a chave própria que estiver no app_config (Anthropic, OpenAI ou Gemini); sem nenhuma, usa o AI Gateway do Neon.
 async function lerEtiqueta(b64, mime, reforco = '') {
   const modelo = await cfg('ia_modelo');
-  const kA = await cfg('anthropic_api_key'), kO = await cfg('openai_api_key'), kG = await cfg('gemini_api_key');
+  const kA = await seg('anthropic_api_key'), kO = await seg('openai_api_key'), kG = await seg('gemini_api_key');
   if (kA || !(kO || kG)) {
     const url = kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`;
     const auth = kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` };
@@ -139,14 +159,14 @@ async function lerEtiqueta(b64, mime, reforco = '') {
 // Quem conhece a peça manda um áudio (ou texto) dizendo o que serve. O que ele disser vale como verdade, mas SÓ para o que
 // ele citar: se falar só da Zafira, corrige só a Zafira; o resto da leitura fica como está.
 async function baixarArquivo(file_id) {
-  TOKEN = TOKEN || (await cfg('telegram_bot_token'));
+  TOKEN = TOKEN || (await seg('telegram_bot_token'));
   const f = await tg('getFile', { file_id });
   if (!f.ok) throw new Error('getFile falhou');
   const r = await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.result.file_path}`);
   return Buffer.from(await r.arrayBuffer());
 }
 async function transcreverAudio(buf, mime) {
-  const kG = await cfg('gemini_api_key'), kO = await cfg('openai_api_key');
+  const kG = await seg('gemini_api_key'), kO = await seg('openai_api_key');
   if (kG) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${(await cfg('ia_modelo_audio')) || 'gemini-2.5-flash'}:generateContent`, {
       method: 'POST', headers: { 'x-goog-api-key': kG, 'content-type': 'application/json' },
@@ -175,7 +195,7 @@ const FERRAMENTA_CORRECAO = {
     resumo: { type: 'string', description: 'Uma frase curta dizendo o que foi corrigido.' } }, required: ['veiculos', 'resumo'] },
 };
 async function interpretarCorrecao(et, fala) {
-  const kA = await cfg('anthropic_api_key');
+  const kA = await seg('anthropic_api_key');
   const url = kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`;
   const auth = kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` };
   const atual = (et.veiculos || []).map((v) => `${v.modelo} (${v.ano_ini ?? '…'}–${v.ano_fim ?? 'atual'})`).join('; ');
@@ -358,7 +378,7 @@ async function reprocessar() {
 
 // ===== Perguntas do ML pelo Telegram (avisos enviados pelo worker; aqui só os botões) =====
 async function iaTexto(prompt) {
-  const kA = await cfg('anthropic_api_key'), kO = await cfg('openai_api_key'), kG = await cfg('gemini_api_key');
+  const kA = await seg('anthropic_api_key'), kO = await seg('openai_api_key'), kG = await seg('gemini_api_key');
   if (kA || !(kO || kG)) {
     const r = await fetch(kA ? 'https://api.anthropic.com/v1/messages' : `${AI_URL}/anthropic/v1/messages`, { method: 'POST',
       headers: { ...(kA ? { 'x-api-key': kA } : { authorization: `Bearer ${AI_TOKEN}` }), 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
@@ -489,13 +509,13 @@ export default {
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === '/setup') {
-      const secret = await cfg('telegram_webhook_secret');
+      const secret = await seg('telegram_webhook_secret');
       const r = await tg('setWebhook', { url: `${url.origin}/tg`, secret_token: secret, allowed_updates: ['message', 'edited_message', 'callback_query'] });
       const me = await tg('getMe', {});
       return Response.json({ webhook: r.ok, descricao: r.description, bot: me.result?.username });
     }
     if (url.pathname === '/tg' && req.method === 'POST') {
-      if (req.headers.get('x-telegram-bot-api-secret-token') !== (await cfg('telegram_webhook_secret'))) return new Response('no', { status: 401 });
+      if (req.headers.get('x-telegram-bot-api-secret-token') !== (await seg('telegram_webhook_secret'))) return new Response('no', { status: 401 });
       const u = await req.json();
       const novo = await q('insert into bot_updates(update_id) values($1) on conflict do nothing returning update_id', [u.update_id]);
       if (!novo.length) return new Response('ok');
