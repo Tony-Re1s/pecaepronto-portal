@@ -2571,7 +2571,7 @@ Responda só com o texto da resposta.`;
         for (const a of ant) for (const pr of ((a.corpo && (a.corpo.products || (a.corpo.create && a.corpo.create.products))) || [])) if (pr && pr.id) antes.add(String(pr.id));
         const tirar = [...antes].filter((id) => !prods.includes(id));
         for (let k = 0; k < tirar.length; k += 200) {
-          const corpo = { delete: { products: tirar.slice(k, k + 200).map((id) => ({ id })) } };
+          const corpo = { domain_id: 'MLB-CARS_AND_VANS', category_id: it.cat, delete: { products: tirar.slice(k, k + 200).map((id) => ({ id })) } };
           await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('compat_trocar',$1,'PUT',$2,$3::jsonb,'pendente',$4,$5)`, [it.item, '/user-products/' + it.up + '/compatibilities', JSON.stringify(corpo), loja, u.uid]);
           n++;
         }
