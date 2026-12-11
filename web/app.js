@@ -2506,7 +2506,7 @@ document.addEventListener('submit', async (ev) => {
     if (!(await confirmarTela(`${itens.length} produto(s) no arquivo: ${novos} novo(s) e ${itens.length - novos} já cadastrado(s) para atualizar. Cadastrar agora?`, 'Cadastrar'))) return msg('mprodcsv', 'Nada foi feito.', true);
     const r = await api('/api/produtos', { method: 'POST', body: JSON.stringify({ itens }) });
     if (r.erro) return msg('mprodcsv', r.erro);
-    msg('mprodcsv', `${r.atualizados} produto(s) gravados.`, true); return rotear(); }
+    msg('mprodcsv', `${r.atualizados} produto(s) gravados. Atualizando a lista…`, true); setTimeout(rotear, 2500); return; }
   if (id === 'ffiscalml') { ev.preventDefault();
     const dados = { loja: f.loja.value, ncm: f.ncm.value, csosn: f.csosn.value, cest: f.cest.value, origin_type: f.origin_type.value, origin_detail: f.origin_detail.value };
     msg('mfiscalml', 'Conferindo…', true);
