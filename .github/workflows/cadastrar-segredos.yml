@@ -19,6 +19,7 @@ jobs:
   cadastrar:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Enviar ao Neon
         env:
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
