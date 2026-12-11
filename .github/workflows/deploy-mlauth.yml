@@ -1,0 +1,35 @@
+# Publica a conexão com o Mercado Livre (pasta mlauth/) na função "mlauth" do Neon quando ela muda na main.
+# Segredos necessários no repositório (Settings > Secrets and variables > Actions):
+#   NEON_API_KEY     chave de API do Neon (Account settings > API keys)
+#   NEON_PROJECT_ID  id do projeto no Neon
+#   NEON_BRANCH_ID   id do branch (br-...) onde a função roda
+name: Publicar conexão com o Mercado Livre
+on:
+  push:
+    branches: [main]
+    paths: ['mlauth/**']
+  workflow_dispatch:
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir sintaxe
+        run: node --check mlauth/index.mjs
+      - name: Empacotar
+        run: cd mlauth && zip -9 -X ../mlauth.zip index.mjs
+      - name: Publicar no Neon
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+          NEON_BRANCH_ID: ${{ secrets.NEON_BRANCH_ID }}
+        run: |
+          set -e
+          code=$(curl -sS -o resposta.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $NEON_API_KEY" \
+            -F "zip=@mlauth.zip;type=application/zip" \
+            "https://console.neon.tech/api/v2/projects/$NEON_PROJECT_ID/branches/$NEON_BRANCH_ID/functions/mlauth/deployments")
+          echo "HTTP $code"
+          # mostra só o status da publicação, sem ecoar variáveis
+          python3 -c "import json;d=json.load(open('resposta.json'));print({k:d.get(k) for k in ('id','status')} if isinstance(d,dict) else 'ok')" || true
+          test "$code" -lt 300
