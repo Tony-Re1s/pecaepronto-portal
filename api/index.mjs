@@ -2546,16 +2546,20 @@ Responda só com o texto da resposta.`;
     const criados = await q(`select distinct on (referencia) referencia sku, substring(resposta from '"id":"(MLB[0-9]+)"') item, substring(resposta from '"user_product_id":"(MLBU[0-9]+)"') up, coalesce(substring(resposta from '"category_id":"(MLB[0-9]+)"'),'MLB191717') cat
       from ml_jobs where tipo='criar_pausado' and status='ok' and ml_user_id=$1 and referencia = any($2::text[]) order by referencia, id desc`, [loja, skus]);
     const validos = criados.filter((x) => x.item && x.up);
+    const trocar = !!b.trocar;
     const jaTem = new Set((await q(`select distinct referencia r from ml_jobs where tipo='compat_aplicar' and status in ('ok','pendente','executando') and ml_user_id=$1 and referencia = any($2::text[])`, [loja, validos.map((x) => x.item)])).map((x) => x.r));
-    const fazer = validos.filter((x) => !jaTem.has(x.item));
+    // trocar: regrava mesmo quem já tem, apagando antes a compatibilidade que o próprio vendedor criou
+    const fazer = trocar ? validos : validos.filter((x) => !jaTem.has(x.item));
     const achados = new Set(criados.map((x) => x.sku));
-    const resumo = { linhas: mapa.size, para_gravar: fazer.length, ja_gravados: validos.length - fazer.length, sem_anuncio: skus.filter((s) => !achados.has(s)).length, sem_dados: criados.length - validos.length, veiculos: fazer.reduce((a, x) => a + mapa.get(x.sku).length, 0) };
+    const resumo = { trocar, linhas: mapa.size, para_gravar: fazer.length, ja_gravados: trocar ? 0 : validos.length - fazer.length, para_trocar: trocar ? validos.filter((x) => jaTem.has(x.item)).length : 0, sem_anuncio: skus.filter((s) => !achados.has(s)).length, sem_dados: criados.length - validos.length, veiculos: fazer.reduce((a, x) => a + mapa.get(x.sku).length, 0) };
     if (b.simular) return { ok: true, simulacao: true, ...resumo, exemplo_sem_anuncio: skus.filter((s) => !achados.has(s)).slice(0, 5) };
     if (!fazer.length) return { erro: 'Nada para gravar: ' + (resumo.ja_gravados ? resumo.ja_gravados + ' já gravados; ' : '') + resumo.sem_anuncio + ' SKU(s) sem anúncio criado pelo portal.' };
     const trav = await q(`select coalesce(apelido, ml_user_id::text) n from lojas where ml_user_id=$1 and not coalesce(escrita_ativa,false)`, [loja]);
     if ((await cfg('fila_escrita_ativa')) !== 'sim' || trav.length) return { erro: 'A gravação no Mercado Livre está travada' + (trav.length ? ' para ' + trav[0].n : '') + '. Nada foi enviado. Libere no Admin quando for a hora.' };
     let n = 0;
     for (const it of fazer) { const prods = mapa.get(it.sku);
+      // apaga primeiro: o id menor faz o DELETE rodar antes do POST na fila. O ML só apaga compatibilidade criada pelo vendedor.
+      if (trocar && jaTem.has(it.item)) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, status, ml_user_id, usuario_id) values('compat_apagar',$1,'DELETE',$2,'pendente',$3,$4)`, [it.item, '/items/' + it.item + '/compatibilities', loja, u.uid]);
       for (let k = 0; k < prods.length; k += 200) {
         const corpo = { domain_id: 'MLB-CARS_AND_VANS', category_id: it.cat, products: prods.slice(k, k + 200).map((id) => ({ id, creation_source: 'DEFAULT' })) };
         await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('compat_aplicar',$1,'POST',$2,$3::jsonb,'pendente',$4,$5)`, [it.item, '/user-products/' + it.up + '/compatibilities', JSON.stringify(corpo), loja, u.uid]);
