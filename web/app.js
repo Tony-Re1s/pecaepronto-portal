@@ -1025,7 +1025,7 @@ const TELAS = {
       <div class="kpi"><span>Vendidos (90 dias)</span><strong>${n(l.reduce((s, p) => s + Number(p.vendas90 || 0), 0))}</strong><small>${n(l.filter((p) => p.vendas90 > 0).length)} produtos venderam</small></div>
       <div class="kpi"><span>Sem anúncio ativo</span><strong>${n(l.filter((p) => !p.ativos).length)}</strong><small>com estoque: ${n(l.filter((p) => !p.ativos && sitF(p) === 'firme').length)}</small></div>
     </div>
-    <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Arquivo .csv com ponto e vírgula, uma linha por produto e esta ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor. Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
+    <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Arquivo .csv com ponto e vírgula, uma linha por produto e esta ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor;pp. A última coluna (pp) é o código PP do anúncio, e vincula o código PP a este produto. Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
       <form id="fprodcsv" class="form-cert"><label>Arquivo (.csv)<input type="file" name="arq" accept=".csv,.txt" required></label><button class="btn primario">Conferir e cadastrar</button><div id="mprodcsv"></div></form></div>
     <div class="bloco"><h2>Fornecedores</h2><div class="sub-titulo">Consulta automática de estoque pela API do fornecedor: ligue por fornecedor; no produto dá para fazer exceção. Giro = vendas de 90 dias ÷ estoque do fornecedor.</div>
       <div class="tabela"><table class="sem-ordem"><thead><tr><th>Fornecedor</th><th>Produtos</th><th>Com estoque</th><th>Estoque baixo</th><th>Estoque total</th><th>Vendas 90 d</th><th>Giro</th><th>Estoque automático (API)</th><th>Última consulta</th></tr></thead><tbody>
@@ -2495,19 +2495,19 @@ document.addEventListener('submit', async (ev) => {
     if (!(await confirmarTela(`Colocar ${itens.length} alteração(ões) na fila?`))) return;
     await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
   if (id === 'fprodcsv') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
-    const COL = ['codigo', 'nome', 'custo', 'peso', 'estoque', 'ncm', 'ean', 'marca', 'linha', 'fornecedor'];
+    const COL = ['codigo', 'nome', 'custo', 'peso', 'estoque', 'ncm', 'ean', 'marca', 'linha', 'fornecedor', 'pp'];
     const itens = [];
     for (const ln of (await arq.text()).split(/\r?\n/)) {
       const p = ln.split(';').map((x) => x.trim()); if (!p[0] || /^c[oó]digo$/i.test(p[0])) continue;
       const it = { novo: true }; COL.forEach((c, k) => { if (p[k] !== undefined && p[k] !== '') it[c] = p[k]; }); itens.push(it);
     }
-    if (!itens.length) return msg('mprodcsv', 'Nenhuma linha válida. Ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor');
+    if (!itens.length) return msg('mprodcsv', 'Nenhuma linha válida. Ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor;pp');
     const jah = (window.__PRODS || []).map((x) => String(x.codigo));
     const novos = itens.filter((i) => !jah.includes(String(i.codigo))).length;
-    if (!(await confirmarTela(`${itens.length} produto(s) no arquivo: ${novos} novo(s) e ${itens.length - novos} já cadastrado(s) para atualizar. Cadastrar agora?`, 'Cadastrar'))) return msg('mprodcsv', 'Nada foi feito.', true);
+    if (!(await confirmarTela(`${itens.length} produto(s) no arquivo: ${novos} novo(s) e ${itens.length - novos} já cadastrado(s) para atualizar.${itens.filter((i) => i.pp).length ? ' ' + itens.filter((i) => i.pp).length + ' com código PP para vincular.' : ''} Cadastrar agora?`, 'Cadastrar'))) return msg('mprodcsv', 'Nada foi feito.', true);
     const r = await api('/api/produtos', { method: 'POST', body: JSON.stringify({ itens }) });
     if (r.erro) return msg('mprodcsv', r.erro);
-    msg('mprodcsv', `${r.atualizados} produto(s) gravados. Atualizando a lista…`, true); setTimeout(rotear, 2500); return; }
+    msg('mprodcsv', `${r.atualizados} produto(s) gravados${r.pp ? ' e ' + r.pp + ' código(s) PP vinculado(s)' : ''}. Atualizando a lista…`, true); setTimeout(rotear, 2500); return; }
   if (id === 'ffiscalml') { ev.preventDefault();
     const dados = { loja: f.loja.value, ncm: f.ncm.value, csosn: f.csosn.value, cest: f.cest.value, origin_type: f.origin_type.value, origin_detail: f.origin_detail.value };
     msg('mfiscalml', 'Conferindo…', true);
