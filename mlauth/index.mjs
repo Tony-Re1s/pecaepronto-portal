@@ -255,13 +255,41 @@ async function avisosRotina() {
 }
 
 // Depois de um GET de sincronização: grava e, se houver, agenda a próxima página.
+// Tira da lista do portal os anúncios que não apareceram na última varredura completa (sumiram do ML).
+// Trava de segurança: se a varredura veio curta demais, não apaga nada — provavelmente ela falhou no meio.
+async function limparSumidos(j) {
+  const ml = j.ml_user_id, inicio = j.referencia;
+  const [c] = await q(`select count(*)::int total, count(*) filter (where sincronizado_em < $2::timestamptz)::int sumidos
+      from ml_itens where ml_user_id=$1`, [ml, inicio]);
+  let resposta;
+  if (!c.total || c.sumidos === 0) resposta = 'nada a tirar';
+  else if (c.sumidos > c.total / 2) resposta = `varredura curta (${c.sumidos} de ${c.total}): nada foi tirado`;
+  else {
+    const r = await q(`delete from ml_itens where ml_user_id=$1 and sincronizado_em < $2::timestamptz returning id`, [ml, inicio]);
+    resposta = `${r.length} anúncio(s) saíram da lista (sumiram do ML)`;
+  }
+  await sql`update ml_jobs set status='ok', resposta=${resposta}, concluido_em=now() where id=${j.id}`;
+  return resposta;
+}
+
 async function posSync(j, d) {
   const ml = j.ml_user_id, u = new URL('https://x' + j.caminho);
   if (j.tipo === 'sync_itens_ids') {
     const ids = d.results || [];
+    const chaveVarredura = 'sync_varredura_' + ml;
+    // a primeira página da varredura marca a hora de início; o que não for visto até o fim saiu do ML
+    if (!u.searchParams.get('scroll_id')) await sql`insert into app_config(chave, valor) values(${chaveVarredura}, ${new Date().toISOString()}) on conflict (chave) do update set valor=excluded.valor`;
+    // marcar como visto não depende do detalhe: a própria varredura já lista todos os ids da loja
+    const soMlb = ids.filter((x) => /^MLB\d+$/.test(x));
+    if (soMlb.length) await q(`update ml_itens set sincronizado_em=now() where ml_user_id=$1 and id = any($2::text[])`, [ml, '{' + soMlb.join(',') + '}']);
     if (ids.length && d.scroll_id) { u.searchParams.set('scroll_id', d.scroll_id); await sql`insert into ml_jobs(tipo,metodo,caminho,ml_user_id,status) values('sync_itens_ids','GET',${u.pathname + u.search},${ml},'pendente')`; }
     // multiget novo do ML: /items/bulk?ids= (até 20 por chamada; o limite conta chamadas, não o tamanho da resposta)
     for (let i = 0; i < ids.length; i += 20) await enfileirar('sync_itens_det', ml, '/items/bulk?ids=' + ids.slice(i, i + 20).join(',') + '&attributes=' + ITEM_ATTR_BULK);
+    // fim da varredura: a limpeza entra depois dos detalhes porque a fila respeita a ordem dos ids
+    if (!(ids.length && d.scroll_id)) {
+      const inicio = await cfg(chaveVarredura);
+      if (inicio) await enfileirar('sync_itens_limpar', ml, '/sync_itens_limpar', inicio);
+    }
     return 'ids ' + ids.length;
   }
   if (j.tipo === 'sync_itens_det') { const l = (Array.isArray(d) ? d : [d]).map((x) => (x && x.body) ? (x.code === undefined || x.code === 200 ? x.body : null) : x); await avisosItens(ml, l); return 'itens ' + await gravarItens(ml, l); }
@@ -391,7 +419,7 @@ async function agendarSync() {
       for (const x of rev) await enfileirar('sync_moderacao', ml, '/moderations/last_moderation/' + x.id + '-ITM', x.id);
       const perf = await q(`select i.id from ml_itens i left join ml_itens_qualidade g on g.item_id=i.id
           left join (select x->>'id' item, count(*) n from ml_pedidos p, jsonb_array_elements(p.itens) x where p.ml_user_id=$1 and p.criado > now() - interval '90 days' group by 1) v on v.item=i.id
-          where i.ml_user_id=$1 and i.status in ('active','paused','under_review') and (g.perf_em is null or g.perf_em < now() - interval '7 days')
+          where i.ml_user_id=$1 and i.status='active' and (g.perf_em is null or g.perf_em < now() - interval '7 days')
           order by coalesce(v.n,0) desc, g.perf_em nulls first limit 200`, [ml]);
       for (const x of perf) await enfileirar('sync_performance', ml, '/item/' + x.id + '/performance', x.id);
     }
@@ -418,7 +446,7 @@ async function worker() {
   for (const j of jobs) {
     if (j.tipo === 'revogar') { await revogar(j); continue; }
     // POST que só consulta o catálogo de veículos (não altera nada no ML) não conta como escrita
-    const leituraPost = j.metodo === 'POST' && /^\/(catalog_domains\/[A-Z0-9-]+\/attributes\/[A-Z_]+\/top_values|catalog_compatibilities\/products_search\/(chunks|count_family_products))(\?|$)/.test(j.caminho);
+    const leituraPost = j.metodo === 'POST' && /^\/(catalog_domains\/[A-Z0-9_-]+\/attributes\/[A-Z_]+\/top_values|catalog_compatibilities\/products_search\/(chunks|count_family_products))(\?|$)/.test(j.caminho);
     const escrita = j.metodo !== 'GET' && !leituraPost;
     if (escrita && (!escritaLiberada || !lojasLiberadas.has(String(j.ml_user_id)))) {
       await sql`update ml_jobs set status='bloqueado', resposta=${!escritaLiberada ? 'escrita geral desligada no Admin' : 'escrita desta loja desligada'}, concluido_em=now() where id=${j.id}`;
@@ -428,6 +456,8 @@ async function worker() {
       await sql`update ml_jobs set status='bloqueado', resposta='loja fora da lista de sincronização', concluido_em=now() where id=${j.id}`;
       continue;
     }
+    // limpeza da varredura: só mexe no banco do portal, não chama o Mercado Livre
+    if (j.tipo === 'sync_itens_limpar') { await limparSumidos(j); ok++; continue; }
     const t = tokens[j.ml_user_id] || (tokens[j.ml_user_id] = await tokenValido(j.ml_user_id));
     // foto do "antes" para auditoria e desfazer
     let antes = null;
