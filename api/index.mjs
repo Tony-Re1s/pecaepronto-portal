@@ -2562,7 +2562,8 @@ Responda só com o texto da resposta.`;
     let n = 0;
     for (const it of fazer) { const prods = mapa.get(it.sku);
       // apaga primeiro: o id menor faz o DELETE rodar antes do POST na fila. O ML só apaga compatibilidade criada pelo vendedor.
-      if (trocar && jaTem.has(it.item)) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, status, ml_user_id, usuario_id) values('compat_apagar',$1,'DELETE',$2,'pendente',$3,$4)`, [it.item, '/items/' + it.item + '/compatibilities', loja, u.uid]);
+      // o ML exige apagar pelo user product quando o anúncio tem compatibilidade de user product (que é como o portal grava)
+      if (trocar && jaTem.has(it.item)) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, status, ml_user_id, usuario_id) values('compat_apagar',$1,'DELETE',$2,'pendente',$3,$4)`, [it.item, '/user-products/' + it.up + '/compatibilities', loja, u.uid]);
       for (let k = 0; k < prods.length; k += 200) {
         const corpo = { domain_id: 'MLB-CARS_AND_VANS', category_id: it.cat, products: prods.slice(k, k + 200).map((id) => ({ id, creation_source: 'DEFAULT' })) };
         await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('compat_aplicar',$1,'POST',$2,$3::jsonb,'pendente',$4,$5)`, [it.item, '/user-products/' + it.up + '/compatibilities', JSON.stringify(corpo), loja, u.uid]);
