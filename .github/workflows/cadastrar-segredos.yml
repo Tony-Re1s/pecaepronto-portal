@@ -1,0 +1,37 @@
+# Leva as chaves guardadas em Secrets do repositorio para as variaveis secretas
+# das funcoes do Neon (portal, mlauth e central).
+#
+# Como usar:
+#   1. Settings > Secrets and variables > Actions > New repository secret
+#      Cadastre so o que for trocar. Nomes aceitos:
+#        ADMIN_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,
+#        ML_CLIENT_ID, ML_CLIENT_SECRET, ML_REDIRECT_URI,
+#        TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, GOOGLE_CLIENT_ID
+#   2. Actions > "Cadastrar segredos nas funcoes" > Run workflow
+#
+# O deploy do Neon MESCLA: variavel que nao for enviada continua como esta.
+# Por isso PORTAL_CHAVE_MESTRA e TOKEN_KEY nao correm risco.
+# Nenhum valor e impresso no log.
+name: Cadastrar segredos nas funcoes
+on:
+  workflow_dispatch:
+jobs:
+  cadastrar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enviar ao Neon
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+          NEON_BRANCH_ID: ${{ secrets.NEON_BRANCH_ID }}
+          ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ML_CLIENT_ID: ${{ secrets.ML_CLIENT_ID }}
+          ML_CLIENT_SECRET: ${{ secrets.ML_CLIENT_SECRET }}
+          ML_REDIRECT_URI: ${{ secrets.ML_REDIRECT_URI }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+        run: python3 .github/scripts/cadastrar_segredos.py
