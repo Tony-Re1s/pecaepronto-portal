@@ -2891,7 +2891,17 @@ export default {
         if (!u.nome && g.name) await q('update usuarios set nome=$1 where id=$2', [g.name, u.id]);
         return json(req, { token: await assinar({ uid: u.id, exp: Date.now() + 12 * 3600e3 }), nome: u.nome || g.name });
       }
-      if (url.pathname === '/interno/dfe') return json(req, await dfeAuto());
+      if (url.pathname === '/interno/dfe') {
+        // Só o agendador do Neon (que manda este cabeçalho, removido em chamada externa)
+        // ou quem tiver a chave de admin. Aberta, qualquer um dispararia consultas na
+        // SEFAZ ate ela bloquear a empresa por 1 hora.
+        const chave = await seg('admin_key');
+        const vinda = req.headers.get('x-admin-key') || '';
+        const iguais = chave && vinda.length === chave.length && vinda.length > 0
+          && crypto.timingSafeEqual(Buffer.from(vinda), Buffer.from(chave));
+        if (!req.headers.get('x-neon-trigger-invocation-id') && !iguais) return json(req, { erro: 'nao autorizado' }, 401);
+        return json(req, await dfeAuto());
+      }
       const rota = ROTAS[`${req.method} ${url.pathname}`];
       if (!rota) return json(req, { ok: true, servico: 'Portal Peça & Pronto — API' });
       if (url.pathname === '/api/config') return json(req, await rota());
