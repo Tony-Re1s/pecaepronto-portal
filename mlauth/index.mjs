@@ -7,6 +7,26 @@ async function q(query, params = []) {
 }
 function sql(strings, ...vals) { let s = strings[0]; vals.forEach((v, i) => { s += '$' + (i + 1) + strings[i + 1]; }); return q(s, vals.map(v => v === null || v === undefined ? null : String(v))); }
 const cfg = async (k) => (await sql`select valor from app_config where chave=${k}`)[0]?.valor;
+
+// ---------- segredos ----------
+// Chaves e tokens NAO ficam no banco: cada um e uma variavel secreta da funcao no Neon.
+// O banco (app_config) so e consultado como ponte enquanto a migracao nao termina;
+// assim que a variavel existir, ela manda. Quando todas estiverem no Neon, as linhas
+// correspondentes de app_config devem ser apagadas.
+const ENV_SEGREDO = {
+  admin_key: 'ADMIN_KEY',
+  anthropic_api_key: 'ANTHROPIC_API_KEY',
+  openai_api_key: 'OPENAI_API_KEY',
+  gemini_api_key: 'GEMINI_API_KEY',
+  ml_client_id: 'ML_CLIENT_ID',
+  ml_client_secret: 'ML_CLIENT_SECRET',
+  ml_redirect_uri: 'ML_REDIRECT_URI',
+  telegram_bot_token: 'TELEGRAM_BOT_TOKEN',
+  telegram_webhook_secret: 'TELEGRAM_WEBHOOK_SECRET',
+  google_client_id: 'GOOGLE_CLIENT_ID',
+};
+const seg = async (k) => process.env[ENV_SEGREDO[k]] || (await cfg(k));
+
 const html = (t, s = 200) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body style="font-family:system-ui;padding:24px;max-width:560px"><h2>Peça &amp; Pronto · Integração ML</h2><p>${t}</p></body>`, { status: s, headers: { 'content-type': 'text/html; charset=utf-8' } });
 
 const jsonOuNulo = (x) => { try { return x ? JSON.stringify(JSON.parse(x)) : null; } catch { return null; } };
@@ -20,10 +40,10 @@ async function salvarTokens(userId, access, refresh, expiresIn, escopo) {
 }
 
 async function trocarCodigo(code, base) {
-  const clientId = await cfg('ml_client_id');
-  const secret = await cfg('ml_client_secret');
-  const redirect = (await cfg('ml_redirect_uri')) || `${base}/callback`;
-  if (!secret) return { erro: 'Secret Key ainda não cadastrada no banco (app_config.ml_client_secret).' };
+  const clientId = await seg('ml_client_id');
+  const secret = await seg('ml_client_secret');
+  const redirect = (await seg('ml_redirect_uri')) || `${base}/callback`;
+  if (!secret) return { erro: 'Secret Key não configurada: defina a variável secreta ML_CLIENT_SECRET na função.' };
   const body = new URLSearchParams({ grant_type: 'authorization_code', client_id: clientId, client_secret: secret, code, redirect_uri: redirect });
   const r = await fetch('https://api.mercadolibre.com/oauth/token', { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body });
   const j = await r.json();
@@ -32,7 +52,7 @@ async function trocarCodigo(code, base) {
 }
 
 const igual = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y); };
-const ehAdmin = async (req) => igual(req.headers.get('x-admin-key'), await cfg('admin_key'));
+const ehAdmin = async (req) => igual(req.headers.get('x-admin-key'), await seg('admin_key'));
 
 async function tokenValido(userId, incluirDesconectada = false) {
   // migra tokens antigos em texto para a forma criptografada
@@ -41,7 +61,7 @@ async function tokenValido(userId, incluirDesconectada = false) {
       (expira_em < now() + interval '10 minutes') as vence from ml_tokens where user_id in (select ml_user_id from lojas where desconectada_em is null or ${incluirDesconectada}::boolean) and (${userId}::bigint is null or user_id=${userId}::bigint) order by user_id limit 1`)[0];
   if (!t) throw new Error('conta não conectada');
   if (t.vence !== true && t.vence !== 't' && t.vence !== 'true') return t;
-  const body = new URLSearchParams({ grant_type: 'refresh_token', client_id: await cfg('ml_client_id'), client_secret: await cfg('ml_client_secret'), refresh_token: t.refresh_token });
+  const body = new URLSearchParams({ grant_type: 'refresh_token', client_id: await seg('ml_client_id'), client_secret: await seg('ml_client_secret'), refresh_token: t.refresh_token });
   const r = await fetch('https://api.mercadolibre.com/oauth/token', { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body });
   const j = await r.json(); if (!r.ok) throw new Error('refresh falhou: ' + (j.message || r.status));
   await salvarTokens(j.user_id, j.access_token, j.refresh_token, j.expires_in, null);
@@ -197,7 +217,7 @@ async function aviso(ml, tipo, chave, texto, botoes = null) {
 async function enviarAvisos() {
   const lista = await sql`select * from avisos where enviado_em is null and tentativas < 5 order by id limit 20`;
   if (!lista.length) return 0;
-  const token = await cfg('telegram_bot_token');
+  const token = await seg('telegram_bot_token');
   if (!token) return 0;
   let n = 0;
   for (const a of lista) {
