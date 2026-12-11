@@ -876,11 +876,12 @@ const ROTAS = {
     const ids = await idsNivel(u, 5);
     const sel = (Array.isArray(b.ids) ? b.ids : []).map((x) => String(x)).filter((x) => /^\d{1,18}$/.test(x)).slice(0, 500);
     if (!sel.length) return { erro: 'Escolha o que tentar de novo.' };
-    const jobs = await q(`select id::text id, ml_user_id::text loja from ml_jobs where id = any($1::bigint[]) and ml_user_id = any($2::bigint[]) and status='bloqueado'`, ['{' + sel.join(',') + '}', ids]);
-    if (!jobs.length) return { erro: 'Nada bloqueado nessa seleção (só dono/sócio da loja reenvia).' };
+    // 'erro' entra junto: o Mercado Livre devolve erro interno de vez em quando e o envio precisa poder ser repetido
+    const jobs = await q(`select id::text id, ml_user_id::text loja from ml_jobs where id = any($1::bigint[]) and ml_user_id = any($2::bigint[]) and status in ('bloqueado','erro')`, ['{' + sel.join(',') + '}', ids]);
+    if (!jobs.length) return { erro: 'Nada bloqueado nem com erro nessa seleção (só dono/sócio da loja reenvia).' };
     const falta = await travasDesligadas([...new Set(jobs.map((j) => j.loja))]);
     if (falta) return { erro: 'Ainda não dá para reenviar: ' + falta };
-    await q(`update ml_jobs set status='pendente', resposta=null, http_status=null, tentativas=0, tentar_apos=null, iniciado_em=null, concluido_em=null where id = any($1::bigint[]) and status='bloqueado'`, ['{' + jobs.map((j) => j.id).join(',') + '}']);
+    await q(`update ml_jobs set status='pendente', resposta=null, http_status=null, tentativas=0, tentar_apos=null, iniciado_em=null, concluido_em=null where id = any($1::bigint[]) and status in ('bloqueado','erro')`, ['{' + jobs.map((j) => j.id).join(',') + '}']);
     return { ok: true, reenviados: jobs.length };
   },
   async 'GET /api/historico'(u) {
