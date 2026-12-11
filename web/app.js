@@ -443,7 +443,7 @@ const TELAS = {
     <div class="grade2">
     <div class="bloco"><h2>Fila</h2>${avisoFixo('__MFILA')}<div class="tabela"><table><thead><tr><th>#</th><th>Quando</th><th>Tipo</th><th>Referência</th><th>Status</th><th>HTTP</th><th></th></tr></thead><tbody>
       ${f.map((j) => `<tr><td>${esc(j.id)}</td><td>${dt(j.criado_em)}</td><td>${esc(j.tipo)}</td><td>${esc(j.referencia)}</td><td><span class="pill ${cor[j.status] || ''}">${esc(j.status)}</span>${j.motivo ? `<br><small>${esc(j.motivo)}</small>` : ''}</td><td>${j.http_status ?? ''}</td>
-        <td>${j.status === 'bloqueado' && j.metodo !== 'GET' ? `<button class="btn" data-acao="fila-reenviar" data-id="${esc(j.id)}">Tentar de novo</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Fila vazia.</td></tr>'}
+        <td>${(j.status === 'bloqueado' || j.status === 'erro') && j.metodo !== 'GET' ? `<button class="btn" data-acao="fila-reenviar" data-id="${esc(j.id)}">Tentar de novo</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Fila vazia.</td></tr>'}
     </tbody></table></div></div>
     <div class="bloco"><h2>Histórico (auditoria)</h2><div class="tabela"><table><thead><tr><th>#</th><th>Quando</th><th>Origem</th><th>Ação</th><th>HTTP</th></tr></thead><tbody>
       ${h.map((a) => `<tr><td>${a.id}</td><td>${dt(a.em)}</td><td>${esc(a.origem)}</td><td>${esc(a.metodo)} ${esc(a.caminho)}</td><td>${a.http_status ?? ''}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Sem registros.</td></tr>'}
@@ -2696,7 +2696,7 @@ document.addEventListener('click', async (ev) => {
     if (!(await confirmarTela(`Enviar ${novos.length} anúncio(s) para a fila de criação? Cada um é criado no Mercado Livre e pausado em seguida.`, 'Enviar'))) return;
     const r = await api('/api/rascunhos/enviar', { method: 'POST', body: JSON.stringify({ ids: novos, loja: document.getElementById('rasc-loja').value }) });
     return fica(r.erro || `${r.enviados} anúncio(s) enviado(s). ${r.aviso}`, !r.erro && !r.travado); }
-  if (a === 'fila-reenviar') { if (!(await confirmarTela('Tentar de novo este envio bloqueado?', 'Tentar de novo'))) return;
+  if (a === 'fila-reenviar') { if (!(await confirmarTela('Tentar de novo este envio?', 'Tentar de novo'))) return;
     const r = await api('/api/fila/reenviar', { method: 'POST', body: JSON.stringify({ ids: [b.dataset.id] }) }); window.__MFILA = { t: r.erro || 'Envio de volta para a fila.', ok: !r.erro }; return rotear(); }
   if (a === 'loja-trava') { const liga = b.dataset.valor === '1', campo = b.dataset.campo, nome = b.dataset.nome;
     const txt = campo === 'escrita' ? (liga ? `Liberar a ESCRITA no Mercado Livre para a loja ${nome}? O portal passa a poder criar e alterar anúncios dela.` : `Desligar a escrita da loja ${nome}?`)
