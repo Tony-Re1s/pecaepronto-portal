@@ -1116,7 +1116,7 @@ const TELAS = {
       <button class="btn primario">Conferir e gravar</button><div id="mcompatlote"></div></form></div>` : ''}
     <div class="bloco"><h2>Rascunhos (${n(l.length)})</h2>
       ${lojas.length ? `<div class="acoes"><select id="rasc-loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select>
-      <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-reenviar">Tentar de novo (bloqueados)</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> todos</label></div><div id="mrasc">${avisoFixo('__MRASC')}</div>` : ''}
+      <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-reenviar">Tentar de novo (bloqueados ou com erro)</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> todos</label></div><div id="mrasc">${avisoFixo('__MRASC')}</div>` : ''}
       <div class="tabela"><table><thead><tr><th></th><th>SKU</th><th>Título</th><th>Preço</th><th>Estoque</th><th>Ficha</th><th>Fotos</th><th>Origem</th><th>Situação</th></tr></thead><tbody>
       ${l.map((r) => `<tr><td><input type="checkbox" class="rasc-sel" value="${esc(r.id)}" ${r.job_id ? `data-job="${esc(r.job_id)}"` : ''} ${r.job_status === 'ok' ? 'data-enviado="1"' : ''}></td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td>${n(r.estoque ?? 0)}</td>
         <td><small>${esc(r.marca || 'sem marca')} · peça ${esc(r.part_number || '—')}<br>${r.tipo === 'gold_pro' ? 'Premium' : 'Clássico'} · ${r.frete_gratis ? 'frete grátis' : 'frete pago'} · ${r.descricao_tam ? 'com descrição' : 'sem descrição'}</small></td>
@@ -2689,8 +2689,8 @@ document.addEventListener('click', async (ev) => {
       const txt = env ? `Apagar ${ids.length} rascunho(s), sendo ${env} já enviado(s) ao Mercado Livre? O anúncio no Mercado Livre NÃO é apagado: sai só desta lista do portal, e com ele a referência usada no envio dos dados fiscais.` : `Apagar ${ids.length} rascunho(s)?`;
       if (!(await confirmarTela(txt, 'Apagar'))) return;
       const r = await api('/api/rascunhos/apagar', { method: 'POST', body: JSON.stringify({ ids, enviados: env > 0 }) }); return fica(r.erro || `${r.apagados} rascunho(s) apagado(s).`, !r.erro); }
-    if (a === 'rasc-reenviar') { if (!jobs.length) return msg('mrasc', 'Marque rascunhos com envio bloqueado.');
-      if (!(await confirmarTela(`Tentar de novo o envio de ${jobs.length} anúncio(s)? Cada um é criado no Mercado Livre e pausado em seguida.`, 'Tentar de novo'))) return;
+    if (a === 'rasc-reenviar') { if (!jobs.length) return msg('mrasc', 'Marque rascunhos com envio bloqueado ou com erro.');
+      if (!(await confirmarTela(`Tentar de novo o envio dos anúncios marcados que estão bloqueados ou com erro? Cada um é criado no Mercado Livre e pausado em seguida. Quem já foi criado não é reenviado.`, 'Tentar de novo'))) return;
       const r = await api('/api/fila/reenviar', { method: 'POST', body: JSON.stringify({ ids: jobs }) }); return fica(r.erro || `${r.reenviados} envio(s) de volta para a fila.`, !r.erro); }
     if (!novos.length) return msg('mrasc', 'Os marcados já foram enviados. Para os bloqueados, use "Tentar de novo".');
     if (!(await confirmarTela(`Enviar ${novos.length} anúncio(s) para a fila de criação? Cada um é criado no Mercado Livre e pausado em seguida.`, 'Enviar'))) return;
