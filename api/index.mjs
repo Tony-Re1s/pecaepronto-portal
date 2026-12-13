@@ -667,7 +667,7 @@ function montarNota(e, nota, numero, serie, amb) {
   const cfopAjust = (c) => cfopParaDestino(c, idDest === 2, nota.regras);
   const dets = nota.itens.map((i, k) => {
     const ean = /^\d{8}$|^\d{12,14}$/.test(soDig(i.ean, 14)) && soDig(i.ean, 14) === String(i.ean || '').trim() ? soDig(i.ean, 14) : 'SEM GTIN';
-    const prod = `<prod>${t('cProd', semAcento(i.cProd, 60))}${t('cEAN', ean)}${t('xProd', semAcento(amb === 2 && k === 0 ? HOMOLOG_DEST : i.xProd, 120))}${t('NCM', soDig(i.ncm, 8))}${t('CFOP', cfopAjust(i.cfop))}${t('uCom', 'UN')}${t('qCom', f4(i.qtd))}${t('vUnCom', f10(i.vUn))}${t('vProd', f2(vProds[k]))}${t('cEANTrib', ean)}${t('uTrib', 'UN')}${t('qTrib', f4(i.qtd))}${t('vUnTrib', f10(i.vUn))}${fr[k] ? t('vFrete', f2(fr[k])) : ''}${sg[k] ? t('vSeg', f2(sg[k])) : ''}${ds[k] ? t('vDesc', f2(ds[k])) : ''}${ou[k] ? t('vOutro', f2(ou[k])) : ''}${t('indTot', 1)}</prod>`;
+    const prod = `<prod>${t('cProd', semAcento(i.cProd, 60))}${t('cEAN', ean)}${t('xProd', semAcento(amb === 2 && k === 0 ? HOMOLOG_DEST : i.xProd, 120))}${t('NCM', soDig(i.ncm, 8))}${/^\d{7}$/.test(soDig(i.cest, 7)) ? t('CEST', soDig(i.cest, 7)) : ''}${t('CFOP', cfopAjust(i.cfop))}${t('uCom', 'UN')}${t('qCom', f4(i.qtd))}${t('vUnCom', f10(i.vUn))}${t('vProd', f2(vProds[k]))}${t('cEANTrib', ean)}${t('uTrib', 'UN')}${t('qTrib', f4(i.qtd))}${t('vUnTrib', f10(i.vUn))}${fr[k] ? t('vFrete', f2(fr[k])) : ''}${sg[k] ? t('vSeg', f2(sg[k])) : ''}${ds[k] ? t('vDesc', f2(ds[k])) : ''}${ou[k] ? t('vOutro', f2(ou[k])) : ''}${t('indTot', 1)}</prod>`;
     const orig = Number.isInteger(+i.orig) ? +i.orig : 0;
     let icms;
     if (nota.finNFe === 4) {
@@ -679,7 +679,8 @@ function montarNota(e, nota, numero, serie, amb) {
       if (gSt) { tt.vBCST += r2(st.vBCST); tt.vST += r2(st.vICMSST); }
       icms = `<ICMSSN900>${t('orig', orig)}${t('CSOSN', 900)}${gIc}${gSt}</ICMSSN900>`;
     } else if (CFOP_ST.includes(cfopAjust(i.cfop)) && crt !== 4) icms = `<ICMSSN500>${t('orig', orig)}${t('CSOSN', 500)}</ICMSSN500>`; // ICMS já retido por ST
-    else icms = `<ICMSSN102>${t('orig', orig)}${t('CSOSN', 102)}</ICMSSN102>`;
+    // o grupo ICMSSN102 vale para CSOSN 102, 103, 300 e 400; sem CSOSN no produto, 102
+    else icms = `<ICMSSN102>${t('orig', orig)}${t('CSOSN', /^(102|103|300|400)$/.test(String(i.csosn || '')) ? String(i.csosn) : 102)}</ICMSSN102>`;
     const devol = i.vIPIDevol > 0 ? `<impostoDevol>${t('pDevol', f2(i.pDevol || 100))}<IPI>${t('vIPIDevol', f2(i.vIPIDevol))}</IPI></impostoDevol>` : '';
     if (devol) tt.vIPIDevol += r2(i.vIPIDevol);
     const imp = `<imposto><ICMS>${icms}</ICMS><PIS><PISOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pPIS', '0.0000')}${t('vPIS', '0.00')}</PISOutr></PIS><COFINS><COFINSOutr>${t('CST', 99)}${t('vBC', '0.00')}${t('pCOFINS', '0.0000')}${t('vCOFINS', '0.00')}</COFINSOutr></COFINS></imposto>`;
@@ -1409,7 +1410,7 @@ const ROTAS = {
       const [pc] = await q('select codigo from pp_codigo where dono_id=$1 and upper(pp)=$2', [p.dono, base]);
       const cod = pc?.codigo || sku.replace(/\D/g, '');
       const [pr] = cod ? await q('select codigo, nome, ncm, ean, origem, cfop from produtos where dono_id=$1 and codigo=$2', [p.dono, cod]) : [];
-      itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: pr?.cfop || regrasV.venda.dentro, qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm, falta_cfop: !pr?.cfop });
+      itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: pr?.cfop || regrasV.venda.dentro, csosn: pr?.csosn || '', cest: pr?.cest || '', qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm, falta_cfop: !pr?.cfop });
     }
     const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
     return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null };
@@ -2463,11 +2464,16 @@ Responda só com o texto da resposta.`;
       const peso = it.peso === undefined || it.peso === '' ? null : numQtd(it.peso);
       const estoque = it.estoque === undefined || it.estoque === '' ? null : Math.round(numQtd(it.estoque));
       const ean = it.ean === undefined ? null : String(it.ean).replace(/\D/g, '').slice(0, 14) || null;
+      // dados fiscais por produto: cada família de produto (e cada fornecedor) tem os seus
+      const csosn = it.csosn === undefined ? undefined : String(it.csosn).replace(/\D/g, '').slice(0, 3);
+      if (csosn && !/^(102|103|300|400|500|900)$/.test(csosn)) return { erro: 'CSOSN inválido (' + cod + '). Use 102, 103, 300, 400, 500 ou 900.' };
+      const cest = it.cest === undefined ? undefined : String(it.cest).replace(/\D/g, '').slice(0, 7);
+      if (cest && cest.length !== 7) return { erro: 'CEST tem 7 dígitos (' + cod + ').' };
       const r = await q(`update produtos set custo=coalesce($3::numeric, custo), ncm=coalesce($4, ncm), cfop=coalesce($5, cfop), origem=coalesce($6, origem), nome=coalesce($7, nome),
             peso_kg=coalesce($8::numeric, peso_kg), estoque_fornecedor=coalesce($9::int, estoque_fornecedor), estoque_fornecedor_em=case when $9::int is null then estoque_fornecedor_em else now() end,
-            ean=coalesce($10, ean), marca=coalesce($11, marca), linha=coalesce($12, linha), atualizado_em=now()
+            ean=coalesce($10, ean), marca=coalesce($11, marca), linha=coalesce($12, linha), csosn=coalesce($13, csosn), cest=coalesce($14, cest), atualizado_em=now()
           where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null,
-          peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null]);
+          peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null, csosn || null, cest || null]);
       if (!r.length && it.novo) {
         await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, peso_kg, estoque_fornecedor, estoque_fornecedor_em, ean, marca, linha, atualizado_em)
             values($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::int,case when $9::int is null then null else now() end,$10,$11,$12,now()) on conflict do nothing`,
@@ -2966,15 +2972,18 @@ Responda só com o texto da resposta.`;
       where j.tipo='criar_pausado' and j.status='ok' and j.ml_user_id=$1 order by r.sku, r.id desc`, [loja]);
     if (!linhas.length) return { erro: 'Nenhum anúncio criado por este portal nesta loja.' };
     const cods = [...new Set(linhas.map((x) => x.codigo).filter(Boolean))];
-    const prods = cods.length ? await q(`select codigo, custo, ncm from produtos where codigo = any($1::text[])`, ['{' + cods.join(',') + '}']) : [];
+    const prods = cods.length ? await q(`select codigo, custo, ncm, csosn, cest from produtos where codigo = any($1::text[])`, ['{' + cods.join(',') + '}']) : [];
     const porCod = new Map(prods.map((p) => [p.codigo, p]));
     const jaTem = new Set((await q(`select distinct referencia r from ml_jobs where tipo='fiscal_ml' and ml_user_id=$1 and (status in ('ok','pendente','executando') or (status in ('erro','bloqueado') and criado_em > now() - interval '6 hours'))`, [loja])).map((x) => x.r));
     const monta = (x) => {
       const pr = porCod.get(x.codigo) || {};
       const ncm = String(pr.ncm || '').replace(/\D/g, '').length === 8 ? String(pr.ncm).replace(/\D/g, '') : ncmPadrao;
       if (!ncm) return null;
-      const tax = { ncm, origin_type: origemTipo, origin_detail: origemDet, csosn };
-      if (cest) tax.cest = cest;
+      // o que estiver no cadastro do produto manda; o formulário só preenche o que falta
+      const cs = /^(102|103|300|400|500|900)$/.test(String(pr.csosn || '')) ? String(pr.csosn) : csosn;
+      const ce = String(pr.cest || '').replace(/\D/g, '').length === 7 ? String(pr.cest).replace(/\D/g, '') : cest;
+      const tax = { ncm, origin_type: origemTipo, origin_detail: origemDet, csosn: cs };
+      if (ce) tax.cest = ce;
       const corpo = { sku: x.sku, title: String(x.titulo || x.sku).slice(0, 120), type: 'single', measurement_unit: 'UN', tax_information: tax };
       if (pr.custo != null) corpo.cost = Number(pr.custo);
       return corpo;
@@ -3156,7 +3165,7 @@ Responda só com o texto da resposta.`;
   },
   async 'GET /api/fiscal'(u) {
     const donos = await donosDo(u.uid, 3);
-    return q(`select codigo, nome, ncm, cfop, origem, ean from produtos where dono_id = any($1::bigint[]) order by (ncm is null or ncm='') desc, (cfop is null or cfop='') desc, codigo`, [donos]);
+    return q(`select codigo, nome, ncm, cfop, csosn, cest, origem, ean from produtos where dono_id = any($1::bigint[]) order by (ncm is null or ncm='') desc, (cfop is null or cfop='') desc, codigo`, [donos]);
   },
   // regras fiscais por operação de cada empresa (CFOP dentro/fora do estado)
   // consulta de cadastro na SEFAZ (gratuita, com o certificado de uma empresa da pessoa)
