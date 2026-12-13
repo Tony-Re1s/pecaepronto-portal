@@ -381,14 +381,16 @@ const TELAS = {
     </div>`;
   },
   async despachar() {
-    const f = { busca: '', fmt: 'a4', ...(window.__OPF || {}) };
+    const f = { ped: '', fmt: 'a4', ...(window.__OPF || {}) };
     const r = await api('/api/vendas?dias=30');
     const MODO = { 'xd_drop_off': 'Levar na agência', 'drop_off': 'Levar nos Correios ou agência', 'cross_docking': 'Coleta — eles buscam aqui', 'self_service': 'Flex', 'fulfillment': 'Full', 'custom': 'Envio por conta própria', 'not_specified': 'envio a combinar' };
     const peds = (r.pedidos || []).map(linhaPedido).map((p) => { const e = (p.dados || {}).envio || {}, c = (p.dados || {}).comprador || {}; const pz = e.prazo_despacho ? new Date(e.prazo_despacho) : null;
       return { ...p, e, c, pz, horas: pz ? (pz - Date.now()) / 36e5 : null, impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: (p.dados || {}).nf || null }; });
     const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
-    const b = f.busca.toLowerCase().trim();
-    const lista = (b ? pend.filter((p) => p.busca.includes(b)) : pend).sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
+    const ordenados = pend.slice().sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
+    const lista = f.ped ? ordenados.filter((p) => String(p.id) === String(f.ped)) : ordenados;
+    const resumo = (p) => { const it = p.itens || [], t = String((it[0] || {}).titulo || 'pedido');
+      return `${esc(t.length > 42 ? t.slice(0, 42) + '…' : t)}${it.length > 1 ? ` + ${n(it.length - 1)}` : ''}`; };
     const atras = pend.filter((p) => p.horas != null && p.horas < 0).length;
     const h24 = pend.filter((p) => p.horas != null && p.horas >= 0 && p.horas < 24).length;
     const semNf = pend.filter((p) => !p.nf).length, semEtq = pend.filter((p) => !p.impressa).length;
@@ -412,7 +414,10 @@ const TELAS = {
     const linhaTopo = pend.length ? `${n(pend.length)} ${pend.length === 1 ? 'pedido esperando' : 'pedidos esperando'}.${atras ? ` <b class="ruim">${n(atras)} atrasado(s).</b>` : ''}${semNf ? ` ${n(semNf)} sem nota.` : ''}` : 'Nada a despachar agora.';
     return `<div class="op-cab">
       <div class="op-cab-t"><h1>Despachar</h1><div class="sub-titulo">${linhaTopo}</div></div>
-      <details class="op-filtrar"><summary class="btn">Filtrar</summary><label>Buscar <input data-opf="busca" value="${esc(f.busca)}" placeholder="pedido, produto ou SKU"></label></details>
+      <select class="op-ped-sel" data-opf="ped" aria-label="Escolher um pedido">
+        <option value="" ${f.ped ? '' : 'selected'}>Todos os pedidos (${n(pend.length)})</option>
+        ${ordenados.map((p) => `<option value="${esc(p.id)}" ${String(f.ped) === String(p.id) ? 'selected' : ''}>${esc(p.id)} · ${resumo(p)}</option>`).join('')}
+      </select>
       <a class="btn primario" href="#despachar-etq">Imprimir etiquetas (${n(semEtq)})</a>
       <div class="op-fmt">${[['a4', 'A4 inteira'], ['a4tres', 'A4 · 3 por folha'], ['termica', 'Térmica 10 × 15']].map(([v, t]) => `<button class="${f.fmt === v ? 'on' : ''}" data-opf="fmt" data-val="${v}">${t}</button>`).join('')}</div>
     </div>
