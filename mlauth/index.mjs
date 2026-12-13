@@ -512,7 +512,9 @@ async function worker() {
     // estoque enviado: anota no portal o que o ML passou a ter, para a previa nao repetir o envio.
     // available_quantity 0 pausa o anuncio no ML (substatus out_of_stock) e um valor > 0 o reativa.
     if (r.ok && j.tipo === 'ativar' && j.referencia) {
-      await sql`update ml_itens set status='active', sub_status=null, sincronizado_em=now() where id=${j.referencia}`;
+      // ativado_em marca que o portal ja subiu este anuncio uma vez. Dali em diante,
+      // se ele aparecer pausado a mao, e pausa do Tony: o estoque nao reativa.
+      await sql`update ml_itens set status='active', sub_status=null, ativado_em=coalesce(ativado_em, now()), sincronizado_em=now() where id=${j.referencia}`;
     }
     if (r.ok && j.tipo === 'estoque' && j.referencia) {
       const qt = Number((j.corpo || {}).available_quantity ?? 0);

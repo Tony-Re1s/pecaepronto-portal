@@ -864,11 +864,11 @@ async function planoEstoque(ids) {
   const teto = Number(await cfg('estoque_teto')) || 0;
   const linhas = await q(`
     with anun as (
-      select i.id, i.sku, i.status, i.sub_status, i.estoque, i.ml_user_id, split_part(i.sku,'_',1) pp
+      select i.id, i.sku, i.status, i.sub_status, i.estoque, i.ativado_em, i.ml_user_id, split_part(i.sku,'_',1) pp
         from ml_itens i
        where i.ml_user_id = any($1::bigint[]) and i.status in ('active','paused')
     )
-    select a.id, a.sku, a.status, a.sub_status, a.estoque, a.ml_user_id::text loja, a.pp,
+    select a.id, a.sku, a.status, a.sub_status, a.estoque, a.ativado_em, a.ml_user_id::text loja, a.pp,
            c.codigo, p.estoque_fornecedor, p.estoque_fornecedor_em
       from anun a
       left join pp_codigo c on c.pp = a.pp
@@ -876,22 +876,32 @@ async function planoEstoque(ids) {
      order by a.sku`, [ids]);
   const destino = (e) => (e < minimo ? 0 : teto > 0 ? Math.min(e, teto) : e);
   const mudar = [];
+  const esperando = [];
   let iguais = 0, semCodigo = 0, semLeitura = 0, travados = 0;
   for (const l of linhas) {
     if (!l.codigo) { semCodigo++; continue; }
     if (l.estoque_fornecedor == null) { semLeitura++; continue; }
-    // TRAVA: anúncio pausado à mão foi pausado por um motivo. O estoque não reativa.
-    // O automático só mexe no que está ativo ou no que ele mesmo pausou (out_of_stock).
+    // Três situações diferentes para um anúncio pausado:
+    // 1) nunca foi ativado pelo portal (ativado_em nulo): está esperando a primeira subida.
+    //    Entra na fila de primeira ativação assim que tiver estoque.
+    // 2) já foi ativado e depois pausado à mão: TRAVA. Foi pausado por um motivo,
+    //    e o estoque não reativa.
+    // 3) pausado pelo próprio estoque (out_of_stock): volta sozinho quando o estoque voltar.
     const sub = String(l.sub_status || '');
     const pausadoAMao = l.status === 'paused' && sub.includes('paused_by_seller');
-    if (pausadoAMao) { travados++; continue; }
+    if (pausadoAMao && l.ativado_em) { travados++; continue; }
+    if (pausadoAMao && !l.ativado_em) {
+      const e = Number(l.estoque_fornecedor);
+      esperando.push({ id: l.id, sku: l.sku, loja: l.loja, codigo: l.codigo, estoque_fornecedor: e, pode: e >= minimo });
+      continue;
+    }
     const d = destino(Number(l.estoque_fornecedor)), atual = Number(l.estoque ?? 0);
     if (d === atual) { iguais++; continue; }
     mudar.push({ id: l.id, sku: l.sku, loja: l.loja, codigo: l.codigo, estoque_fornecedor: Number(l.estoque_fornecedor),
       atual, destino: d, lido_em: l.estoque_fornecedor_em,
       efeito: d === 0 ? 'pausa por falta de estoque' : atual === 0 ? 'volta a ficar ativo' : 'só muda a quantidade' });
   }
-  return { minimo, teto, total: linhas.length, mudar, iguais, semCodigo, semLeitura, travados };
+  return { minimo, teto, total: linhas.length, mudar, iguais, semCodigo, semLeitura, travados, esperando };
 }
 
 async function enfileirarEstoqueMl(ids, soLoja) {
@@ -919,8 +929,37 @@ async function estoqueAuto() {
   const leitura = await consultarEstoqueFornecedor(donos, null, 0);
   if (!ligado) return { ok: true, leitura, envio: 'desligado no Admin' };
   const lojas = (await q(`select ml_user_id::text m from lojas where desconectada_em is null`)).map((x) => x.m);
+  // primeiro sobe quem nunca foi ativado e agora tem estoque, depois acerta as quantidades
+  const primeira = await enfileirarPrimeiraAtivacao(lojas);
   const envio = await enfileirarEstoqueMl(lojas, null);
-  return { ok: true, leitura, envio };
+  return { ok: true, leitura, primeira_ativacao: primeira, envio };
+}
+
+// Primeira ativação: anúncio que o portal nunca ativou e que já tem estoque.
+// Não mexe em quem já foi ativado e depois pausado à mão — esse é trava.
+async function enfileirarPrimeiraAtivacao(ids) {
+  const minimo = Number(await cfg('estoque_minimo_ativar')) || 5;
+  const l = await q(`
+    with anun as (
+      select i.id, i.ml_user_id, i.sub_status, i.ativado_em, split_part(i.sku,'_',1) pp
+        from ml_itens i where i.ml_user_id = any($1::bigint[]) and i.status='paused'
+    )
+    select a.id, a.ml_user_id::text loja, p.estoque_fornecedor
+      from anun a
+      left join pp_codigo c on c.pp = a.pp
+      left join produtos p on p.codigo = c.codigo
+     where a.sub_status like '%paused_by_seller%' and a.ativado_em is null`, [ids]);
+  const alvo = l.filter((x) => Number(x.estoque_fornecedor ?? 0) >= minimo);
+  let criados = 0, jaNaFila = 0;
+  for (const x of alvo) {
+    const [ja] = await q(`select 1 from ml_jobs where tipo='ativar' and referencia=$1 and status in ('pendente','executando') limit 1`, [String(x.id)]);
+    if (ja) { jaNaFila++; continue; }
+    await q(`insert into ml_jobs (tipo, referencia, metodo, caminho, corpo, status, ml_user_id)
+             values ('ativar', $1, 'PUT', $2, $3::jsonb, 'pendente', $4::bigint)`,
+      [String(x.id), '/items/' + x.id, JSON.stringify({ status: 'active' }), x.loja]);
+    criados++;
+  }
+  return { criados, ja_na_fila: jaNaFila, esperando: l.length, sem_estoque_ainda: l.length - alvo.length, minimo };
 }
 
 // ===== Estoque do fornecedor pela loja VTEX =====
@@ -2255,23 +2294,25 @@ Responda só com o texto da resposta.`;
     const teto = Number(await cfg('estoque_teto')) || 0; // 0 = sem teto
     const linhas = await q(`
       with anun as (
-        select i.id, i.sku, i.status, i.sub_status, i.estoque, i.user_product_id, i.ml_user_id,
+        select i.id, i.sku, i.status, i.sub_status, i.estoque, i.ativado_em, i.user_product_id, i.ml_user_id,
                split_part(i.sku,'_',1) pp
           from ml_itens i
          where i.ml_user_id = any($1::bigint[]) and i.status in ('active','paused')
       )
-      select a.id, a.sku, a.status, a.sub_status, a.estoque, a.user_product_id, a.ml_user_id::text loja,
+      select a.id, a.sku, a.status, a.sub_status, a.estoque, a.ativado_em, a.user_product_id, a.ml_user_id::text loja,
              c.codigo, p.estoque_fornecedor, p.estoque_fornecedor_em
         from anun a
         left join pp_codigo c on c.pp = a.pp
         left join produtos p on p.codigo = c.codigo
        order by a.sku`, [ids]);
     const destino = (e) => { if (e == null) return null; if (e < minimo) return 0; return teto > 0 ? Math.min(e, teto) : e; };
-    const mudar = [], iguais = [], semCodigo = [], semLeitura = [], travados = [];
+    const mudar = [], iguais = [], semCodigo = [], semLeitura = [], travados = [], esperando = [];
     for (const l of linhas) {
       if (!l.codigo) { semCodigo.push(l); continue; }
       if (l.estoque_fornecedor == null) { semLeitura.push(l); continue; }
-      if (l.status === 'paused' && String(l.sub_status || '').includes('paused_by_seller')) { travados.push(l); continue; }
+      const pausadoAMao = l.status === 'paused' && String(l.sub_status || '').includes('paused_by_seller');
+      if (pausadoAMao && l.ativado_em) { travados.push(l); continue; }
+      if (pausadoAMao && !l.ativado_em) { esperando.push({ ...l, pode: Number(l.estoque_fornecedor) >= minimo }); continue; }
       const d = destino(Number(l.estoque_fornecedor));
       const atual = Number(l.estoque ?? 0);
       if (d === atual) { iguais.push(l); continue; }
@@ -2281,6 +2322,7 @@ Responda só com o texto da resposta.`;
     }
     return { minimo, teto, total: linhas.length,
       resumo: { mudam: mudar.length, iguais: iguais.length, sem_codigo: semCodigo.length, sem_leitura: semLeitura.length, travados: travados.length,
+        esperando: esperando.length, esperando_podem: esperando.filter((x) => x.pode).length,
         pausar: mudar.filter((m) => m.destino === 0).length, reativar: mudar.filter((m) => m.atual === 0 && m.destino > 0).length,
         user_products: new Set(mudar.map((m) => m.user_product_id).filter(Boolean)).size },
       mudancas: mudar.slice(0, 500),
@@ -2290,33 +2332,9 @@ Responda só com o texto da resposta.`;
   // Largada: ativa de uma vez os anuncios pausados a mao. Depois disso, o estoque so atualiza
   // e so pausa/reativa o que ele mesmo pausou. Nao e chamado por rotina nenhuma.
   async 'POST /api/estoque/ativar-pausados'(u, url, req) {
-    const b = await req.json().catch(() => ({}));
     const ids = await idsNivel(u, 5);
     if (!ids.length) return { erro: 'Só o dono ou um sócio pode ativar anúncios.' };
-    const minimo = Number(await cfg('estoque_minimo_ativar')) || 5;
-    const l = await q(`
-      with anun as (
-        select i.id, i.sku, i.ml_user_id, i.status, i.sub_status, split_part(i.sku,'_',1) pp
-          from ml_itens i where i.ml_user_id = any($1::bigint[]) and i.status='paused'
-      )
-      select a.id, a.ml_user_id::text loja, p.estoque_fornecedor
-        from anun a
-        left join pp_codigo c on c.pp = a.pp
-        left join produtos p on p.codigo = c.codigo
-       where a.sub_status like '%paused_by_seller%'`, [ids]);
-    // só ativa o que tem estoque suficiente: ativar sem estoque seria pausar de novo na rodada seguinte
-    const alvo = l.filter((x) => Number(x.estoque_fornecedor ?? 0) >= minimo);
-    let criados = 0, jaNaFila = 0;
-    for (const x of alvo) {
-      const [ja] = await q(`select 1 from ml_jobs where tipo='ativar' and referencia=$1 and status in ('pendente','executando') limit 1`, [String(x.id)]);
-      if (ja) { jaNaFila++; continue; }
-      await q(`insert into ml_jobs (tipo, referencia, metodo, caminho, corpo, status, ml_user_id)
-               values ('ativar', $1, 'PUT', $2, $3::jsonb, 'pendente', $4::bigint)`,
-        [String(x.id), '/items/' + x.id, JSON.stringify({ status: 'active' }), x.loja]);
-      criados++;
-    }
-    return { ok: true, criados, ja_na_fila: jaNaFila, pausados_a_mao: l.length,
-      sem_estoque_suficiente: l.length - alvo.length, minimo };
+    return { ok: true, ...(await enfileirarPrimeiraAtivacao(ids)) };
   },
   async 'POST /api/estoque/aplicar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
