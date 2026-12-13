@@ -340,3 +340,15 @@ tr.fin-hist td{background:#FAFAFA}
 @media (max-width:720px){#flanc label.largo{grid-column:auto}}
 .lista-curta{margin:4px 0 0;padding-left:16px;font-size:12px}.lista-curta li{margin:1px 0}
 .anos{display:flex;flex-wrap:wrap;gap:6px 12px;max-height:180px;overflow:auto;margin:4px 0 8px}.anos .chk{font-size:13px;white-space:nowrap}
+
+/* ---------- Operação: painel do dia e despachar ---------- */
+.op-hero{background:#1e293b;color:#fff;border-radius:14px;padding:22px 24px;margin-bottom:16px}
+.op-hero small{display:block;font-size:13px;color:#cbd5e1}
+.op-hero h1{margin:4px 0 0;font-size:28px;line-height:1.15;color:#fff}
+.op-hero p{margin:6px 0 14px;font-size:15px;color:#e2e8f0}
+.op-hero p .ruim{color:#fca5a5}
+.op-hero .btn.primario{background:#f59e0b;color:#1e293b;border-color:#f59e0b}
+.op-card{border:1px solid var(--borda,#e2e8f0);border-radius:12px;padding:12px 14px;margin-top:10px;background:#fff}
+.op-card .op-topo{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.op-card .op-itens{margin:9px 0 7px;display:flex;flex-direction:column;gap:5px;font-size:14px;line-height:1.35}
+.op-card .op-pe{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid #f1f5f9;padding-top:8px}
