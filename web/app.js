@@ -92,7 +92,7 @@ const GRUPOS = [
   ['Operação', [['Painel do dia', 'opdia'], ['Despachar', 'despachar'], ['Vendas', 'opvendas'], ['Perguntas', 'opperguntas'], ['Devoluções', 'opdevolucoes']]],
   ['Vendas', [['Vendas, envios e lucro', 'vendas'], ['Análise de vendas e frete', 'analise'], ['Frete: previsto × cobrado', 'frete'], ['Expedição', 'expedicao'], ['Devoluções', 'devolucoes']]],
   ['Comunicação', [['Perguntas (IA)', 'perguntas'], ['Respostas e automações', 'respostas'], ['Mensagens e reclamações', 'reclamacoes']]],
-  ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Notas recebidas (compras)', 'compras'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
+  ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Estoque → Mercado Livre', 'estoqueml'], ['Notas recebidas (compras)', 'compras'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
   ['Anúncios', [['Anúncios', 'anuncios'], ['Cadastro via API', 'cadastro'], ['Edição em massa', 'massa'], ['Compatibilidade', 'compat'], ['Multicontas e cópia', 'multicontas'], ['Promoções e Ads', 'promocoes'], ['Infrações e qualidade', 'qualidade']]],
   ['Financeiro', [['Financeiro (contas a pagar e receber)', 'financeiro'], ['DRE', 'dre'], ['Notas fiscais', 'notas'], ['Fiscal (NCM)', 'fiscal'], ['Certificado digital (A1)', 'certificado']]],
   ['Métricas', [['Raio-X do anúncio', 'raiox'], ['Concorrência e mercado', 'concorrencia'], ['Relatórios', 'relatorios']]],
@@ -103,7 +103,7 @@ const GRUPOS = [
 const NIVEL = { 'dono': 5, 'socio': 5, 'gerente': 3, 'operador': 2, 'leitura': 1 };
 const NOME_PAPEL = { dono: 'dono', socio: 'sócio', gerente: 'gerente', operador: 'operador', leitura: 'leitura' };
 const MIN_TELA = {
-  'Painel do dia': 2, 'Despachar': 2, 'Vendas': 2, 'Perguntas': 3, 'Devoluções': 2,
+  'Painel do dia': 2, 'Despachar': 2, 'Estoque → Mercado Livre': 3, 'Vendas': 2, 'Perguntas': 3, 'Devoluções': 2,
   'Expedição': 2, 'Devoluções': 2, 'Fotos e capas': 2,
   'Perguntas (IA)': 3, 'Respostas e automações': 3, 'Mensagens e reclamações': 3, 'Produtos e fornecedores': 3, 'Kits': 3,
   'Cadastro via API': 3, 'Edição em massa': 3, 'Compatibilidade': 3, 'Multicontas e cópia': 3, 'Promoções e Ads': 3, 'Infrações e qualidade': 3,
@@ -476,6 +476,33 @@ const TELAS = {
     ${abertas.map((c) => cartao(c, false)).join('')}
     ${esperando.length || abertas.length ? '' : '<div class="bloco"><div class="vazio">Nenhuma devolução aberta. Quando entrar uma, ela aparece aqui com o motivo.</div></div>'}
     <div class="sub-titulo">Devolução por peça errada quase sempre começa numa compatibilidade mal respondida. Vendo o motivo aqui, dá para corrigir o anúncio antes da terceira do mesmo código.</div>`;
+  },
+  async estoqueml() {
+    const r = await api('/api/estoque/plano');
+    if (r.erro) return `<div class="aviso erro">${esc(r.erro)}</div>`;
+    const s = r.resumo || {};
+    const m = r.mudancas || [];
+    return `<div><h1>Estoque → Mercado Livre</h1><div class="sub-titulo">O que o portal <b>faria</b> com o estoque lido do fornecedor. Esta tela é só a prévia: <b>nada é enviado ao Mercado Livre aqui</b>.</div></div>
+    <div class="bloco"><div class="sub-titulo">Regra em uso: abaixo de <b>${n(r.minimo)}</b> no fornecedor, o anúncio vai a <b>zero</b> e o Mercado Livre pausa sozinho. De ${n(r.minimo)} para cima, vai a quantidade ${r.teto ? `limitada a <b>${n(r.teto)}</b>` : 'como está no fornecedor'}. Os dois números se mudam em Admin (parâmetros).</div></div>
+    <div class="grade">
+      <div class="kpi ${s.mudam ? 'alerta' : 'calmo'}"><span>Anúncios que mudariam</span><strong>${n(s.mudam)}</strong><small>${n(s.user_products)} produto(s) no Mercado Livre</small></div>
+      <div class="kpi ${s.pausar ? 'ruim' : 'calmo'}"><span>Seriam pausados</span><strong>${n(s.pausar)}</strong><small>estoque abaixo de ${n(r.minimo)}</small></div>
+      <div class="kpi calmo"><span>Voltariam a ficar ativos</span><strong>${n(s.reativar)}</strong><small>estavam zerados e têm estoque</small></div>
+      <div class="kpi"><span>Já estão certos</span><strong>${n(s.iguais)}</strong><small>nada a fazer</small></div>
+      <div class="kpi ${s.sem_codigo ? 'ruim' : ''}"><span>Sem código do fornecedor</span><strong>${n(s.sem_codigo)}</strong><small>ficam de fora: o portal não sabe o estoque</small></div>
+      <div class="kpi ${s.sem_leitura ? 'alerta' : ''}"><span>Sem leitura de estoque</span><strong>${n(s.sem_leitura)}</strong><small>código ligado, mas nunca consultado</small></div>
+    </div>
+    ${s.sem_codigo ? `<div class="aviso">Estes códigos PP não têm produto do fornecedor vinculado, então o estoque deles não é conhecido e eles não entram na sincronização: <b>${(r.sem_codigo || []).map(esc).join(', ')}</b>. Para incluí-los, vincule o código CenterParts em Produtos e fornecedores.</div>` : ''}
+    <div class="bloco"><h2>O que mudaria</h2><div class="sub-titulo">${n(s.mudam)} anúncio(s). Mostrando até 500.</div>
+      <div class="tabela"><table><thead><tr><th>Anúncio</th><th>Código</th><th>No fornecedor</th><th>Hoje no ML</th><th>Passaria a</th><th>Efeito</th><th>Lido em</th></tr></thead><tbody>
+      ${m.map((x) => `<tr><td><small>${esc(x.sku)}</small><br><small>${esc(x.id)}</small></td><td>${esc(x.codigo)}</td>
+        <td${dv(x.estoque_fornecedor)}>${n(x.estoque_fornecedor)}</td><td${dv(x.atual)}>${n(x.atual)}</td>
+        <td${dv(x.destino)}><b>${n(x.destino)}</b></td>
+        <td><span class="pill ${x.destino === 0 ? 'erro' : x.atual === 0 ? 'ok' : ''}">${esc(x.efeito)}</span></td>
+        <td><small>${x.lido_em ? dt(x.lido_em) : '—'}</small></td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Nada mudaria: o Mercado Livre já está igual ao estoque lido.</td></tr>'}
+      </tbody></table></div>
+      <div class="sub-titulo">Quando esta lista estiver do jeito certo, o próximo passo é ligar o envio — que passa pela trava de escrita, como todo o resto.</div>
+    </div>`;
   },
   async despachar() {
     const f = { ped: '', fmt: 'a4', ...(window.__OPF || {}) };
