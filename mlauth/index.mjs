@@ -578,8 +578,12 @@ export default async function handler(req) {
       let p; try { p = JSON.parse(bruto); } catch { return new Response('ok'); }
       // Só grava notificação do nosso aplicativo e de loja cadastrada (o ML exige resposta 200 mesmo assim).
       if (!/^\d{1,20}$/.test(String(p.user_id)) || !/^\d{1,20}$/.test(String(p.application_id))) return new Response('ok');
-      const valida = (await sql`select 1 from lojas where ml_user_id=${p.user_id}::bigint and desconectada_em is null
-          and ${p.application_id} = (select valor from app_config where chave='ml_client_id')`.catch(() => [])).length > 0;
+      // O client_id vem da variavel da funcao (seg), nao de app_config: a linha do banco
+      // foi apagada na migracao dos segredos e esta comparacao passou a descartar
+      // silenciosamente TODA notificacao do ML.
+      const appId = await seg('ml_client_id');
+      const valida = !!appId && String(p.application_id) === String(appId)
+        && (await sql`select 1 from lojas where ml_user_id=${p.user_id}::bigint and desconectada_em is null`.catch(() => [])).length > 0;
       if (!valida) return new Response('ok');
       // O ML exige HTTP 200 em até 500 ms: a gravação corre em paralelo e a resposta sai no máximo em 300 ms.
       const grava = sql`insert into ml_eventos(topico,recurso,user_id,payload) values(${p.topic || null},${p.resource || null},${p.user_id || null},${JSON.stringify(p)})`.catch((e) => console.error('evento', e));
