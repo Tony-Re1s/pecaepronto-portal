@@ -509,6 +509,12 @@ async function worker() {
     if (r.ok && j.tipo.startsWith('sync_')) { try { extra = '\n--' + await posSync(j, JSON.parse(txt)); } catch (e) { console.error('sync', e.message); extra = '\n--falha ao gravar: ' + String(e.message).slice(0, 300); } }
     // Raio-X: guarda no banco o resultado da consulta (anúncio e visitas), para não consultar o ML de novo sem precisar
     if (r.ok && j.tipo === 'consulta' && syncOk.includes(String(j.ml_user_id))) { try { await gravarRaioX(j, JSON.parse(txt)); } catch (e) { console.error('raiox', e.message); } }
+    // estoque enviado: anota no portal o que o ML passou a ter, para a previa nao repetir o envio.
+    // available_quantity 0 pausa o anuncio no ML (substatus out_of_stock) e um valor > 0 o reativa.
+    if (r.ok && j.tipo === 'estoque' && j.referencia) {
+      const qt = Number((j.corpo || {}).available_quantity ?? 0);
+      await sql`update ml_itens set estoque=${qt}, status=${qt > 0 ? 'active' : 'paused'}, sincronizado_em=now() where id=${j.referencia}`;
+    }
     if (r.ok && j.tipo === 'responder' && j.referencia) { await sql`update ml_perguntas set status='ANSWERED', respondida=now() where id=${j.referencia}::bigint`; await enfileirar('sync_pergunta', j.ml_user_id, '/questions/' + j.referencia + '?api_version=4'); }
     if (r.ok && j.tipo === 'importar_empresa') { try { await importarEmpresa(j.ml_user_id, JSON.parse(txt)); extra = '\n--empresa importada'; } catch (e) { console.error('importar', e); extra = '\n--falha ao importar empresa'; } }
     const semDado = !r.ok && r.status === 404 && (j.tipo === 'sync_performance' || j.tipo === 'sync_moderacao');
