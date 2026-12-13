@@ -89,7 +89,7 @@ async function apiReal(caminho, opts = {}) {
 
 // ---------- menu (mesma organização do mock) ----------
 const GRUPOS = [
-  ['Operação', [['Painel do dia', 'opdia'], ['Despachar', 'despachar'], ['Vendas', ''], ['Perguntas', ''], ['Devoluções', '']]],
+  ['Operação', [['Painel do dia', 'opdia'], ['Despachar', 'despachar'], ['Vendas', 'opvendas'], ['Perguntas', 'opperguntas'], ['Devoluções', 'opdevolucoes']]],
   ['Vendas', [['Vendas, envios e lucro', 'vendas'], ['Análise de vendas e frete', 'analise'], ['Frete: previsto × cobrado', 'frete'], ['Expedição', 'expedicao'], ['Devoluções', 'devolucoes']]],
   ['Comunicação', [['Perguntas (IA)', 'perguntas'], ['Respostas e automações', 'respostas'], ['Mensagens e reclamações', 'reclamacoes']]],
   ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Notas recebidas (compras)', 'compras'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
@@ -103,7 +103,7 @@ const GRUPOS = [
 const NIVEL = { 'dono': 5, 'socio': 5, 'gerente': 3, 'operador': 2, 'leitura': 1 };
 const NOME_PAPEL = { dono: 'dono', socio: 'sócio', gerente: 'gerente', operador: 'operador', leitura: 'leitura' };
 const MIN_TELA = {
-  'Painel do dia': 2, 'Despachar': 2,
+  'Painel do dia': 2, 'Despachar': 2, 'Vendas': 2, 'Perguntas': 3, 'Devoluções': 2,
   'Expedição': 2, 'Devoluções': 2, 'Fotos e capas': 2,
   'Perguntas (IA)': 3, 'Respostas e automações': 3, 'Mensagens e reclamações': 3, 'Produtos e fornecedores': 3, 'Kits': 3,
   'Cadastro via API': 3, 'Edição em massa': 3, 'Compatibilidade': 3, 'Multicontas e cópia': 3, 'Promoções e Ads': 3, 'Infrações e qualidade': 3,
@@ -263,6 +263,7 @@ document.addEventListener('change', (ev) => {
   if (el.dataset.vf === 'dias') { window.__VF.de = ''; window.__VF.ate = ''; }
   rotear();
 });
+document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-ovf]'); if (!b) return; window.__OVF = { ...(window.__OVF || {}), [b.dataset.ovf]: b.dataset.val }; rotear(); });
 document.addEventListener('click', (ev) => { const b = ev.target.closest('.op-fmt button[data-opf]'); if (!b) return; window.__OPF = { ...(window.__OPF || {}), [b.dataset.opf]: b.dataset.val }; rotear(); });
 document.addEventListener('change', (ev) => { const el = ev.target.closest('[data-exf],[data-dvf],[data-opf]'); if (!el) return; if (el.dataset.exf) window.__EXF = { ...(window.__EXF || {}), [el.dataset.exf]: el.value }; else if (el.dataset.opf) window.__OPF = { ...(window.__OPF || {}), [el.dataset.opf]: el.value }; else window.__DVF = { ...(window.__DVF || {}), [el.dataset.dvf]: el.value }; rotear(); });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('[data-acao="csv-exp"]')) return; baixarCsv('expedicao.csv', (window.__EX_LINHAS || []).map((p) => ({ data: p.criado, dias_esperando: diasDe(p.criado), pedido: p.id, itens: (p.itens || []).map((i) => i.qtd + 'x ' + i.titulo).join(' | '), sku: (p.itens || []).map((i) => i.sku).join(' | '), unidades: p.unid, total: p.total, situacao: p.fase }))); });
@@ -379,6 +380,102 @@ const TELAS = {
       </tbody></table></div>
       <div class="acoes"><a class="btn" href="#despachar">Abrir o Despachar</a><a class="btn" href="#vendas">Relatório de vendas e lucro</a></div>
     </div>`;
+  },
+  async opvendas() {
+    const f = { fase: '', ...(window.__OVF || {}) };
+    const r = await api('/api/vendas?dias=30');
+    const peds = (r.pedidos || []).map(linhaPedido).map((p) => { const e = (p.dados || {}).envio || {};
+      return { ...p, e, rastreio: e.rastreio || null }; });
+    const SIT = { 'a enviar': ['A DESPACHAR', 'erro'], 'em andamento': ['A DESPACHAR', 'erro'], 'enviada': ['A CAMINHO', 'info'],
+      'entregue': ['ENTREGUE', 'ok'], 'não entregue': ['NÃO ENTREGUE', 'alerta'], 'cancelada': ['CANCELADA', 'alerta'] };
+    const grupos = [['', 'Todos'], ['a despachar', 'A despachar'], ['a caminho', 'A caminho'], ['entregues', 'Entregues'], ['problemas', 'Problemas']];
+    const doGrupo = (p) => (p.fase === 'a enviar' || p.fase === 'em andamento' ? 'a despachar' : p.fase === 'enviada' ? 'a caminho' : p.fase === 'entregue' ? 'entregues' : 'problemas');
+    const conta = (g) => peds.filter((p) => doGrupo(p) === g).length;
+    const lista = f.fase ? peds.filter((p) => doGrupo(p) === f.fase) : peds;
+    const onde = (p) => { if (p.fase === 'entregue') return 'entregue ao comprador';
+      if (p.fase === 'enviada') return p.rastreio ? `rastreio ${esc(p.rastreio)}` : 'a caminho do comprador';
+      if (p.fase === 'cancelada') return 'pedido cancelado';
+      if (p.fase === 'não entregue') return 'não entregue — ver devoluções';
+      const pz = p.e.prazo_despacho ? new Date(p.e.prazo_despacho) : null;
+      if (!pz) return 'esperando despacho';
+      const h = (pz - Date.now()) / 36e5;
+      return h < 0 ? `<b class="ruim">prazo vencido</b>` : h < 24 ? `prazo vence em ${Math.max(1, Math.round(h))} h` : `despachar até ${dt(pz)}`; };
+    return `<div class="op-cab">
+      <div class="op-cab-t"><h1>Vendas</h1><div class="sub-titulo">Últimos 30 dias · <b>${n(peds.length)} pedido(s)</b></div></div>
+      <a class="btn" href="#vendas">Relatório de lucro</a>
+      <a class="btn" href="#despachar">Ir para o Despachar</a>
+    </div>
+    <div class="op-chips">${grupos.map(([v, t]) => `<button class="chip ${f.fase === v ? 'on' : ''}" data-ovf="fase" data-val="${v}">${t}${v ? ` (${n(conta(v))})` : ` (${n(peds.length)})`}</button>`).join('')}</div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Situação</th><th>Pedido</th><th>Produto</th><th>Onde está</th><th>Valor</th></tr></thead><tbody>
+      ${lista.slice(0, 300).map((p) => { const [t, c] = SIT[p.fase] || [String(p.fase || '').toUpperCase(), '']; return `<tr>
+        <td><span class="pill ${c}">${t}</span></td>
+        <td><small>${esc(p.id)}<br>${dt(p.criado)}</small></td>
+        <td>${(p.itens || []).slice(0, 2).map((i) => `${n(i.qtd || 1)}&times; ${esc(i.titulo || '')}`).join('<br>')}${(p.itens || []).length > 2 ? `<br><small>e mais ${n((p.itens || []).length - 2)}</small>` : ''}</td>
+        <td><small>${onde(p)}</small></td>
+        <td${dv(p.total)}>${brl(p.total)}</td></tr>`; }).join('') || `<tr><td colspan="5" class="vazio">Nenhuma venda nesse filtro.</td></tr>`}
+    </tbody></table></div></div>`;
+  },
+  async opperguntas() {
+    const l = await api('/api/perguntas');
+    const abertas = l.filter((g) => g.status === 'UNANSWERED');
+    const antiga = abertas.length ? abertas.reduce((a, g) => (new Date(g.criada) < new Date(a.criada) ? g : a)) : null;
+    const horas = antiga ? Math.floor((Date.now() - new Date(antiga.criada)) / 36e5) : 0;
+    return `<div class="op-cab"><div class="op-cab-t"><h1>Perguntas</h1>
+      <div class="sub-titulo">${abertas.length ? `<b>${n(abertas.length)} esperando resposta</b>${antiga ? ` · a mais antiga há ${horas < 1 ? 'menos de 1 h' : n(horas) + ' h'}` : ''}` : 'Nenhuma pergunta esperando resposta.'}</div></div></div>
+    ${abertas.length ? `<div class="aviso">Responder rápido vende. A pergunta sem resposta é alguém com a carteira na mão esperando — e o Mercado Livre olha o tempo de resposta na reputação.</div>` : ''}
+    ${abertas.map((g) => `<div class="op-card">
+      <div class="op-corpo">
+        <div class="op-selos"><span class="op-ped">${esc(g.titulo || g.item_id)}</span><small>${dt(g.criada)}</small></div>
+        <p class="perg-texto">“${esc(g.texto)}”</p>
+        <label class="op-rot">Resposta sugerida</label>
+        <textarea id="resp-${esc(g.id)}" rows="3" maxlength="2000" placeholder="Escreva a resposta">${esc(g.sugestao || '')}</textarea>
+        <div class="acoes">
+          <button class="btn primario" data-acao="responder" data-id="${esc(g.id)}">Enviar</button>
+          <button class="btn" data-acao="sugerir" data-id="${esc(g.id)}">${g.sugestao ? 'Nova sugestão da IA' : 'Sugerir com IA'}</button>
+          ${g.permalink ? `<a class="btn" href="${esc(https(g.permalink))}" target="_blank" rel="noopener">Ver o anúncio</a>` : ''}
+          ${g.envio ? `<span class="pill ${g.envio === 'ok' ? 'ok' : 'alerta'}">envio: ${esc(g.envio)}</span>` : ''}
+        </div><div id="mresp-${esc(g.id)}"></div>
+      </div></div>`).join('')}
+    ${abertas.length ? '' : '<div class="bloco"><div class="vazio">Nada esperando agora. Quando chegar uma pergunta, ela aparece aqui.</div></div>'}
+    <div class="sub-titulo">A sugestão vem da IA que o portal já usa, mas nada é enviado sozinho. Compatibilidade é o tipo de pergunta em que um erro vira devolução.</div>`;
+  },
+  async opdevolucoes() {
+    const [r, vd] = await Promise.all([api('/api/devolucoes'), api('/api/vendas?dias=365').catch(() => ({ pedidos: [] }))]);
+    const ped = {}; for (const p of vd.pedidos || []) ped[p.id] = p;
+    const base = (r.reclamacoes || []).map((c) => { const p = ped[c.pedido_id];
+      return { ...c, produto: p ? (p.itens || []).map((i) => i.titulo).join(' + ') : '', valor: p ? Number(p.total || 0) : null,
+        grupo: MOTIVO_GRUPO(c.motivo), acoes: acoesComPrazo(c), dias: diasDe(c.criada) }; });
+    const esperando = base.filter((c) => c.status === 'opened' && c.acoes.length);
+    const abertas = base.filter((c) => c.status === 'opened' && !c.acoes.length);
+    const dev30 = base.filter((c) => c.tipo === 'returns' && diasDe(c.criada) <= 30).length;
+    const ped30 = (vd.pedidos || []).filter((p) => diasDe(p.criado) <= 30).length;
+    const passo = (c) => { const a = c.acoes[0];
+      if (a) return esc(RECL_ACAO[a.action] || a.action || 'responder no Mercado Livre');
+      if (c.tipo === 'returns') return 'conferir a peça quando chegar';
+      if (c.status === 'opened') return 'acompanhar';
+      return 'resolvida'; };
+    const cartao = (c, destaque) => `<div class="op-card">
+      <div class="op-faixa" style="background:${destaque ? '#b91c1c' : '#1d4ed8'}">${destaque ? 'ESPERANDO VOCÊ' : String(RECL_TIPO[c.tipo] || c.tipo).toUpperCase()}${c.acoes[0] && c.acoes[0].due_date ? ` · até ${dt(c.acoes[0].due_date)}` : ''}</div>
+      <div class="op-corpo">
+        <div class="op-selos"><span class="op-ped">Pedido ${esc(c.pedido_id || '—')}</span><small>há ${n(c.dias)} dia(s)</small></div>
+        <div class="op-itens"><div>${esc(c.produto || 'produto não identificado')}</div></div>
+        <div class="op-quem">Motivo: ${esc(c.grupo)}${c.valor ? ` · ${brl(c.valor)}` : ''}</div>
+        <div class="op-nf ${destaque ? 'falta' : 'ok'}">O que fazer agora: ${passo(c)}</div>
+      </div>
+      ${c.pedido_id ? `<div class="op-pe"><a class="btn ${destaque ? 'op-b-nf' : ''}" href="https://www.mercadolivre.com.br/vendas/${esc(c.pedido_id)}/detalhe" target="_blank" rel="noopener">Abrir no Mercado Livre</a></div>` : ''}
+    </div>`;
+    return `<div class="op-cab"><div class="op-cab-t"><h1>Devoluções</h1>
+      <div class="sub-titulo">${esperando.length ? `<b class="ruim">${n(esperando.length)} esperando você</b>` : 'Nada esperando você'} · ${n(abertas.length)} em andamento</div></div>
+      <a class="btn" href="#reclamacoes">Ver todas, com histórico</a></div>
+    <div class="grade">
+      <div class="kpi ${esperando.length ? 'ruim' : 'calmo'}"><span>Esperando você</span><strong>${n(esperando.length)}</strong><small>${esperando.length ? 'tem prazo do Mercado Livre' : 'nenhuma pendência sua'}</small></div>
+      <div class="kpi"><span>Em andamento</span><strong>${n(abertas.length)}</strong><small>acompanhar</small></div>
+      <div class="kpi"><span>Devoluções em 30 dias</span><strong>${n(dev30)}</strong><small>de ${n(ped30)} pedido(s)</small></div>
+    </div>
+    ${esperando.map((c) => cartao(c, true)).join('')}
+    ${abertas.map((c) => cartao(c, false)).join('')}
+    ${esperando.length || abertas.length ? '' : '<div class="bloco"><div class="vazio">Nenhuma devolução aberta. Quando entrar uma, ela aparece aqui com o motivo.</div></div>'}
+    <div class="sub-titulo">Devolução por peça errada quase sempre começa numa compatibilidade mal respondida. Vendo o motivo aqui, dá para corrigir o anúncio antes da terceira do mesmo código.</div>`;
   },
   async despachar() {
     const f = { ped: '', fmt: 'a4', ...(window.__OPF || {}) };
