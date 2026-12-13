@@ -548,6 +548,7 @@ const TELAS = {
             <div class="op-selos"><span class="op-ped">Pedido ${esc(p.id)}</span>${(p.itens || []).length > 1 ? `<span class="op-multi">${n((p.itens || []).length)} itens na mesma caixa</span>` : ''}</div>
             <div class="op-itens">${itensTxt(p)}</div>
             <div class="op-quem"><b>${n(p.unid)} peça(s)</b> · ${esc(MODO[p.e.modo] || p.e.modo || 'envio a combinar')}${p.c.nome ? ` · ${esc(p.c.nome)}` : ''}${p.c.cidade ? ` · ${esc(p.c.cidade)}${p.c.uf ? '/' + esc(p.c.uf) : ''}` : ''}</div>
+            <div class="op-prazo">${p.pz ? `Despachar até <b>${dt(p.pz)}</b>${p.e.atualizado ? ` <small>· lido do Mercado Livre em ${dt(p.e.atualizado)}</small>` : ''}` : 'O Mercado Livre ainda não informou até quando despachar'}</div>
             <div class="op-nf ${p.nf ? 'ok' : 'falta'}">${p.nf ? `&check; NF-e ${esc(p.nf.numero || '')} · XML no envio` : 'Sem nota fiscal — etiqueta bloqueada'}</div>
           </div>
           <div class="op-pe">${acao(p)}</div>
