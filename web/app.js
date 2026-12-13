@@ -501,7 +501,9 @@ const TELAS = {
         <td><span class="pill ${x.destino === 0 ? 'erro' : x.atual === 0 ? 'ok' : ''}">${esc(x.efeito)}</span></td>
         <td><small>${x.lido_em ? dt(x.lido_em) : '—'}</small></td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Nada mudaria: o Mercado Livre já está igual ao estoque lido.</td></tr>'}
       </tbody></table></div>
-      <div class="sub-titulo">Quando esta lista estiver do jeito certo, o próximo passo é ligar o envio — que passa pela trava de escrita, como todo o resto.</div>
+      <div class="acoes"><button class="btn primario" data-acao="estoque-aplicar">Mandar estas mudanças para a fila (${n(s.mudam)})</button>
+        <span class="suave">A fila só executa com a trava geral de escrita e a da loja ligadas. Sem isso, os envios ficam marcados como bloqueados.</span></div>
+      <div id="mestoqueml"></div>
     </div>`;
   },
   async despachar() {
@@ -2912,6 +2914,12 @@ document.addEventListener('click', async (ev) => {
   if (a === 'sync') { b.disabled = true; const r = await api('/api/sync', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja }) }); if (r.erro) { alert(r.erro); b.disabled = false; return; } b.textContent = 'Na fila…'; }
   if (a === 'sugerir') { b.disabled = true; b.textContent = 'Pensando…'; const r = await api('/api/perguntas/sugerir', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) });
     b.disabled = false; b.textContent = 'Nova sugestão da IA'; if (r.erro) return msg('mresp-' + b.dataset.id, r.erro); document.getElementById('resp-' + b.dataset.id).value = r.sugestao; }
+  if (a === 'estoque-aplicar') { b.disabled = true;
+    const r = await api('/api/estoque/aplicar', { method: 'POST', body: JSON.stringify({}) });
+    b.disabled = false;
+    if (r.erro) { msg('mestoqueml', r.erro, false); return; }
+    msg('mestoqueml', `${n(r.criados)} envio(s) na fila` + (r.ja_na_fila ? ` · ${n(r.ja_na_fila)} já estavam esperando` : '') + `. Pausariam ${n(r.pausar)} e reativariam ${n(r.reativar)}. Acompanhe em Conta › Fila e histórico.`, true);
+    return; }
   if (a === 'forn-trocar') { const bl = document.querySelector(`.forn-editar[data-nome="${CSS.escape(b.dataset.nome)}"]`);
     if (bl) { bl.hidden = !bl.hidden; const i = bl.querySelector('input'); if (!bl.hidden && i) i.focus(); } return; }
   if (a === 'forn-fonte') { const inp = document.querySelector(`.forn-base[data-nome="${CSS.escape(b.dataset.nome)}"]`);
