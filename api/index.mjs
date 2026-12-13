@@ -921,6 +921,61 @@ async function enfileirarEstoqueMl(ids, soLoja) {
     pausar: alvo.filter((m) => m.destino === 0).length, reativar: alvo.filter((m) => m.atual === 0 && m.destino > 0).length };
 }
 
+// Fotos do fornecedor: a VTEX troca o endereço da imagem quando atualiza o produto, e o anúncio
+// fica com a foto quebrada (o Mercado Livre pausa com picture_download_pending). Relê os endereços
+// atuais no catálogo e, para quem mudou, reenvia a lista de fotos.
+// A capa é sempre a primeira foto do rascunho (arte nossa, hospedada no nosso repositório).
+async function planoFotos(ids, soEste) {
+  const [f] = await q(`select nome, api_base from fornecedores
+    where api_tipo='vtex' and api_base is not null and ($1::text is null or nome=$1) order by nome limit 1`, [soEste || null]);
+  if (!f) return { erro: 'Nenhum fornecedor com fonte VTEX configurada. Configure o endereço da loja em Produtos e fornecedores.' };
+  const linhas = await q(`select i.id, i.ml_user_id::text loja, i.sku, c.codigo, r.corpo->'pictures' fotos
+    from ml_itens i
+    join rascunhos r on r.sku = i.sku
+    join pp_codigo c on c.pp = split_part(i.sku, '_', 1)
+    where i.ml_user_id::text = any($1::text[]) and i.status <> 'closed'
+      and jsonb_array_length(coalesce(r.corpo->'pictures','[]'::jsonb)) > 1`, [ids]);
+  if (!linhas.length) return { fornecedor: f.nome, mudar: [], codigos: 0 };
+  // uma consulta por código, não por anúncio: os anúncios compartilham as mesmas fotos
+  const codigos = [...new Set(linhas.map((l) => l.codigo))];
+  const fotosDe = {}, semResposta = [];
+  for (const c of codigos) {
+    const r = await vtexSkuDoCodigo(f.api_base, c);
+    if (r.erro === 429) { await espera(60000); }
+    if (r.fotos && r.fotos.length) fotosDe[c] = r.fotos; else semResposta.push(c);
+    await espera(120);
+  }
+  const mudar = [];
+  for (const l of linhas) {
+    const novas = fotosDe[l.codigo];
+    if (!novas || !novas.length) continue;
+    const atuais = (l.fotos || []).map((p) => String(p.source || ''));
+    const capa = atuais[0];
+    if (!capa) continue;
+    const doFornecedor = atuais.slice(1);
+    // só mexe quando o endereço realmente mudou
+    const igual = doFornecedor.length === novas.length && doFornecedor.every((u, i) => u === novas[i]);
+    if (igual) continue;
+    mudar.push({ id: l.id, loja: l.loja, sku: l.sku, codigo: l.codigo, pictures: [capa, ...novas] });
+  }
+  return { fornecedor: f.nome, codigos: codigos.length, sem_resposta: semResposta.length, mudar };
+}
+
+async function enfileirarFotosMl(ids, soEste) {
+  const p = await planoFotos(ids, soEste);
+  if (p.erro) return p;
+  let criados = 0, jaNaFila = 0;
+  for (const m of p.mudar) {
+    const [ja] = await q(`select 1 from ml_jobs where tipo='fotos' and referencia=$1 and status in ('pendente','executando') limit 1`, [String(m.id)]);
+    if (ja) { jaNaFila++; continue; }
+    await q(`insert into ml_jobs (tipo, referencia, metodo, caminho, corpo, status, ml_user_id)
+             values ('fotos', $1, 'PUT', $2, $3::jsonb, 'pendente', $4::bigint)`,
+      [String(m.id), '/items/' + m.id, JSON.stringify({ pictures: m.pictures.map((source) => ({ source })) }), m.loja]);
+    criados++;
+  }
+  return { ok: true, fornecedor: p.fornecedor, codigos: p.codigos, sem_resposta: p.sem_resposta, anuncios: p.mudar.length, criados, ja_na_fila: jaNaFila };
+}
+
 // Rodada automática: lê o estoque do fornecedor e, se o parâmetro estiver ligado, enfileira o envio.
 async function estoqueAuto() {
   const ligado = (await cfg('estoque_sync_ml')) === 'sim';
@@ -976,7 +1031,10 @@ async function vtexSkuDoCodigo(base, codigo) {
   if (!r.ok) return { erro: r.status };
   const l = await r.json().catch(() => []);
   const it = (l[0] || {}).items || [];
-  return { sku: it.length ? String(it[0].itemId) : null };
+  if (!it.length) return { sku: null, fotos: [] };
+  // a VTEX troca o id da imagem quando o produto é atualizado, então o endereço antigo passa a dar 404
+  const fotos = (it[0].images || []).map((x) => String(x.imageUrl || '').split('?')[0]).filter((x) => /^https:\/\//.test(x));
+  return { sku: String(it[0].itemId), fotos };
 }
 
 async function vtexSimular(base, skus) {
@@ -2341,6 +2399,17 @@ Responda só com o texto da resposta.`;
     const ids = await idsNivel(u, 5);
     if (!ids.length) return { erro: 'Só o dono ou um sócio pode mandar estoque para o Mercado Livre.' };
     return enfileirarEstoqueMl(ids, b.loja ? String(b.loja) : null);
+  },
+  async 'GET /api/estoque/fotos'(u, url) {
+    const ids = await idsNivel(u, 3);
+    if (!ids.length) return { erro: 'Sem permissão.' };
+    return planoFotos(ids, url.searchParams.get('fornecedor'));
+  },
+  async 'POST /api/estoque/fotos'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 5);
+    if (!ids.length) return { erro: 'Só o dono ou um sócio pode mandar fotos para o Mercado Livre.' };
+    return enfileirarFotosMl(ids, b.fornecedor ? String(b.fornecedor) : null);
   },
   async 'POST /api/estoque/consultar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
