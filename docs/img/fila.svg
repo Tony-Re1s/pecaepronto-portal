@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5a6678"/>
+    </marker>
+    <style>
+      .cx{fill:#fff;stroke:#c9d2de;stroke-width:1.5;rx:10}
+      .trava{fill:#fff7ed;stroke:#e9a23b;stroke-width:1.8;rx:10}
+      .fim{fill:#f0f7f1;stroke:#5a9e6a;stroke-width:1.8;rx:10}
+      .t{font-size:14px;fill:#1f3864;font-weight:bold}
+      .s{font-size:11.5px;fill:#5a6678}
+      .ln{stroke:#5a6678;stroke-width:1.6;fill:none;marker-end:url(#a)}
+      .lb{font-size:11px;fill:#8894a6}
+    </style>
+  </defs>
+
+  <rect class="cx" x="20" y="36" width="188" height="70"/>
+  <text class="t" x="36" y="62">Tela do portal</text>
+  <text class="s" x="36" y="80">ou aviso do ML</text>
+  <text class="s" x="36" y="96">ou cron de 6 em 6 h</text>
+
+  <rect class="cx" x="248" y="36" width="188" height="70"/>
+  <text class="t" x="264" y="62">ml_jobs</text>
+  <text class="s" x="264" y="80">tipo, método, caminho,</text>
+  <text class="s" x="264" y="96">corpo, status</text>
+
+  <rect class="cx" x="476" y="36" width="188" height="70"/>
+  <text class="t" x="492" y="62">worker</text>
+  <text class="s" x="492" y="80">/worker, a cada minuto</text>
+  <text class="s" x="492" y="96">60 por minuto</text>
+
+  <rect class="trava" x="704" y="24" width="256" height="94"/>
+  <text class="t" x="720" y="48">É escrita? (POST/PUT/DELETE)</text>
+  <text class="s" x="720" y="68">app_config.fila_escrita_ativa</text>
+  <text class="s" x="720" y="86">lojas.escrita_ativa</text>
+  <text class="s" x="720" y="106">as duas ligadas, ou o job fica bloqueado</text>
+
+  <rect class="fim" x="476" y="186" width="188" height="70"/>
+  <text class="t" x="492" y="212">API do Mercado Livre</text>
+  <text class="s" x="492" y="230">uma chamada por vez,</text>
+  <text class="s" x="492" y="246">300 ms entre elas</text>
+
+  <rect class="cx" x="248" y="186" width="188" height="70"/>
+  <text class="t" x="264" y="212">Resultado</text>
+  <text class="s" x="264" y="230">ok · erro · bloqueado</text>
+  <text class="s" x="264" y="246">tudo gravado em auditoria</text>
+
+  <rect class="cx" x="20" y="186" width="188" height="70"/>
+  <text class="t" x="36" y="212">Erro 429</text>
+  <text class="s" x="36" y="230">volta para a fila com</text>
+  <text class="s" x="36" y="246">espera crescente (30·2ⁿ s)</text>
+
+  <rect class="cx" x="704" y="186" width="256" height="70"/>
+  <text class="t" x="720" y="212">Prioridade na fila</text>
+  <text class="s" x="720" y="230">consulta e responder primeiro,</text>
+  <text class="s" x="720" y="246">depois sync, depois o resto por id</text>
+
+  <path class="ln" d="M208 71 L242 71"/>
+  <path class="ln" d="M436 71 L470 71"/>
+  <path class="ln" d="M664 71 L698 71"/>
+  <path class="ln" d="M832 118 L580 182"/>
+  <text class="lb" x="690" y="156">liberado</text>
+  <path class="ln" d="M476 221 L442 221"/>
+  <path class="ln" d="M248 221 L214 221"/>
+  <path class="ln" d="M60 186 L60 116 L242 92" />
+  <text class="lb" x="66" y="148">tenta de novo</text>
+</svg>

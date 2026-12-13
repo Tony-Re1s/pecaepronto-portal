@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Peça &amp; Pronto — Documentação técnica</title>
+<style>
+@page { size: A4; margin: 18mm 16mm 16mm 16mm; }
+* { box-sizing: border-box; }
+body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; color: #24303f; font-size: 10.5pt; line-height: 1.55; margin: 0; }
+h1 { font-size: 20pt; color: #1f3864; margin: 0 0 4px; }
+h2 { font-size: 14pt; color: #1f3864; margin: 26px 0 8px; padding-bottom: 5px; border-bottom: 2px solid #1f3864; page-break-after: avoid; }
+h3 { font-size: 11.5pt; color: #2d4a7c; margin: 16px 0 5px; page-break-after: avoid; }
+p { margin: 0 0 8px; }
+ul { margin: 0 0 9px; padding-left: 18px; }
+li { margin-bottom: 3px; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0 12px; font-size: 9.3pt; page-break-inside: avoid; }
+th { background: #1f3864; color: #fff; text-align: left; padding: 5px 7px; font-weight: 600; }
+td { border-bottom: 1px solid #dde3ec; padding: 5px 7px; vertical-align: top; }
+tr:nth-child(even) td { background: #f7f9fc; }
+code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt; background: #eef2f8; padding: 1px 4px; border-radius: 3px; }
+figure { margin: 12px 0 16px; page-break-inside: avoid; }
+figure img, figure svg { width: 100%; border: 1px solid #dde3ec; border-radius: 6px; display: block; }
+figcaption { font-size: 8.8pt; color: #6b7889; margin-top: 5px; }
+.capa { height: 247mm; display: flex; flex-direction: column; justify-content: center; page-break-after: always; }
+.capa h1 { font-size: 32pt; line-height: 1.15; border: 0; }
+.capa .sub { font-size: 13pt; color: #5a6678; margin-top: 10px; }
+.capa .meta { margin-top: 40px; font-size: 10pt; color: #6b7889; border-top: 3px solid #1f3864; padding-top: 14px; }
+.nota { background: #f7f9fc; border-left: 4px solid #1f3864; padding: 9px 12px; margin: 10px 0 14px; page-break-inside: avoid; }
+.alerta { background: #fff7ed; border-left: 4px solid #e9a23b; padding: 9px 12px; margin: 10px 0 14px; page-break-inside: avoid; }
+.quebra { page-break-before: always; }
+.kpis { display: flex; gap: 8px; margin: 10px 0 14px; }
+.kpi { flex: 1; border: 1px solid #dde3ec; border-radius: 8px; padding: 9px 10px; text-align: center; }
+.kpi b { display: block; font-size: 17pt; color: #1f3864; }
+.kpi span { font-size: 8.5pt; color: #6b7889; }
+.sumario li { margin-bottom: 4px; }
+</style></head><body>
+
+<div class="capa">
+  <h1>Peça &amp; Pronto<br>Documentação técnica</h1>
+  <div class="sub">O portal, a integração com o Mercado Livre e as regras do negócio</div>
+  <div class="meta">
+    Versão de 13 de dezembro de 2026<br>
+    Repositórios: <code>pecaepronto-portal</code> e <code>pecaepronto-imagens</code><br>
+    Loja em operação: 1.453 anúncios ativos, 97 pausados, 0 em moderação
+  </div>
+</div>
+
+<h2>1. Para que serve este documento</h2>
+<p>A loja está no ar com mais de mil e quinhentos anúncios e um portal próprio que a opera. Este documento registra o que existe hoje: como o sistema é montado, de onde vem cada dado, quais regras valem e o que ainda está em aberto. Serve para quem for mexer no código, para quem for operar a loja e para quem precisar entender uma decisão tomada meses atrás.</p>
+<p>Ele é escrito em torno de <strong>conceitos, não de um fornecedor</strong>. A loja começou com um fornecedor de borrachas de vedação e usa esse caso como exemplo em vários pontos, mas o sistema foi desenhado para vários fornecedores e várias famílias de produto. O próximo fornecedor já está em estudo.</p>
+
+<div class="sumario">
+<h3>O que vem a seguir</h3>
+<ul>
+<li>Arquitetura: o que roda onde</li>
+<li>O banco de dados</li>
+<li>A fila de chamadas e as travas de escrita</li>
+<li>Regras da API do Mercado Livre</li>
+<li>Fornecedores: o modelo genérico</li>
+<li>Catálogo, códigos e SKU</li>
+<li>Regras de anúncio</li>
+<li>Fiscal</li>
+<li>As telas do portal</li>
+<li>Segurança e dados pessoais</li>
+<li>Como trabalhar no repositório</li>
+<li>Estado atual e pendências</li>
+</ul>
+</div>
+
+<h2 class="quebra">2. Arquitetura: o que roda onde</h2>
+<p>São quatro pedaços de código, publicados em dois lugares, falando com um único banco.</p>
+
+<figure>
+  <svg style="width:100%;height:auto;border:1px solid #dde3ec;border-radius:6px;display:block" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 560" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5a6678"/>
+    </marker>
+    <style>
+      .cx{fill:#fff;stroke:#c9d2de;stroke-width:1.5;rx:10}
+      .t{font-size:14px;fill:#1f3864;font-weight:bold}
+      .s{font-size:11.5px;fill:#5a6678}
+      .ln{stroke:#5a6678;stroke-width:1.6;fill:none;marker-end:url(#s)}
+      .zt{font-size:11px;fill:#8894a6;letter-spacing:1.2px;font-weight:bold}
+      .zone{fill:#f4f7fb;stroke:#dde5ef;stroke-width:1.2;rx:14}
+    </style>
+  </defs>
+
+  <rect class="zone" x="16" y="56" width="300" height="106"/>
+  <text class="zt" x="30" y="78">QUEM USA</text>
+  <rect class="cx" x="32" y="88" width="128" height="58"/>
+  <text class="t" x="48" y="112">Navegador</text>
+  <text class="s" x="48" y="130">dono e sócios</text>
+  <rect class="cx" x="176" y="88" width="124" height="58"/>
+  <text class="t" x="192" y="112">Telegram</text>
+  <text class="s" x="192" y="130">bot central</text>
+
+  <rect class="zone" x="16" y="186" width="488" height="330"/>
+  <text class="zt" x="30" y="208">O QUE RODA (Cloudflare + Neon)</text>
+
+  <rect class="cx" x="32" y="220" width="200" height="60"/>
+  <text class="t" x="48" y="244">web/ — Pages</text>
+  <text class="s" x="48" y="262">site estático, sem build</text>
+
+  <rect class="cx" x="32" y="300" width="200" height="60"/>
+  <text class="t" x="48" y="324">api/ → portal</text>
+  <text class="s" x="48" y="342">124 rotas, 40 telas</text>
+
+  <rect class="cx" x="262" y="300" width="212" height="60"/>
+  <text class="t" x="278" y="324">mlauth/ → mlauth</text>
+  <text class="s" x="278" y="342">fila, worker, avisos</text>
+
+  <rect class="cx" x="262" y="220" width="212" height="60"/>
+  <text class="t" x="278" y="244">bot/ → central</text>
+  <text class="s" x="278" y="262">etiquetas, perguntas</text>
+
+  <rect class="cx" x="32" y="406" width="442" height="74"/>
+  <text class="t" x="48" y="432">Postgres (Neon)</text>
+  <text class="s" x="48" y="452">produtos · pp_codigo · ml_itens · rascunhos · ml_jobs · app_config</text>
+  <text class="s" x="48" y="468">ml_pedidos · ml_perguntas · capas · etiquetas · auditoria · lojas</text>
+
+  <rect class="zone" x="540" y="186" width="424" height="330"/>
+  <text class="zt" x="554" y="208">MUNDO DE FORA</text>
+
+  <rect class="cx" x="556" y="220" width="190" height="60"/>
+  <text class="t" x="572" y="244">API Mercado Livre</text>
+  <text class="s" x="572" y="262">itens, vendas, fiscal</text>
+
+  <rect class="cx" x="766" y="220" width="182" height="60"/>
+  <text class="t" x="782" y="244">SEFAZ</text>
+  <text class="s" x="782" y="262">NF-e, certificado A1</text>
+
+  <rect class="cx" x="556" y="300" width="190" height="60"/>
+  <text class="t" x="572" y="324">Fornecedores</text>
+  <text class="s" x="572" y="342">catálogo e estoque</text>
+
+  <rect class="cx" x="766" y="300" width="182" height="60"/>
+  <text class="t" x="782" y="324">GitHub</text>
+  <text class="s" x="782" y="342">fotos e capas</text>
+
+  <path class="ln" d="M96 148 L96 214"/>
+  <path class="ln" d="M238 148 L350 214"/>
+  <path class="ln" d="M132 282 L132 296"/>
+  <path class="ln" d="M232 330 L256 330"/>
+  <path class="ln" d="M132 362 L132 400"/>
+  <path class="ln" d="M368 362 L300 400"/>
+  <path class="ln" d="M368 282 L368 296"/>
+  <path class="ln" d="M474 325 L550 290"/>
+  <path class="ln" d="M474 335 L550 330"/>
+  <path class="ln" d="M474 440 L760 340"/>
+  <path class="ln" d="M240 300 L760 260"/>
+</svg>
+
+  <figcaption>Figura 1 — O portal, suas quatro partes e as pontas externas.</figcaption>
+</figure>
+
+<table>
+<tr><th style="width:14%">Pasta</th><th style="width:22%">Vai para</th><th>O que faz</th></tr>
+<tr><td><code>web/</code></td><td>Cloudflare Pages</td><td>O site. Página única, sem build. Todo o desenho e a navegação estão em <code>app.js</code> e <code>app.css</code>.</td></tr>
+<tr><td><code>api/</code></td><td>Neon Function <code>portal</code></td><td>A API do portal: 124 rotas. Login, telas, cadastro, financeiro, fiscal, emissão de nota.</td></tr>
+<tr><td><code>mlauth/</code></td><td>Neon Function <code>mlauth</code></td><td>A conexão com o Mercado Livre: troca de token, recebimento de avisos, fila de chamadas, avisos no Telegram.</td></tr>
+<tr><td><code>bot/</code></td><td>Neon Function <code>central</code></td><td>O bot do Telegram: leitura de etiquetas por IA, perguntas do Mercado Livre com botões.</td></tr>
+</table>
+
+<div class="nota">
+<strong>Regra de ouro do deploy:</strong> ao mexer em <code>web/app.js</code> ou <code>web/app.css</code>, trocar o número de versão <code>?v=</code> em <code>web/index.html</code>. Sem isso o navegador continua servindo o arquivo velho e a mudança parece não ter subido.
+</div>
+
+<h3>Endereços</h3>
+<ul>
+<li>Portal: <code>portal.lojapecaepronto.com.br</code></li>
+<li>Função <code>mlauth</code>: recebe <code>/callback</code> (retorno do login do ML), <code>POST /</code> (avisos do ML, responde em até 300 ms), <code>/worker</code> (a fila, roda a cada minuto), <code>/status</code> e <code>/api?path=</code> (proxy autenticado).</li>
+</ul>
+
+<h2>3. O banco de dados</h2>
+<p>Postgres no Neon. As tabelas principais, agrupadas pelo que guardam:</p>
+<table>
+<tr><th style="width:26%">Assunto</th><th>Tabelas</th></tr>
+<tr><td>Acesso e estrutura</td><td><code>donos</code>, <code>usuarios</code>, <code>lojas</code>, <code>acessos</code>, <code>empresas</code>, <code>app_config</code>, <code>auditoria</code></td></tr>
+<tr><td>Mercado Livre</td><td><code>ml_tokens</code>, <code>ml_eventos</code>, <code>ml_jobs</code>, <code>ml_itens</code>, <code>ml_pedidos</code>, <code>ml_perguntas</code>, <code>ml_reclamacoes</code></td></tr>
+<tr><td>Produto e fornecedor</td><td><code>produtos</code>, <code>fornecedores</code>, <code>pp_codigo</code>, <code>sku_mapa</code>, <code>kits</code>, <code>custos</code>, <code>catalogo_anunciado</code></td></tr>
+<tr><td>Anúncio</td><td><code>rascunhos</code>, <code>capas</code>, <code>etiquetas</code></td></tr>
+<tr><td>Estoque e financeiro</td><td><code>estoque_itens</code>, <code>estoque_mov</code>, <code>regras_fiscais</code></td></tr>
+<tr><td>Avisos</td><td><code>avisos</code>, <code>bot_usuarios</code></td></tr>
+</table>
+
+<h3>As três chaves que amarram tudo</h3>
+<ul>
+<li><strong>Código do fornecedor</strong> — identifica a peça no catálogo de quem vende para nós. É a chave de <code>produtos</code>.</li>
+<li><strong>Código interno (PP-BP-xxxx)</strong> — nosso número para a mesma peça. A tabela <code>pp_codigo</code> faz a ponte entre os dois.</li>
+<li><strong>SKU do anúncio</strong> — um por anúncio, no formato <code>PP-BP-xxxx_Modelo-fase-motor</code>. O código interno é a primeira parte do SKU, antes do <code>_</code>. É assim que um anúncio no Mercado Livre encontra o seu produto e o seu custo.</li>
+</ul>
+<div class="nota">
+Em SQL, a ligação é <code>split_part(sku, '_', 1)</code> contra <code>pp_codigo.pp</code>, e daí para <code>produtos.codigo</code>. Essa é a espinha dorsal de quase todo relatório do portal.
+</div>
+
+<h2 class="quebra">4. A fila de chamadas e as travas de escrita</h2>
+<p>Nenhuma parte do portal fala diretamente com o Mercado Livre. Tudo passa por uma fila no banco, a tabela <code>ml_jobs</code>, e um worker que a consome. Isso existe por três motivos: respeitar o limite de chamadas do Mercado Livre, poder repetir o que falhou sem repetir o que deu certo, e deixar registro do que foi feito.</p>
+
+<figure>
+  <svg style="width:100%;height:auto;border:1px solid #dde3ec;border-radius:6px;display:block" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5a6678"/>
+    </marker>
+    <style>
+      .cx{fill:#fff;stroke:#c9d2de;stroke-width:1.5;rx:10}
+      .trava{fill:#fff7ed;stroke:#e9a23b;stroke-width:1.8;rx:10}
+      .fim{fill:#f0f7f1;stroke:#5a9e6a;stroke-width:1.8;rx:10}
+      .t{font-size:14px;fill:#1f3864;font-weight:bold}
+      .s{font-size:11.5px;fill:#5a6678}
+      .ln{stroke:#5a6678;stroke-width:1.6;fill:none;marker-end:url(#a)}
+      .lb{font-size:11px;fill:#8894a6}
+    </style>
+  </defs>
+
+  <rect class="cx" x="20" y="36" width="188" height="70"/>
+  <text class="t" x="36" y="62">Tela do portal</text>
+  <text class="s" x="36" y="80">ou aviso do ML</text>
+  <text class="s" x="36" y="96">ou cron de 6 em 6 h</text>
+
+  <rect class="cx" x="248" y="36" width="188" height="70"/>
+  <text class="t" x="264" y="62">ml_jobs</text>
+  <text class="s" x="264" y="80">tipo, método, caminho,</text>
+  <text class="s" x="264" y="96">corpo, status</text>
+
+  <rect class="cx" x="476" y="36" width="188" height="70"/>
+  <text class="t" x="492" y="62">worker</text>
+  <text class="s" x="492" y="80">/worker, a cada minuto</text>
+  <text class="s" x="492" y="96">60 por minuto</text>
+
+  <rect class="trava" x="704" y="24" width="256" height="94"/>
+  <text class="t" x="720" y="48">É escrita? (POST/PUT/DELETE)</text>
+  <text class="s" x="720" y="68">app_config.fila_escrita_ativa</text>
+  <text class="s" x="720" y="86">lojas.escrita_ativa</text>
+  <text class="s" x="720" y="106">as duas ligadas, ou o job fica bloqueado</text>
+
+  <rect class="fim" x="476" y="186" width="188" height="70"/>
+  <text class="t" x="492" y="212">API do Mercado Livre</text>
+  <text class="s" x="492" y="230">uma chamada por vez,</text>
+  <text class="s" x="492" y="246">300 ms entre elas</text>
+
+  <rect class="cx" x="248" y="186" width="188" height="70"/>
+  <text class="t" x="264" y="212">Resultado</text>
+  <text class="s" x="264" y="230">ok · erro · bloqueado</text>
+  <text class="s" x="264" y="246">tudo gravado em auditoria</text>
+
+  <rect class="cx" x="20" y="186" width="188" height="70"/>
+  <text class="t" x="36" y="212">Erro 429</text>
+  <text class="s" x="36" y="230">volta para a fila com</text>
+  <text class="s" x="36" y="246">espera crescente (30·2ⁿ s)</text>
+
+  <rect class="cx" x="704" y="186" width="256" height="70"/>
+  <text class="t" x="720" y="212">Prioridade na fila</text>
+  <text class="s" x="720" y="230">consulta e responder primeiro,</text>
+  <text class="s" x="720" y="246">depois sync, depois o resto por id</text>
+
+  <path class="ln" d="M208 71 L242 71"/>
+  <path class="ln" d="M436 71 L470 71"/>
+  <path class="ln" d="M664 71 L698 71"/>
+  <path class="ln" d="M832 118 L580 182"/>
+  <text class="lb" x="690" y="156">liberado</text>
+  <path class="ln" d="M476 221 L442 221"/>
+  <path class="ln" d="M248 221 L214 221"/>
+  <path class="ln" d="M60 186 L60 116 L242 92" />
+  <text class="lb" x="66" y="148">tenta de novo</text>
+</svg>
+
+  <figcaption>Figura 2 — Da origem do pedido até a chamada, com as duas travas no caminho.</figcaption>
+</figure>
+
+<h3>Como um job é escrito</h3>
+<p>A fila é genérica: cada linha guarda o método, o caminho e o corpo da chamada. O worker não sabe o que está fazendo — ele executa o que está escrito. Por isso novos tipos de operação não exigem mudar o worker.</p>
+
+<h3>Ordem de atendimento</h3>
+<p>Primeiro os jobs de <code>consulta</code> e <code>responder</code>, que são interativos e alguém está esperando. Depois a varredura de anúncios. Depois o resto, na ordem em que entrou.</p>
+
+<h3>As duas travas</h3>
+<div class="alerta">
+Qualquer job que não seja <code>GET</code> só sai se <strong>as duas</strong> travas estiverem ligadas: a geral, em <code>app_config.fila_escrita_ativa</code>, e a da loja, em <code>lojas.escrita_ativa</code>. Faltando uma, o job fica com status <code>bloqueado</code> e nada chega ao Mercado Livre.
+</div>
+<p>Há ainda uma loja que nunca recebe escrita nem envio, em nenhuma circunstância. Ela existe no sistema apenas para leitura e comparação.</p>
+
+<h3>Quando dá erro</h3>
+<ul>
+<li><strong>429 (limite de chamadas):</strong> o job volta para a fila com espera crescente e aleatória — 30 segundos dobrando a cada tentativa, até uma hora — e o resto do lote é liberado.</li>
+<li><strong>Job preso:</strong> o que ficar mais de dez minutos em execução volta para a fila.</li>
+<li><strong>Erro do lado do Mercado Livre (5xx):</strong> fica registrado com o corpo da resposta e pode ser reenviado pela tela da fila.</li>
+</ul>
+
+<h2>5. Regras da API do Mercado Livre</h2>
+<p>O repositório tem um documento próprio só para isso, <code>POLITICAS-API-MERCADOLIVRE.md</code>, que deve ser lido antes de escrever qualquer chamada nova. O essencial:</p>
+
+<h3>O que bloqueia o aplicativo inteiro</h3>
+<p>Um aplicativo bloqueado derruba todas as lojas ligadas a ele de uma vez. Os motivos são: dados da conta incompletos, infração aos termos, volume excessivo de chamadas ou uso incorreto de token, e leitura em massa sem finalidade — o Mercado Livre chama isso de tráfego de dados e cobra que a integração gere valor, não apenas colete.</p>
+
+<h3>Limite de chamadas</h3>
+<p>O limite é por aplicativo e por endpoint, somando todas as lojas. Daí a fila, o ritmo controlado e a espera crescente no 429. Pedir mais cota só com evidência de uso legítimo.</p>
+
+<h3>Proibições que valem para a operação</h3>
+<ul>
+<li>Nada de mensagem automática ao comprador.</li>
+<li>Não alterar o modelo da etiqueta de envio.</li>
+<li>Não clonar anúncios nem imagens.</li>
+<li>Autopeça sempre com compatibilidade informada.</li>
+<li>Nada de varredura do site: sempre a API.</li>
+</ul>
+
+<h3>Dados do comprador</h3>
+<p>O princípio é guardar o mínimo. Das vendas fica apenas o identificador do comprador; endereço e documento só entram quando a nota fiscal ou o envio exigem, e criptografados. Nada de dado pessoal em log nem no corpo da fila.</p>
+
+<h2 class="quebra">6. Fornecedores: o modelo genérico</h2>
+<p>O portal não é feito para um fornecedor. Cada fornecedor tem a sua ficha, e o que muda de um para outro fica nela — não espalhado pelos produtos.</p>
+
+<table>
+<tr><th style="width:24%">Onde</th><th style="width:22%">Campo</th><th>Para que serve</th></tr>
+<tr><td rowspan="4">Fornecedor</td><td><code>api_tipo</code></td><td>Como se consulta o catálogo dele. Hoje há o caso de loja VTEX; pode ser arquivo, ou nenhuma.</td></tr>
+<tr><td><code>api_base</code></td><td>O endereço daquela fonte.</td></tr>
+<tr><td><code>estoque_auto</code></td><td>Se o estoque dos produtos dele é consultado sozinho. Vale como padrão para todos.</td></tr>
+<tr><td><code>ultima_consulta</code>, <code>ultimo_status</code></td><td>Quando rodou e como terminou.</td></tr>
+<tr><td rowspan="2">Produto</td><td><code>estoque_auto</code></td><td>Vazio herda do fornecedor; sim consulta sempre; não nunca consulta.</td></tr>
+<tr><td><code>codigo_fonte</code></td><td>O código na fonte, quando for diferente do código do fornecedor.</td></tr>
+</table>
+
+<div class="nota">
+A fonte de dados fica no <strong>fornecedor</strong>, nunca no produto. Se um produto precisasse de uma fonte diferente, ele entra como outro fornecedor. Assim não se mantém configuração de API espalhada por centenas de linhas.
+</div>
+
+<h3>O caso que já está em produção</h3>
+<p>O primeiro fornecedor roda em VTEX, e a experiência com ele vale como modelo para os próximos:</p>
+<ul>
+<li>A <strong>busca de catálogo</strong> serve para nome, marca, EAN, preço e fotos — mas <strong>não serve para estoque</strong>: desde setembro de 2024 a VTEX devolve na busca pública apenas uma estimativa por ordem de grandeza.</li>
+<li>O estoque de verdade sai da <strong>simulação de carrinho</strong>: pede-se uma quantidade alta de cada item e a resposta diz quanto dá para comprar.</li>
+<li>Até cerca de dois mil códigos essa simulação dá conta, rodando de duas em duas horas, com vários códigos por chamada. Passando disso, a solução precisa ser revista. O número é estimativa de folga, não limite publicado: o sinal real de excesso é o erro 429.</li>
+</ul>
+
+<div class="alerta">
+<strong>Armadilha já encontrada:</strong> a VTEX troca o identificador da imagem quando o produto é atualizado, e o endereço antigo passa a dar 404. Por isso as fotos dos anúncios não apontam mais para o site do fornecedor: elas foram copiadas para um repositório próprio no GitHub. Qualquer fornecedor novo deve seguir a mesma regra — foto hospedada por nós.
+</div>
+
+<h3>O próximo fornecedor</h3>
+<p>Está em estudo um fornecedor de acessórios (rack de teto, spoiler lateral, apara-barro, calha de chuva). Dois pontos levantados que mudam o modelo:</p>
+<ul>
+<li>Ele vende apenas para distribuidores autorizados, então a compra passa por um distribuidor.</li>
+<li>O catálogo dele tem produtos <strong>universais</strong>, que não se resolvem por compatibilidade de veículo. Nos racks, por exemplo, a largura é idêntica em todos e só o comprimento muda — e não existe tabela de aplicação publicada. Isso exige uma forma de anunciar por medida, diferente da borracha.</li>
+<li>Cada família tem NCM e CEST próprios. É por isso que esses campos passaram a ser por produto (ver seção 9).</li>
+</ul>
+
+<h2>7. Regras de anúncio</h2>
+<p>Estas regras saíram de decisões tomadas ao longo da operação e valem para o catálogo atual de borrachas. Servem de referência de método para outras famílias.</p>
+
+<h3>A fonte da verdade</h3>
+<p>A <strong>etiqueta da peça</strong> manda, acima do nome curto no catálogo do fornecedor, que é abreviado. Na etiqueta, o título de cima e a lista de aplicações de baixo garantem a compatibilidade <em>cada um sozinho</em>: carro que aparece só no título é compatível; carro que aparece só na lista também é.</p>
+<p>A correção de um especialista humano vale como verdade, inclusive contra a tabela de referência de anos — mas só para o que ele citar.</p>
+
+<h3>Anos</h3>
+<ul>
+<li>O ano escrito no nome vale para o grupo de carros do nome.</li>
+<li>Ano próprio de um carro manda sobre o do grupo.</li>
+<li>Carro que não era fabricado no período do nome não herda aquele ano: vale o que a lista da etiqueta diz para ele.</li>
+<li>Sem ano em lugar nenhum, ou ano ambíguo, o item vai para revisão e <strong>não sobe</strong>. O princípio adotado foi: melhor cem anúncios com certeza total do que duzentos com metade.</li>
+</ul>
+
+<h3>Título</h3>
+<ul>
+<li>Um anúncio por geração e motor, com as versões escritas e <strong>cada ano listado</strong>, nunca um intervalo.</li>
+<li>Limite de 200 caracteres na categoria usada; cortam-se as últimas versões se faltar espaço.</li>
+<li>Montadora por extenso.</li>
+<li>Carro anterior a 1985 vai sem versões, só com os anos.</li>
+</ul>
+<div class="alerta">
+<strong>Lição cara:</strong> siglas de versão espremidas no fim do título (as letras que identificam acabamento) fizeram o Mercado Livre bloquear anúncios por inconsistência entre título e ficha. Tirar as siglas devolveu os anúncios ao ar em minutos. Uma capa errada, mostrando a arte de outro modelo, causou o mesmo bloqueio.
+</div>
+
+<h3>Portas, estoque e pausa</h3>
+<ul>
+<li>Borracha de porta distingue 2 portas e 4 portas; borracha de porta-malas não leva essa distinção no título.</li>
+<li>Estoque do fornecedor <strong>abaixo de 5 conta como zero</strong> e o anúncio pausa. De 5 para cima, vai a quantidade real.</li>
+<li><strong>Pausa manual é uma trava:</strong> anúncio pausado à mão nunca é reativado pela rotina de estoque.</li>
+</ul>
+
+<h3>Fotos</h3>
+<ul>
+<li>A imagem do carro é por <strong>geração</strong>, não por modelo.</li>
+<li>Nenhuma foto pode exibir dado de contato de terceiro: CNPJ, endereço, telefone ou site do fornecedor na embalagem precisam sair da imagem antes de subir.</li>
+<li>Nenhuma capa pode trazer emblema de montadora.</li>
+<li>Todas as fotos ficam no repositório de imagens próprio, com um índice em CSV.</li>
+</ul>
+
+<h2>8. Fiscal</h2>
+<p>A empresa é MEI e emite nota com CRT 4. Isso restringe o que pode ser usado, e o portal já valida isso antes de enviar.</p>
+
+<table>
+<tr><th style="width:20%">Campo</th><th style="width:22%">No catálogo atual</th><th>Regra</th></tr>
+<tr><td>NCM</td><td>4016.93.00</td><td>Por produto. Juntas, gaxetas e semelhantes de borracha vulcanizada. Vale para todo o catálogo atual porque é tudo o mesmo tipo de peça.</td></tr>
+<tr><td>Origem</td><td>0 — Nacional</td><td>Por produto.</td></tr>
+<tr><td>CFOP</td><td>5102 / 6102</td><td>Por produto, mas o destino decide: o portal grava o de dentro do estado e troca para o de fora conforme a UF do comprador.</td></tr>
+<tr><td>CSOSN</td><td>102</td><td>Por produto. Em CRT 4 a SEFAZ aceita apenas 102, 300, 400 e 900 — qualquer outro gera rejeição.</td></tr>
+<tr><td>CEST</td><td>01.007.00</td><td>Por produto. Obrigatório para mercadoria listada no convênio de substituição tributária; a borracha de vedação está no anexo de autopeças.</td></tr>
+</table>
+
+<h3>Regras por operação</h3>
+<p>Cada empresa tem uma tabela de regras que diz, para cada operação, o CFOP de dentro e o de fora do estado: venda, venda com substituição já retida, devolução de venda, compra para revenda e devolução de compra. Produto sem CFOP próprio usa a regra de venda.</p>
+
+<figure>
+  <img src="img/fiscal.jpg">
+  <figcaption>Figura 3 — Tela Fiscal: regras por operação e, abaixo, os campos de cada produto.</figcaption>
+</figure>
+
+<div class="nota">
+<strong>Por que os campos são por produto:</strong> enquanto havia um fornecedor só, com um tipo de peça, um valor servia para tudo. Com famílias diferentes — rack, spoiler, calha — cada uma tem a sua classificação. Em dezembro de 2026 o CSOSN e o CEST deixaram de ser valores fixos do formulário de envio e passaram a ser campos do cadastro, e a emissão da nota passou a escrever a tag de CEST no arquivo, que antes não era gerada.
+</div>
+
+<h3>Envio ao Mercado Livre</h3>
+<p>Os dados fiscais vão ao Mercado Livre por SKU e alimentam o faturador dele. O que está no cadastro do produto manda; o formulário só preenche o que faltar. O envio roda uma simulação antes e passa pelas travas de escrita.</p>
+
+<h2>9. As telas do portal</h2>
+<p>O menu está agrupado por assunto: Painel, Operação, Vendas, Comunicação, Produtos, Anúncios, Financeiro, Métricas e Conta. Há versão para celular, com barra de atalhos e tabelas que viram cartões.</p>
+
+<figure>
+  <img src="img/painel.jpg">
+  <figcaption>Figura 4 — Painel: faturamento, pedidos, ticket médio, lucro, tarifas e cancelamentos, com comparação de período.</figcaption>
+</figure>
+
+<figure>
+  <img src="img/anuncios.jpg">
+  <figcaption>Figura 5 — Anúncios: situação da loja e, por linha, de onde sai o lucro — preço menos tarifa, frete e embalagem, menos o custo do produto.</figcaption>
+</figure>
+
+<h3>O que cada grupo reúne</h3>
+<table>
+<tr><th style="width:20%">Grupo</th><th>Telas</th></tr>
+<tr><td>Operação</td><td>Painel do dia, Expedição, Vendas, Perguntas, Devoluções</td></tr>
+<tr><td>Comunicação</td><td>Perguntas com sugestão de resposta por IA, Respostas-modelo, Reclamações</td></tr>
+<tr><td>Produtos</td><td>Produtos, Fornecedores, Kits, Estoque, Fotos e capas</td></tr>
+<tr><td>Anúncios</td><td>Anúncios, Cadastro via API, Edição em massa, Compatibilidade, Infrações e qualidade, Raio-X, Concorrência</td></tr>
+<tr><td>Financeiro</td><td>Contas a pagar e receber, DRE, Notas fiscais, Fiscal, Certificado digital</td></tr>
+<tr><td>Métricas</td><td>Análise de vendas e frete, Relatórios</td></tr>
+<tr><td>Conta</td><td>Acessos, Lojas, Admin, Fila, Segurança, FAQ</td></tr>
+</table>
+
+<h3>Avisos no Telegram</h3>
+<p>O worker gera avisos e envia apenas para quem tem acesso àquela loja: pergunta nova (com botão para sugerir resposta por IA), venda nova, reclamação ou devolução aberta, anúncio em revisão, erro na fila (no máximo um por hora) e um resumo do dia anterior pela manhã. A resposta enviada pelo Telegram vira job na fila e obedece às mesmas travas.</p>
+
+<h2>10. Segurança e dados pessoais</h2>
+<ul>
+<li><strong>Segredo nenhum no código nem no banco.</strong> Chave, senha, token e URL de banco ficam em variável secreta da função. O código lê por uma função própria para segredos, nunca pela de configuração comum.</li>
+<li><strong>Token do Mercado Livre criptografado</strong> no banco, com a chave apenas na variável secreta da função.</li>
+<li><strong>Login por Google</strong>, com o identificador verificado no servidor. Só entra quem está cadastrado e com acesso concedido.</li>
+<li><strong>Autorização no servidor.</strong> O menu é apenas visual; quem decide o que cada papel pode fazer é a API.</li>
+<li><strong>Auditoria:</strong> toda escrita grava antes, depois, corpo e resultado — base para desfazer.</li>
+<li><strong>Papéis:</strong> dono, admin, operador e leitura, por loja. Admin do sistema não vê dados das lojas de outros donos.</li>
+</ul>
+
+<div class="alerta">
+<strong>Regra do repositório:</strong> nunca entra no código, em comentário, em exemplo, em nome de arquivo, em imagem, em mensagem de commit ou em log: nome, e-mail, telefone ou endereço de pessoa real; documento; dado bancário ou valor financeiro real; qualquer coisa que identifique cliente, sócio ou fornecedor. Em exemplo, dado fictício. Dado pessoal já exposto se avisa ao dono antes de qualquer coisa — apagar no commit seguinte não resolve, porque o histórico guarda.
+</div>
+
+<h2>11. Como trabalhar no repositório</h2>
+<ol>
+<li><strong>Toda mudança entra por branch e pull request.</strong> Quem publica o merge é o dono do repositório; nenhum agente faz merge.</li>
+<li>No corpo do pull request, escrever o que muda e o que precisa ser feito à mão depois.</li>
+<li>Rodar <code>node --check</code> antes de subir. Erro de sintaxe derruba a função em produção.</li>
+<li>Ler a documentação oficial do Mercado Livre antes de escrever código que fala com a API.</li>
+<li>Deixar as travas de escrita desligadas fora do momento de uso.</li>
+<li>Ao mexer no JavaScript ou no CSS do site, trocar o <code>?v=</code> no <code>index.html</code>.</li>
+</ol>
+
+<h2 class="quebra">12. Estado atual</h2>
+<div class="kpis">
+  <div class="kpi"><b>1.453</b><span>anúncios ativos</span></div>
+  <div class="kpi"><b>97</b><span>pausados por estoque</span></div>
+  <div class="kpi"><b>0</b><span>em moderação</span></div>
+  <div class="kpi"><b>144</b><span>códigos no catálogo</span></div>
+</div>
+<ul>
+<li>Todos os anúncios são do tipo Premium.</li>
+<li>As fotos saíram do site do fornecedor e estão hospedadas em repositório próprio: 1.552 anúncios tiveram as imagens trocadas, sem nenhum entrar em moderação por causa disso.</li>
+<li>Os 144 códigos estão com NCM, CFOP, CSOSN, CEST e origem preenchidos.</li>
+<li>Os dados fiscais já foram enviados ao Mercado Livre para os 1.552 SKUs criados pelo portal.</li>
+<li>A escrita no Mercado Livre está ligada e em uso.</li>
+</ul>
+
+<h2>13. Pendências</h2>
+<h3>Cadastro</h3>
+<ul>
+<li>Marca vazia em boa parte dos códigos.</li>
+<li>Nenhum código tem medidas de embalagem.</li>
+<li>Três códigos sem foto e onze anúncios cujo veículo não existe no catálogo de veículos do Mercado Livre.</li>
+</ul>
+<h3>Portal</h3>
+<ul>
+<li>Tela e motor da consulta automática de estoque por fornecedor — o desenho está fechado, falta construir.</li>
+<li>Compatibilidade: a tela atual é básica demais para o volume que a loja tem.</li>
+<li>Infrações e qualidade: hoje mostra apenas a quantidade de campos vazios; deveria dizer quais e trazer o que o próprio Mercado Livre aponta.</li>
+<li>Financeiro completo: contas a pagar e a receber ligadas às vendas, fluxo de caixa e conciliação.</li>
+<li>O arquivo de entrada do site não tem cabeçalho de cache, o que obriga a recarregar forçado depois de cada publicação.</li>
+<li>Há eventos recebidos do Mercado Livre ainda não processados, a investigar.</li>
+</ul>
+<h3>Fiscal</h3>
+<ul>
+<li>Emitir uma nota em homologação e conferir no arquivo se a tag de CEST está saindo.</li>
+<li>Bateria de testes em homologação: venda dentro e fora do estado, com e sem substituição, devoluções, destinatário pessoa física e jurídica.</li>
+</ul>
+<h3>Negócio</h3>
+<ul>
+<li>O teto de faturamento do MEI merece conversa com a contabilidade antes de apertar.</li>
+<li>Definir como anunciar produto universal, que não se resolve por compatibilidade de veículo.</li>
+</ul>
+
+<div class="nota" style="margin-top:28px">
+Este documento reflete o sistema em 13 de dezembro de 2026. As decisões do dia a dia continuam registradas nos documentos do projeto; quando uma delas mudar o que está aqui, esta versão precisa ser atualizada junto.
+</div>
+
+</body></html>
