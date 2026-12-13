@@ -503,15 +503,17 @@ const TELAS = {
     const semNf = pend.filter((p) => !p.nf).length, semEtq = pend.filter((p) => !p.impressa).length;
     const folhas = f.fmt === 'a4tres' ? Math.ceil(semEtq / 3) : semEtq;
     // faixa de prazo no topo do cartao, como no mock: cor + frase em palavras
-    const faixa = (p) => { if (p.e.enviado_em) return ['#15803d', 'DESPACHADO — o Mercado Livre avisou'];
+    const ate = (p) => (p.pz ? ` — despachar até ${dt(p.pz)}` : '');
+    const faixa = (p) => { const r = faixaBase(p); return [r[0], r[1] + (p.e.enviado_em ? '' : ate(p))]; };
+    const faixaBase = (p) => { if (p.e.enviado_em) return ['#15803d', 'DESPACHADO — o Mercado Livre avisou'];
       if (p.semEnvio) return ['#475569', 'ENVIO AINDA NÃO SINCRONIZADO — confira no Mercado Livre'];
       if (p.naoLiberado) return ['#475569', 'O MERCADO LIVRE AINDA NÃO LIBEROU ESTE ENVIO'];
       if (p.horas == null) return ['#475569', 'SEM PRAZO INFORMADO'];
-      if (p.atrasado) { const d = Math.ceil(-p.horas / 24); return ['#b91c1c', `ATRASADO HÁ ${d} DIA${d > 1 ? 'S' : ''} · despachar agora`]; }
+      if (p.atrasado) { const d = Math.ceil(-p.horas / 24); return ['#b91c1c', `ATRASADO HÁ ${d} DIA${d > 1 ? 'S' : ''}`]; }
       if (p.horas < 0 && p.noPrazoML) return ['#334155', 'O MERCADO LIVRE AINDA CONSIDERA NO PRAZO'];
-      if (p.horas < 0 && p.velho) return ['#475569', `PRAZO VENCIDO PELA ÚLTIMA LEITURA (há ${n(Math.floor((Date.now() - new Date(p.e.atualizado || 0)) / 864e5))} dia(s)) — confira`];
-      if (p.horas < 24) return ['#d97706', `ATÉ HOJE, ${new Date(p.pz).getHours()}H`];
-      const d = Math.floor(p.horas / 24); return ['#334155', `ATÉ ${d === 1 ? 'AMANHÃ' : 'DAQUI A ' + d + ' DIAS'}, ${new Date(p.pz).getHours()}H`]; };
+      if (p.horas < 0 && p.velho) return ['#475569', 'PRAZO VENCIDO PELA ÚLTIMA LEITURA — confira'];
+      if (p.horas < 24) return ['#d97706', 'VENCE HOJE'];
+      const d = Math.floor(p.horas / 24); return ['#334155', d === 1 ? 'VENCE AMANHÃ' : `VENCE EM ${d} DIAS`]; };
     // pedido com muitos itens vem recolhido, como no mock
     const itensTxt = (p) => { const it = p.itens || [];
       if (it.length <= 2) return it.map((i) => `<div><b>${n(i.qtd || 1)}&times;</b> ${esc(i.titulo || '')} <small>· ${esc(i.sku || i.id || '')}</small></div>`).join('');
@@ -548,7 +550,7 @@ const TELAS = {
             <div class="op-selos"><span class="op-ped">Pedido ${esc(p.id)}</span>${(p.itens || []).length > 1 ? `<span class="op-multi">${n((p.itens || []).length)} itens na mesma caixa</span>` : ''}</div>
             <div class="op-itens">${itensTxt(p)}</div>
             <div class="op-quem"><b>${n(p.unid)} peça(s)</b> · ${esc(MODO[p.e.modo] || p.e.modo || 'envio a combinar')}${p.c.nome ? ` · ${esc(p.c.nome)}` : ''}${p.c.cidade ? ` · ${esc(p.c.cidade)}${p.c.uf ? '/' + esc(p.c.uf) : ''}` : ''}</div>
-            <div class="op-prazo">${p.pz ? `Despachar até <b>${dt(p.pz)}</b>${p.e.atualizado ? ` <small>· lido do Mercado Livre em ${dt(p.e.atualizado)}</small>` : ''}` : 'O Mercado Livre ainda não informou até quando despachar'}</div>
+            ${p.velho && p.e.atualizado ? `<div class="op-prazo"><small>Dado lido do Mercado Livre em ${dt(p.e.atualizado)}</small></div>` : ''}
             <div class="op-nf ${p.nf ? 'ok' : 'falta'}">${p.nf ? `&check; NF-e ${esc(p.nf.numero || '')} · XML no envio` : 'Sem nota fiscal — etiqueta bloqueada'}</div>
           </div>
           <div class="op-pe">${acao(p)}</div>
