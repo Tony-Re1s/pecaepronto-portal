@@ -263,6 +263,7 @@ document.addEventListener('change', (ev) => {
   if (el.dataset.vf === 'dias') { window.__VF.de = ''; window.__VF.ate = ''; }
   rotear();
 });
+document.addEventListener('click', (ev) => { const b = ev.target.closest('.op-fmt button[data-opf]'); if (!b) return; window.__OPF = { ...(window.__OPF || {}), [b.dataset.opf]: b.dataset.val }; rotear(); });
 document.addEventListener('change', (ev) => { const el = ev.target.closest('[data-exf],[data-dvf],[data-opf]'); if (!el) return; if (el.dataset.exf) window.__EXF = { ...(window.__EXF || {}), [el.dataset.exf]: el.value }; else if (el.dataset.opf) window.__OPF = { ...(window.__OPF || {}), [el.dataset.opf]: el.value }; else window.__DVF = { ...(window.__DVF || {}), [el.dataset.dvf]: el.value }; rotear(); });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('[data-acao="csv-exp"]')) return; baixarCsv('expedicao.csv', (window.__EX_LINHAS || []).map((p) => ({ data: p.criado, dias_esperando: diasDe(p.criado), pedido: p.id, itens: (p.itens || []).map((i) => i.qtd + 'x ' + i.titulo).join(' | '), sku: (p.itens || []).map((i) => i.sku).join(' | '), unidades: p.unid, total: p.total, situacao: p.fase }))); });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('[data-acao="csv-dev"]')) return; baixarCsv('devolucoes.csv', (window.__DV_LINHAS || []).map((c) => ({ aberta: c.criada, tipo: TIPO_RECL[c.tipo] || c.tipo, situacao: c.status, pedido: c.pedido_id, produto: c.produto, anuncio: c.item, valor: c.valor, motivo: c.grupo, codigo: c.motivo, etapa: c.etapa, atualizada: c.atualizada, dias: c.dias }))); });
@@ -380,41 +381,63 @@ const TELAS = {
     </div>`;
   },
   async despachar() {
-    const f = { busca: '', ...(window.__OPF || {}) };
+    const f = { busca: '', fmt: 'a4', ...(window.__OPF || {}) };
     const r = await api('/api/vendas?dias=30');
-    const MODO = { 'xd_drop_off': 'Levar na agência', 'drop_off': 'Levar nos Correios ou agência', 'cross_docking': 'Coleta — eles buscam aqui', 'self_service': 'Flex', 'fulfillment': 'Full', 'custom': 'Envio por conta própria', 'not_specified': 'a combinar' };
-    const peds = (r.pedidos || []).map(linhaPedido).map((p) => { const e = (p.dados || {}).envio || {}; const pz = e.prazo_despacho ? new Date(e.prazo_despacho) : null;
-      return { ...p, e, pz, horas: pz ? (pz - Date.now()) / 36e5 : null, impressa: e.etiqueta_impressa || e.substatus === 'printed' }; });
+    const MODO = { 'xd_drop_off': 'Levar na agência', 'drop_off': 'Levar nos Correios ou agência', 'cross_docking': 'Coleta — eles buscam aqui', 'self_service': 'Flex', 'fulfillment': 'Full', 'custom': 'Envio por conta própria', 'not_specified': 'envio a combinar' };
+    const peds = (r.pedidos || []).map(linhaPedido).map((p) => { const e = (p.dados || {}).envio || {}, c = (p.dados || {}).comprador || {}; const pz = e.prazo_despacho ? new Date(e.prazo_despacho) : null;
+      return { ...p, e, c, pz, horas: pz ? (pz - Date.now()) / 36e5 : null, impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: (p.dados || {}).nf || null }; });
     const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
     const b = f.busca.toLowerCase().trim();
     const lista = (b ? pend.filter((p) => p.busca.includes(b)) : pend).sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
     const atras = pend.filter((p) => p.horas != null && p.horas < 0).length;
     const h24 = pend.filter((p) => p.horas != null && p.horas >= 0 && p.horas < 24).length;
-    const semEtq = pend.filter((p) => !p.impressa).length;
-    const prazo = (p) => { if (p.e.enviado_em) return '<span class="pill ok">despachado</span>';
-      if (p.horas == null) return '<span class="pill">sem prazo informado</span>';
-      if (p.horas < 0) return `<span class="pill erro">atrasado ${Math.ceil(-p.horas / 24)} dia(s)</span>`;
-      if (p.horas < 24) return `<span class="pill alerta">vence em ${Math.max(1, Math.round(p.horas))} h</span>`;
-      return `<span class="pill ok">em ${Math.floor(p.horas / 24)} dia(s)</span>`; };
+    const semNf = pend.filter((p) => !p.nf).length, semEtq = pend.filter((p) => !p.impressa).length;
+    const folhas = f.fmt === 'a4tres' ? Math.ceil(semEtq / 3) : semEtq;
+    // faixa de prazo no topo do cartao, como no mock: cor + frase em palavras
+    const faixa = (p) => { if (p.e.enviado_em) return ['#15803d', 'DESPACHADO — o Mercado Livre avisou'];
+      if (p.horas == null) return ['#475569', 'SEM PRAZO INFORMADO'];
+      if (p.horas < 0) { const d = Math.ceil(-p.horas / 24); return ['#b91c1c', `ATRASADO HÁ ${d} DIA${d > 1 ? 'S' : ''} · despachar agora`]; }
+      if (p.horas < 24) return ['#d97706', `ATÉ HOJE, ${new Date(p.pz).getHours()}H`];
+      const d = Math.floor(p.horas / 24); return ['#334155', `ATÉ ${d === 1 ? 'AMANHÃ' : 'DAQUI A ' + d + ' DIAS'}, ${new Date(p.pz).getHours()}H`]; };
+    // pedido com muitos itens vem recolhido, como no mock
+    const itensTxt = (p) => { const it = p.itens || [];
+      if (it.length <= 2) return it.map((i) => `<div><b>${n(i.qtd || 1)}&times;</b> ${esc(i.titulo || '')} <small>· ${esc(i.sku || i.id || '')}</small></div>`).join('');
+      const nomes = it.slice(0, 3).map((i) => esc(String(i.titulo || '').split(' ').slice(-2).join(' '))).join(', ');
+      return `<div>${nomes} <small>e mais ${n(it.length - 3)}</small></div>`; };
+    const acao = (p) => { const url = p.e && p.envio_id ? `https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe` : null;
+      if (!p.nf) return `<a class="btn op-b-nf" href="#notas">Emitir nota fiscal</a>`;
+      if (!p.impressa) return url ? `<a class="btn op-b-etq" href="${url}" target="_blank" rel="noopener">Imprimir etiqueta</a>` : `<span class="pill">etiqueta no Mercado Livre</span>`;
+      return `<span class="pill ok">etiqueta impressa · aguardando o Mercado Livre</span>`; };
     const sep = {}; for (const p of pend) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
-    return `<div><h1>Despachar</h1><div class="sub-titulo">O que precisa sair, o mais apertado primeiro. A etiqueta continua sendo impressa no Mercado Livre — o botão de imprimir aqui entra na próxima etapa.</div></div>
-    <div class="bloco filtros"><label>Buscar <input data-opf="busca" value="${esc(f.busca)}" placeholder="pedido, produto ou SKU"></label></div>
+    const linhaTopo = pend.length ? `${n(pend.length)} ${pend.length === 1 ? 'pedido esperando' : 'pedidos esperando'}.${atras ? ` <b class="ruim">${n(atras)} atrasado(s).</b>` : ''}${semNf ? ` ${n(semNf)} sem nota.` : ''}` : 'Nada a despachar agora.';
+    return `<div class="op-cab">
+      <div class="op-cab-t"><h1>Despachar</h1><div class="sub-titulo">${linhaTopo}</div></div>
+      <details class="op-filtrar"><summary class="btn">Filtrar</summary><label>Buscar <input data-opf="busca" value="${esc(f.busca)}" placeholder="pedido, produto ou SKU"></label></details>
+      <a class="btn primario" href="#despachar-etq">Imprimir etiquetas (${n(semEtq)})</a>
+      <div class="op-fmt">${[['a4', 'A4 inteira'], ['a4tres', 'A4 · 3 por folha'], ['termica', 'Térmica 10 × 15']].map(([v, t]) => `<button class="${f.fmt === v ? 'on' : ''}" data-opf="fmt" data-val="${v}">${t}</button>`).join('')}</div>
+    </div>
     <div class="grade">
       <div class="kpi"><span>A despachar</span><strong>${n(pend.length)}</strong><small>${n(pend.reduce((s, p) => s + p.unid, 0))} peça(s)</small></div>
       <div class="kpi ${atras ? 'ruim' : ''}"><span>Prazo vencido</span><strong>${n(atras)}</strong><small>${atras ? 'despache hoje: atraso derruba a reputação' : 'nenhum atrasado'}</small></div>
       <div class="kpi"><span>Vence em 24 h</span><strong>${n(h24)}</strong><small>de ${n(pend.length)} pedido(s)</small></div>
-      <div class="kpi"><span>Etiqueta não impressa</span><strong>${n(semEtq)}</strong><small>imprima no Mercado Livre</small></div>
+      <div class="kpi ${semNf ? 'ruim' : ''}"><span>Sem nota fiscal</span><strong>${n(semNf)}</strong><small>${semNf ? 'etiqueta bloqueada até emitir' : 'todas com nota'}</small></div>
+      <div class="kpi"><span>Etiqueta não impressa</span><strong>${n(semEtq)}</strong><small>${folhas ? n(folhas) + ' folha(s) no formato escolhido' : 'nenhuma pendente'}</small></div>
     </div>
     <div class="grade2">
-      <div class="bloco"><h2>Pedidos</h2><div class="sub-titulo">${n(lista.length)} pedido(s).</div>
-        ${lista.slice(0, 200).map((p) => `<div class="op-card">
-          <div class="op-topo">${prazo(p)}<small>${esc(MODO[p.e.modo] || p.e.modo || 'envio a combinar')}</small></div>
-          <div class="op-itens">${(p.itens || []).map((i) => `<div><b>${n(i.qtd || 1)}&times;</b> ${esc(i.titulo || '')}<br><small>${esc(i.sku || i.id || '')}</small></div>`).join('')}</div>
-          <div class="op-pe"><small>Pedido ${esc(p.id)}${p.pack_id ? ` · pacote ${esc(p.pack_id)}` : ''} · ${(p.itens || []).length} ${(p.itens || []).length === 1 ? 'item' : 'itens'} · ${n(p.unid)} peça(s)</small>
-            <span class="pill ${p.impressa ? 'ok' : 'alerta'}">${p.impressa ? 'etiqueta impressa' : 'etiqueta não impressa'}</span></div>
-        </div>`).join('') || '<div class="vazio">Nada a despachar agora. Quando entrar uma venda, ela aparece aqui.</div>'}
+      <div>
+        ${lista.slice(0, 200).map((p) => { const [cor, txt] = faixa(p); return `<div class="op-card">
+          <div class="op-faixa" style="background:${cor}">${txt}</div>
+          <div class="op-corpo">
+            <div class="op-selos"><span class="op-ped">Pedido ${esc(p.id)}</span>${(p.itens || []).length > 1 ? `<span class="op-multi">${n((p.itens || []).length)} itens na mesma caixa</span>` : ''}</div>
+            <div class="op-itens">${itensTxt(p)}</div>
+            <div class="op-quem"><b>${n(p.unid)} peça(s)</b> · ${esc(MODO[p.e.modo] || p.e.modo || 'envio a combinar')}${p.c.nome ? ` · ${esc(p.c.nome)}` : ''}${p.c.cidade ? ` · ${esc(p.c.cidade)}${p.c.uf ? '/' + esc(p.c.uf) : ''}` : ''}</div>
+            <div class="op-nf ${p.nf ? 'ok' : 'falta'}">${p.nf ? `&check; NF-e ${esc(p.nf.numero || '')} · XML no envio` : 'Sem nota fiscal — etiqueta bloqueada'}</div>
+          </div>
+          <div class="op-pe">${acao(p)}</div>
+        </div>`; }).join('') || '<div class="bloco"><div class="vazio">Nada a despachar agora. Quando entrar uma venda, ela aparece aqui.</div></div>'}
       </div>
-      <div class="bloco"><h2>Lista de separação</h2><div class="sub-titulo">Uma volta só no estoque: somado por produto.</div>
+      <div class="bloco op-sep"><h2>Lista de separação</h2>
+        <div class="sub-titulo">Uma volta só no estoque: somado por produto.</div>
         <div class="tabela"><table class="sem-ordem compacta"><thead><tr><th>Produto</th><th>Peças</th></tr></thead><tbody>
         ${Object.entries(sep).sort((a, b) => b[1].q - a[1].q).map(([k, v]) => `<tr><td>${esc(v.t || '')}<br><small>${esc(k)}</small></td><td><b>${n(v.q)}</b></td></tr>`).join('') || '<tr><td colspan="2" class="vazio">Nada a separar.</td></tr>'}
         </tbody></table></div>
