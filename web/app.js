@@ -493,6 +493,10 @@ const TELAS = {
       <div class="kpi ${s.sem_leitura ? 'alerta' : ''}"><span>Sem leitura de estoque</span><strong>${n(s.sem_leitura)}</strong><small>código ligado, mas nunca consultado</small></div>
     </div>
     ${s.sem_codigo ? `<div class="aviso">Estes códigos PP não têm produto do fornecedor vinculado, então o estoque deles não é conhecido e eles não entram na sincronização: <b>${(r.sem_codigo || []).map(esc).join(', ')}</b>. Para incluí-los, vincule o código CenterParts em Produtos e fornecedores.</div>` : ''}
+    <div class="bloco"><div class="acoes">
+      <button class="btn primario" data-acao="estoque-aplicar">Mandar estas mudanças para a fila (${n(s.mudam)})</button>
+      <span class="suave">A fila só executa com a trava geral de escrita e a da loja ligadas. Sem isso, os envios ficam marcados como bloqueados.</span></div>
+      <div id="mestoqueml"></div></div>
     <div class="bloco"><h2>O que mudaria</h2><div class="sub-titulo">${n(s.mudam)} anúncio(s). Mostrando até 500.</div>
       <div class="tabela"><table><thead><tr><th>Anúncio</th><th>Código</th><th>No fornecedor</th><th>Hoje no ML</th><th>Passaria a</th><th>Efeito</th><th>Lido em</th></tr></thead><tbody>
       ${m.map((x) => `<tr><td><small>${esc(x.sku)}</small><br><small>${esc(x.id)}</small></td><td>${esc(x.codigo)}</td>
@@ -501,9 +505,7 @@ const TELAS = {
         <td><span class="pill ${x.destino === 0 ? 'erro' : x.atual === 0 ? 'ok' : ''}">${esc(x.efeito)}</span></td>
         <td><small>${x.lido_em ? dt(x.lido_em) : '—'}</small></td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Nada mudaria: o Mercado Livre já está igual ao estoque lido.</td></tr>'}
       </tbody></table></div>
-      <div class="acoes"><button class="btn primario" data-acao="estoque-aplicar">Mandar estas mudanças para a fila (${n(s.mudam)})</button>
-        <span class="suave">A fila só executa com a trava geral de escrita e a da loja ligadas. Sem isso, os envios ficam marcados como bloqueados.</span></div>
-      <div id="mestoqueml"></div>
+
     </div>`;
   },
   async despachar() {
