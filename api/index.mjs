@@ -734,6 +734,7 @@ const PARAMS = {
   fila_escrita_ativa: { nome: 'Trava geral de escrita no Mercado Livre', tipo: 'simnao', padrao: 'nao', ajuda: '"sim" libera a fila a alterar anúncios no ML. Deixe "não" até aprovar.' },
   fila_lote_por_minuto: { nome: 'Chamadas ao ML por minuto (fila)', tipo: 'numero', min: 1, max: 120, padrao: '30', ajuda: 'Ritmo da fila de chamadas à API do ML.' },
   estoque_minimo_ativar: { nome: 'Estoque mínimo para ativar anúncio', tipo: 'numero', min: 0, max: 1000, padrao: '5', ajuda: 'Abaixo disso o anúncio fica pausado.' },
+  estoque_teto: { nome: 'Máximo de unidades publicado no anúncio', tipo: 'numero', min: 0, max: 9999, padrao: '0', ajuda: 'Teto do número que vai para o Mercado Livre. O fornecedor pode ter 900 peças, mas anunciar 900 convida compra em volume que talvez não dê para atender. 0 = sem teto, manda o estoque como está.' },
   nfe_producao_liberada: { nome: 'NF-e em produção (vale de verdade)', tipo: 'simnao', padrao: 'nao', ajuda: '"não" deixa toda emissão travada em homologação (sem valor fiscal). Só ligue depois dos testes.' },
   nfe_tipo_venda: { nome: 'Emitir nota de venda', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas de venda.' },
   nfe_tipo_devolucao: { nome: 'Emitir nota de devolução', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas de devolução.' },
@@ -2178,6 +2179,43 @@ Responda só com o texto da resposta.`;
     if (base && !/^https:\/\/[a-z0-9.-]+$/i.test(base)) return { erro: 'Endereço inválido. Use o endereço da loja, por exemplo https://www.exemplo.com.br' };
     await q(`update fornecedores set api_tipo=$3, api_base=$4 where dono_id=$1 and nome=$2`, [b.dono, String(b.nome).slice(0, 60), tipo, base]);
     return { ok: true };
+  },
+  // ---------- estoque -> Mercado Livre: previa (nada e enviado) ----------
+  async 'GET /api/estoque/plano'(u, url) {
+    const ids = await idsNivel(u, 3);
+    const minimo = Number(await cfg('estoque_minimo_ativar')) || 5;
+    const teto = Number(await cfg('estoque_teto')) || 0; // 0 = sem teto
+    const linhas = await q(`
+      with anun as (
+        select i.id, i.sku, i.status, i.estoque, i.user_product_id, i.ml_user_id,
+               split_part(i.sku,'_',1) pp
+          from ml_itens i
+         where i.ml_user_id = any($1::bigint[]) and i.status in ('active','paused')
+      )
+      select a.id, a.sku, a.status, a.estoque, a.user_product_id, a.ml_user_id::text loja,
+             c.codigo, p.estoque_fornecedor, p.estoque_fornecedor_em
+        from anun a
+        left join pp_codigo c on c.pp = a.pp
+        left join produtos p on p.codigo = c.codigo
+       order by a.sku`, [ids]);
+    const destino = (e) => { if (e == null) return null; if (e < minimo) return 0; return teto > 0 ? Math.min(e, teto) : e; };
+    const mudar = [], iguais = [], semCodigo = [], semLeitura = [];
+    for (const l of linhas) {
+      if (!l.codigo) { semCodigo.push(l); continue; }
+      if (l.estoque_fornecedor == null) { semLeitura.push(l); continue; }
+      const d = destino(Number(l.estoque_fornecedor));
+      const atual = Number(l.estoque ?? 0);
+      if (d === atual) { iguais.push(l); continue; }
+      mudar.push({ id: l.id, sku: l.sku, loja: l.loja, user_product_id: l.user_product_id, codigo: l.codigo,
+        estoque_fornecedor: Number(l.estoque_fornecedor), atual, destino: d, lido_em: l.estoque_fornecedor_em,
+        efeito: d === 0 ? 'pausa por falta de estoque' : atual === 0 ? 'volta a ficar ativo' : 'só muda a quantidade' });
+    }
+    return { minimo, teto, total: linhas.length,
+      resumo: { mudam: mudar.length, iguais: iguais.length, sem_codigo: semCodigo.length, sem_leitura: semLeitura.length,
+        pausar: mudar.filter((m) => m.destino === 0).length, reativar: mudar.filter((m) => m.atual === 0 && m.destino > 0).length,
+        user_products: new Set(mudar.map((m) => m.user_product_id).filter(Boolean)).size },
+      mudancas: mudar.slice(0, 500),
+      sem_codigo: [...new Set(semCodigo.map((l) => l.pp || String(l.sku).split('_')[0]))].slice(0, 40) };
   },
   async 'POST /api/estoque/consultar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
