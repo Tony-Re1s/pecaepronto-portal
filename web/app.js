@@ -482,20 +482,34 @@ const TELAS = {
     const r = await api('/api/vendas?dias=30');
     const MODO = { 'xd_drop_off': 'Levar na agência', 'drop_off': 'Levar nos Correios ou agência', 'cross_docking': 'Coleta — eles buscam aqui', 'self_service': 'Flex', 'fulfillment': 'Full', 'custom': 'Envio por conta própria', 'not_specified': 'envio a combinar' };
     const peds = (r.pedidos || []).map(linhaPedido).map((p) => { const e = (p.dados || {}).envio || {}, c = (p.dados || {}).comprador || {}; const pz = e.prazo_despacho ? new Date(e.prazo_despacho) : null;
-      return { ...p, e, c, pz, horas: pz ? (pz - Date.now()) / 36e5 : null, impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: (p.dados || {}).nf || null }; });
+      // o prazo so vale se a leitura do envio for recente: um dado de dias atras nao prova atraso nenhum
+      const lido = e.atualizado ? new Date(e.atualizado) : null, horasLido = lido ? (Date.now() - lido) / 36e5 : null;
+      const velho = horasLido == null || horasLido > 12;
+      // o proprio ML diz se esta no prazo (sla) e se ainda nem liberou o envio (buffered)
+      const naoLiberado = e.substatus === 'buffered';
+      const noPrazoML = e.sla === 'on_time';
+      const horas = pz ? (pz - Date.now()) / 36e5 : null;
+      const atrasado = horas != null && horas < 0 && !naoLiberado && !noPrazoML && !velho;
+      return { ...p, e, c, pz, horas, atrasado, velho, naoLiberado, noPrazoML, semEnvio: !e.status,
+        impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: (p.dados || {}).nf || null }; });
     const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
     const ordenados = pend.slice().sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
     const lista = f.ped ? ordenados.filter((p) => String(p.id) === String(f.ped)) : ordenados;
     const resumo = (p) => { const it = p.itens || [], t = String((it[0] || {}).titulo || 'pedido');
       return `${esc(t.length > 42 ? t.slice(0, 42) + '…' : t)}${it.length > 1 ? ` + ${n(it.length - 1)}` : ''}`; };
-    const atras = pend.filter((p) => p.horas != null && p.horas < 0).length;
-    const h24 = pend.filter((p) => p.horas != null && p.horas >= 0 && p.horas < 24).length;
+    const atras = pend.filter((p) => p.atrasado).length;
+    const h24 = pend.filter((p) => !p.atrasado && p.horas != null && p.horas >= 0 && p.horas < 24).length;
+    const semSync = pend.filter((p) => p.semEnvio || p.velho).length;
     const semNf = pend.filter((p) => !p.nf).length, semEtq = pend.filter((p) => !p.impressa).length;
     const folhas = f.fmt === 'a4tres' ? Math.ceil(semEtq / 3) : semEtq;
     // faixa de prazo no topo do cartao, como no mock: cor + frase em palavras
     const faixa = (p) => { if (p.e.enviado_em) return ['#15803d', 'DESPACHADO — o Mercado Livre avisou'];
+      if (p.semEnvio) return ['#475569', 'ENVIO AINDA NÃO SINCRONIZADO — confira no Mercado Livre'];
+      if (p.naoLiberado) return ['#475569', 'O MERCADO LIVRE AINDA NÃO LIBEROU ESTE ENVIO'];
       if (p.horas == null) return ['#475569', 'SEM PRAZO INFORMADO'];
-      if (p.horas < 0) { const d = Math.ceil(-p.horas / 24); return ['#b91c1c', `ATRASADO HÁ ${d} DIA${d > 1 ? 'S' : ''} · despachar agora`]; }
+      if (p.atrasado) { const d = Math.ceil(-p.horas / 24); return ['#b91c1c', `ATRASADO HÁ ${d} DIA${d > 1 ? 'S' : ''} · despachar agora`]; }
+      if (p.horas < 0 && p.noPrazoML) return ['#334155', 'O MERCADO LIVRE AINDA CONSIDERA NO PRAZO'];
+      if (p.horas < 0 && p.velho) return ['#475569', `PRAZO VENCIDO PELA ÚLTIMA LEITURA (há ${n(Math.floor((Date.now() - new Date(p.e.atualizado || 0)) / 864e5))} dia(s)) — confira`];
       if (p.horas < 24) return ['#d97706', `ATÉ HOJE, ${new Date(p.pz).getHours()}H`];
       const d = Math.floor(p.horas / 24); return ['#334155', `ATÉ ${d === 1 ? 'AMANHÃ' : 'DAQUI A ' + d + ' DIAS'}, ${new Date(p.pz).getHours()}H`]; };
     // pedido com muitos itens vem recolhido, como no mock
@@ -509,7 +523,8 @@ const TELAS = {
       return `<span class="pill ok">etiqueta impressa · aguardando o Mercado Livre</span>`; };
     const sep = {}; for (const p of pend) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
     const linhaTopo = pend.length ? `${n(pend.length)} ${pend.length === 1 ? 'pedido esperando' : 'pedidos esperando'}.${atras ? ` <b class="ruim">${n(atras)} atrasado(s).</b>` : ''}${semNf ? ` ${n(semNf)} sem nota.` : ''}` : 'Nada a despachar agora.';
-    return `<div class="op-cab">
+    return `${semSync ? `<div class="aviso">${n(semSync)} pedido(s) com dado de envio desatualizado ou ausente. O prazo mostrado é o da última leitura do Mercado Livre — confira lá antes de tratar como atraso.</div>` : ''}
+    <div class="op-cab">
       <div class="op-cab-t"><h1>Despachar</h1><div class="sub-titulo">${linhaTopo}</div></div>
       <select class="op-ped-sel" data-opf="ped" aria-label="Escolher um pedido">
         <option value="" ${f.ped ? '' : 'selected'}>Todos os pedidos (${n(pend.length)})</option>
@@ -520,7 +535,7 @@ const TELAS = {
     </div>
     <div class="grade">
       <div class="kpi"><span>A despachar</span><strong>${n(pend.length)}</strong><small>${n(pend.reduce((s, p) => s + p.unid, 0))} peça(s)</small></div>
-      <div class="kpi ${atras ? 'ruim' : 'calmo'}"><span>Prazo vencido</span><strong>${n(atras)}</strong><small>${atras ? 'despache hoje: atraso derruba a reputação' : 'nenhum atrasado'}</small></div>
+      <div class="kpi ${atras ? 'ruim' : 'calmo'}"><span>Prazo vencido</span><strong>${n(atras)}</strong><small>${atras ? 'despache hoje: atraso derruba a reputação' : 'nenhum atrasado segundo o Mercado Livre'}</small></div>
       <div class="kpi ${h24 ? 'alerta' : 'calmo'}"><span>Vence em 24 h</span><strong>${n(h24)}</strong><small>de ${n(pend.length)} pedido(s)</small></div>
       <div class="kpi ${semNf ? 'ruim' : 'calmo'}"><span>Sem nota fiscal</span><strong>${n(semNf)}</strong><small>${semNf ? 'etiqueta bloqueada até emitir' : 'todas com nota'}</small></div>
       <div class="kpi ${semEtq ? 'alerta' : 'calmo'}"><span>Etiqueta não impressa</span><strong>${n(semEtq)}</strong><small>${folhas ? n(folhas) + ' folha(s) no formato escolhido' : 'nenhuma pendente'}</small></div>
