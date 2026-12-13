@@ -357,10 +357,7 @@ tr.fin-hist td{background:#FAFAFA}
 .op-cab{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:16px}
 .op-cab-t{flex-grow:1;min-width:240px}
 .op-cab-t h1{margin:0 0 4px}
-.op-filtrar{position:relative}
-.op-filtrar>summary{list-style:none;cursor:pointer;display:inline-block}
-.op-filtrar>summary::-webkit-details-marker{display:none}
-.op-filtrar[open]>label{position:absolute;right:0;top:calc(100% + 6px);z-index:5;background:#fff;border:1px solid var(--borda,#e2e8f0);border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(15,23,42,.12);white-space:nowrap}
+.op-ped-sel{height:40px;max-width:360px;border:1px solid #D1D5DB;border-radius:8px;padding:0 10px;font-size:14px;background:#fff;color:#111827}
 .op-fmt{display:flex;border:1px solid var(--borda,#cbd5e1);border-radius:9px;overflow:hidden}
 .op-fmt button{background:#fff;color:#475569;font-size:13px;font-weight:600;border:0;border-left:1px solid var(--borda,#e2e8f0);padding:10px 14px;cursor:pointer}
 .op-fmt button:first-child{border-left:0}
