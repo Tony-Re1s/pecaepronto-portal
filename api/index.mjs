@@ -2160,7 +2160,7 @@ Responda só com o texto da resposta.`;
     if (!donos.length) return [];
     return q(`with vend as (select split_part(x->>'sku','_',1) base, sum((x->>'qtd')::numeric) qtd from ml_pedidos p cross join lateral jsonb_array_elements(coalesce(p.itens,'[]'::jsonb)) x
         where p.ml_user_id = any($2::bigint[]) and p.status='paid' and p.criado > now() - interval '90 days' group by 1)
-      select f.dono_id::text dono, f.nome, f.estoque_auto, f.api_tipo, f.ultima_consulta, f.ultimo_status,
+      select f.dono_id::text dono, f.nome, f.estoque_auto, f.api_tipo, f.api_base, f.ultima_consulta, f.ultimo_status,
         count(p.codigo)::int produtos, count(p.codigo) filter (where coalesce(p.estoque_fornecedor,0) > 0)::int com_estoque,
         count(p.codigo) filter (where coalesce(p.estoque_fornecedor,0) between 1 and 19)::int estoque_baixo,
         coalesce(sum(p.estoque_fornecedor),0)::int estoque_total,
