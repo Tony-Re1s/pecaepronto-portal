@@ -1254,10 +1254,13 @@ const TELAS = {
     <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Arquivo .csv com ponto e vírgula, uma linha por produto e esta ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor;pp. A última coluna (pp) é o código PP do anúncio, e vincula o código PP a este produto. Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
       <form id="fprodcsv" class="form-cert"><label>Arquivo (.csv)<input type="file" name="arq" accept=".csv,.txt" required></label><button class="btn primario">Conferir e cadastrar</button><div id="mprodcsv"></div></form></div>
     <div class="bloco"><h2>Fornecedores</h2><div class="sub-titulo">Consulta automática de estoque pela API do fornecedor: ligue por fornecedor; no produto dá para fazer exceção. Giro = vendas de 90 dias ÷ estoque do fornecedor.</div>
-      <div class="tabela"><table class="sem-ordem"><thead><tr><th>Fornecedor</th><th>Produtos</th><th>Com estoque</th><th>Estoque baixo</th><th>Estoque total</th><th>Vendas 90 d</th><th>Giro</th><th>Estoque automático (API)</th><th>Última consulta</th></tr></thead><tbody>
+      <div class="tabela"><table class="sem-ordem"><thead><tr><th>Fornecedor</th><th>Produtos</th><th>Com estoque</th><th>Estoque baixo</th><th>Estoque total</th><th>Vendas 90 d</th><th>Giro</th><th>Estoque automático (API)</th><th>Fonte</th><th>Última consulta</th></tr></thead><tbody>
       ${fornOrd.map((f, k) => `<tr><td>${esc(f.nome)}${F.length > 1 && k === 0 ? ' <span class="pill ok">maior giro</span>' : ''}${F.length > 1 && k === fornOrd.length - 1 ? ' <span class="pill alerta">menor giro</span>' : ''}</td><td>${n(f.produtos)}</td><td>${n(f.com_estoque)}</td><td>${n(f.estoque_baixo)}</td><td>${n(f.estoque_total)}</td><td>${n(f.vendas90)}</td><td>${giroF(f).toFixed(3)}</td>
         <td><label class="chave"><input type="checkbox" data-acao="forn-auto" data-dono="${esc(f.dono)}" data-nome="${esc(f.nome)}" ${f.estoque_auto ? 'checked' : ''}> ${f.estoque_auto ? 'ligada' : 'desligada'}</label></td>
-        <td>${f.ultima_consulta ? dt(f.ultima_consulta) : '—'}${f.ultimo_status ? `<br><small>${esc(f.ultimo_status)}</small>` : !f.api_tipo ? '<br><small>integração ainda não configurada</small>' : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum fornecedor.</td></tr>'}
+        <td><input class="forn-base" data-dono="${esc(f.dono)}" data-nome="${esc(f.nome)}" value="${esc(f.api_base || '')}" placeholder="https://www.loja.com.br" size="22">
+          <button class="btn" data-acao="forn-fonte" data-dono="${esc(f.dono)}" data-nome="${esc(f.nome)}">Salvar fonte</button></td>
+        <td>${f.ultima_consulta ? dt(f.ultima_consulta) : '—'}${f.ultimo_status ? `<br><small>${esc(f.ultimo_status)}</small>` : !f.api_tipo ? '<br><small>integração ainda não configurada</small>' : ''}
+          ${f.api_base ? `<br><button class="btn" data-acao="forn-ler" data-nome="${esc(f.nome)}">Consultar agora</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="vazio">Nenhum fornecedor.</td></tr>'}
       </tbody></table></div><div id="mforn"></div></div>
     <div class="grade2"><div class="bloco"><h2>Mais estoque no fornecedor</h2><div class="tabela"><table class="sem-ordem"><tbody>${top(l, (p) => Number(p.estoque_fornecedor || 0)).map((p) => `<tr><td>${esc(p.codigo)}</td><td><small>${esc(p.nome)}</small></td><td>${n(p.estoque_fornecedor)}</td></tr>`).join('')}</tbody></table></div></div>
       <div class="bloco"><h2>Mais vendidos (90 dias)</h2><div class="tabela"><table class="sem-ordem"><tbody>${top(l.filter((p) => p.vendas90 > 0), (p) => p.vendas90).map((p) => `<tr><td>${esc(p.codigo)}</td><td><small>${esc(p.nome)}</small></td><td>${n(p.vendas90)}</td><td><small>${cobertura(p) != null ? cobertura(p) + ' dias de cobertura' : ''}</small></td></tr>`).join('') || '<tr><td class="vazio">Sem vendas ligadas a estes códigos nos últimos 90 dias.</td></tr>'}</tbody></table></div></div></div>
@@ -2876,6 +2879,16 @@ document.addEventListener('click', async (ev) => {
   if (a === 'sync') { b.disabled = true; const r = await api('/api/sync', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja }) }); if (r.erro) { alert(r.erro); b.disabled = false; return; } b.textContent = 'Na fila…'; }
   if (a === 'sugerir') { b.disabled = true; b.textContent = 'Pensando…'; const r = await api('/api/perguntas/sugerir', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) });
     b.disabled = false; b.textContent = 'Nova sugestão da IA'; if (r.erro) return msg('mresp-' + b.dataset.id, r.erro); document.getElementById('resp-' + b.dataset.id).value = r.sugestao; }
+  if (a === 'forn-fonte') { const inp = document.querySelector(`.forn-base[data-nome="${CSS.escape(b.dataset.nome)}"]`);
+    const r = await api('/api/fornecedores/fonte', { method: 'POST', body: JSON.stringify({ dono: b.dataset.dono, nome: b.dataset.nome, api_tipo: inp && inp.value.trim() ? 'vtex' : null, api_base: inp ? inp.value.trim() : '' }) });
+    msg('mforn', r.erro || 'Fonte salva.', !r.erro); if (!r.erro) rotear(); return; }
+  if (a === 'forn-ler') { b.disabled = true; msg('mforn', 'Consultando a loja do fornecedor, isso leva alguns segundos…', true);
+    const r = await api('/api/estoque/consultar', { method: 'POST', body: JSON.stringify({ fornecedor: b.dataset.nome }) });
+    b.disabled = false;
+    if (r.erro) { msg('mforn', r.erro, false); return; }
+    const x = (r.resultado || [])[0] || {};
+    msg('mforn', `${x.status || 'consulta feita'}${(x.sem_produto_na_loja || []).length ? ' · sem produto na loja do fornecedor: ' + x.sem_produto_na_loja.slice(0, 10).join(', ') : ''}`, true);
+    rotear(); return; }
   if (a === 'responder') { const t = document.getElementById('resp-' + b.dataset.id).value.trim(); if (!t) return;
     if (!confirm('Enviar esta resposta ao comprador?\n\n' + t)) return;
     const r = await api('/api/perguntas/responder', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, texto: t }) }); msg('mresp-' + b.dataset.id, r.erro || r.aviso, !r.erro); }

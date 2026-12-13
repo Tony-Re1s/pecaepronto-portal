@@ -854,6 +854,82 @@ async function iaTexto(prompt) {
 }
 
 // ---------- rotas ----------
+// ===== Estoque do fornecedor pela loja VTEX =====
+// Caminho escolhido em 11/12: a busca pública de catálogo devolve só uma estimativa de estoque
+// (a VTEX arredonda por ordem de grandeza desde set/2024), então a quantidade real sai da
+// simulação de carrinho: pede-se muito de cada SKU e a resposta diz quanto dá para comprar.
+const VTEX_LOTE = 20;          // SKUs por simulação
+const VTEX_PEDE = 999;         // quantidade pedida para descobrir o teto
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function vtexSkuDoCodigo(base, codigo) {
+  const r = await fetch(`${base}/api/catalog_system/pub/products/search?fq=alternateIds_RefId:${encodeURIComponent(codigo)}`, { headers: { accept: 'application/json' } });
+  if (r.status === 429) return { erro: 429 };
+  if (!r.ok) return { erro: r.status };
+  const l = await r.json().catch(() => []);
+  const it = (l[0] || {}).items || [];
+  return { sku: it.length ? String(it[0].itemId) : null };
+}
+
+async function vtexSimular(base, skus) {
+  const corpo = { items: skus.map((id) => ({ id: String(id), quantity: VTEX_PEDE, seller: '1' })), country: 'BRA' };
+  const r = await fetch(`${base}/api/checkout/pub/orderForms/simulation`, {
+    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(corpo),
+  });
+  if (r.status === 429) return { erro: 429, espera: Number(r.headers.get('retry-after')) || 60 };
+  if (!r.ok) return { erro: r.status };
+  const d = await r.json().catch(() => ({}));
+  const fora = new Set(((d.logisticsInfo || []).length ? [] : skus));
+  const qtd = {};
+  for (const i of d.items || []) if (i.id) qtd[String(i.id)] = Number(i.quantity || 0);
+  // SKU que a simulação devolve com quantidade 0, ou nem devolve, está sem estoque
+  for (const s of skus) if (qtd[String(s)] == null) qtd[String(s)] = 0;
+  return { qtd, fora };
+}
+
+async function consultarEstoqueFornecedor(donos, soEste, limite) {
+  const forn = await q(`select dono_id::text dono, nome, api_tipo, api_base, estoque_auto from fornecedores
+    where dono_id = any($1::bigint[]) and api_tipo='vtex' and api_base is not null and ($2::text is null or nome=$2)`, [donos, soEste]);
+  if (!forn.length) return { erro: 'Nenhum fornecedor com fonte VTEX configurada. Configure o endereço da loja em Produtos e fornecedores.' };
+  const saida = [];
+  for (const f of forn) {
+    const prods = await q(`select p.codigo from produtos p
+      where p.dono_id=$1::bigint and p.fornecedor=$2 and coalesce(p.estoque_auto, $3::boolean, false)
+      order by p.codigo` + (limite > 0 ? ` limit ${Math.min(limite, 2000)}` : ''), [f.dono, f.nome, f.estoque_auto]);
+    const codigos = prods.map((p) => p.codigo);
+    if (!codigos.length) { saida.push({ fornecedor: f.nome, lidos: 0, aviso: 'Nenhum produto com consulta automática ligada.' }); continue; }
+    // código do fabricante -> SKU da loja
+    const skuDe = {}, semSku = [];
+    for (const c of codigos) {
+      const r = await vtexSkuDoCodigo(f.api_base, c);
+      if (r.erro === 429) { await espera(60000); }
+      if (r.sku) skuDe[c] = r.sku; else semSku.push(c);
+      await espera(120);
+    }
+    const skus = Object.values(skuDe);
+    const qtdPorSku = {};
+    for (let i = 0; i < skus.length; i += VTEX_LOTE) {
+      const lote = skus.slice(i, i + VTEX_LOTE);
+      const r = await vtexSimular(f.api_base, lote);
+      if (r.erro === 429) { await espera((r.espera || 60) * 1000); i -= VTEX_LOTE; continue; }
+      if (r.erro) { await q(`update fornecedores set ultima_consulta=now(), ultimo_status=$3 where dono_id=$1 and nome=$2`, [f.dono, f.nome, 'erro ' + r.erro]); return { erro: `A loja respondeu ${r.erro}.` }; }
+      Object.assign(qtdPorSku, r.qtd);
+      await espera(400);
+    }
+    // grava o que veio
+    let gravados = 0;
+    for (const [cod, sku] of Object.entries(skuDe)) {
+      const qt = Number(qtdPorSku[sku] ?? 0);
+      await q(`update produtos set estoque_fornecedor=$3, estoque_fornecedor_em=now() where dono_id=$1::bigint and codigo=$2`, [f.dono, cod, qt]);
+      gravados++;
+    }
+    const st = `${gravados} código(s) lido(s)` + (semSku.length ? `, ${semSku.length} sem produto na loja` : '');
+    await q(`update fornecedores set ultima_consulta=now(), ultimo_status=$3 where dono_id=$1 and nome=$2`, [f.dono, f.nome, st]);
+    saida.push({ fornecedor: f.nome, lidos: gravados, sem_produto_na_loja: semSku, status: st });
+  }
+  return { ok: true, resultado: saida };
+}
+
 const ROTAS = {
   async 'GET /api/config'() {
     return { google_client_id: (await seg('google_client_id')) || null };
@@ -2090,6 +2166,24 @@ Responda só com o texto da resposta.`;
         coalesce(sum(p.estoque_fornecedor),0)::int estoque_total,
         coalesce((select sum(v.qtd) from vend v where v.base in (select c.pp from pp_codigo c where c.dono_id=f.dono_id and c.codigo in (select codigo from produtos where dono_id=f.dono_id and fornecedor=f.nome)) or v.base in (select codigo from produtos where dono_id=f.dono_id and fornecedor=f.nome)),0)::float vendas90
       from fornecedores f left join produtos p on p.dono_id=f.dono_id and p.fornecedor=f.nome where f.dono_id = any($1::bigint[]) group by f.dono_id, f.nome order by f.nome`, [donos, ids]);
+  },
+  // ---------- estoque do fornecedor (leitura da loja VTEX; nada é enviado ao Mercado Livre) ----------
+  async 'POST /api/fornecedores/fonte'(u, url, req) {
+    const b = await req.json();
+    const donos = await donosDo(u.uid, 5);
+    if (!donos.includes(String(b.dono))) return { erro: 'Só o dono ou um sócio muda a configuração do fornecedor.' };
+    const tipo = b.api_tipo ? String(b.api_tipo).slice(0, 20) : null;
+    if (tipo && tipo !== 'vtex') return { erro: 'Hoje só a fonte "vtex" está implementada.' };
+    let base = b.api_base ? String(b.api_base).trim().replace(/\/+$/, '') : null;
+    if (base && !/^https:\/\/[a-z0-9.-]+$/i.test(base)) return { erro: 'Endereço inválido. Use o endereço da loja, por exemplo https://www.exemplo.com.br' };
+    await q(`update fornecedores set api_tipo=$3, api_base=$4 where dono_id=$1 and nome=$2`, [b.dono, String(b.nome).slice(0, 60), tipo, base]);
+    return { ok: true };
+  },
+  async 'POST /api/estoque/consultar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 3);
+    if (!donos.length) return { erro: 'Sem permissão.' };
+    return consultarEstoqueFornecedor(donos, b.fornecedor ? String(b.fornecedor) : null, Number(b.limite) || 0);
   },
   async 'POST /api/fornecedores'(u, url, req) {
     const b = await req.json();
