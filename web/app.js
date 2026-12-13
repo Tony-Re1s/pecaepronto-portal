@@ -1761,9 +1761,9 @@ const TELAS = {
   },
   async fiscal() {
     const [l, rg] = await Promise.all([api('/api/fiscal'), api('/api/fiscal/regras')]);
-    const sem = l.filter((p) => !p.ncm).length, semCfop = l.filter((p) => !p.cfop).length;
+    const sem = l.filter((p) => !p.ncm).length, semCfop = l.filter((p) => !p.cfop).length, semCsosn = l.filter((p) => !p.csosn).length;
     const RG = (rg && rg.empresas) || [];
-    return `<div><h1>Fiscal (NCM e CFOP)</h1><div class="sub-titulo">NCM, CFOP de venda e origem de cada produto, e as regras de CFOP por operação usadas na nota fiscal. ${sem ? `<strong>${n(sem)} sem NCM.</strong>` : 'Todos com NCM.'} ${semCfop ? `<strong>${n(semCfop)} sem CFOP de venda</strong> (na nota sai o automático da regra).` : 'Todos com CFOP de venda.'} Confirme a classificação com o contador.</div></div>
+    return `<div><h1>Fiscal (NCM e CFOP)</h1><div class="sub-titulo">NCM, CFOP de venda e origem de cada produto, e as regras de CFOP por operação usadas na nota fiscal. ${sem ? `<strong>${n(sem)} sem NCM.</strong>` : 'Todos com NCM.'} ${semCfop ? `<strong>${n(semCfop)} sem CFOP de venda</strong> (na nota sai o automático da regra).` : 'Todos com CFOP de venda.'} ${semCsosn ? `<strong>${n(semCsosn)} sem CSOSN.</strong>` : 'Todos com CSOSN.'} Cada família de produto tem o seu NCM e o seu CEST; preencha por produto. Confirme a classificação com o contador.</div></div>
     <div class="bloco"><h2>Consulta de cadastro na SEFAZ</h2><div class="sub-titulo">Inscrição estadual, situação no ICMS e credenciamento para NF-e, direto da SEFAZ com o certificado A1 da empresa (gratuito). Por enquanto só contribuintes de SP; o serviço da SEFAZ às vezes fica fora do ar.</div>
       <form id="fcad" class="form-cert"><label>CNPJ, CPF ou IE<input name="doc" required inputmode="numeric" maxlength="18"></label><label>UF<input name="uf" value="SP" maxlength="2" style="text-transform:uppercase"></label><button class="btn primario">Consultar</button><div id="mcad"></div></form><div id="rcad"></div></div>
     ${RG.map((e) => `<div class="bloco"><h2>Regras fiscais — ${esc(e.nome || 'Empresa')} <small>${esc(e.regime)}</small></h2>
@@ -1776,10 +1776,10 @@ const TELAS = {
         <td class="acoes"><button class="btn" data-acao="rg-salvar" data-emp="${e.id}" data-op="${op}">Salvar</button>${r.propria ? ` <button class="btn" data-acao="rg-padrao" data-emp="${e.id}" data-op="${op}">Voltar ao padrão</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div><div id="mrg-${e.id}"></div></div>`).join('')}
     ${semCfop ? `<div class="bloco"><form id="fcfopauto" class="form-cert"><label>CFOP de venda automático para os ${n(semCfop)} produtos sem CFOP<input name="cfop" value="${esc(RG[0]?.regras?.venda?.dentro || '5102')}" maxlength="4" inputmode="numeric"></label><button class="btn primario">Aplicar</button><div id="mcfop"></div></form><small>Use 5405 só para produto com ICMS-ST já retido na compra (e empresa do Simples; no MEI sai 5102).</small></div>` : ''}
-    <div class="bloco"><form id="fncm" class="form-cert"><label>Aplicar NCM em todos sem NCM<input name="ncm" placeholder="0000.00.00" maxlength="10"></label><label>CFOP de venda<input name="cfop" value="5102" maxlength="4"></label><label>Origem<select name="origem"><option value="0">0 – Nacional</option><option value="1">1 – Importação direta</option><option value="2">2 – Importado (mercado interno)</option></select></label><button class="btn primario">Aplicar</button><div id="mncm"></div></form>
-      <small>Borracha de vedação de porta costuma ser classificada em 4016.93.00 (juntas e gaxetas de borracha vulcanizada); só use após confirmar.</small></div>
-    <div class="bloco"><div class="tabela"><table><thead><tr><th>Código</th><th>Produto</th><th>NCM</th><th>CFOP de venda</th><th>Origem</th><th>EAN</th></tr></thead><tbody>
-      ${l.map((p) => `<tr><td>${esc(p.codigo)}</td><td>${esc(p.nome)}</td><td><input class="ed-fiscal" data-campo="ncm" data-cod="${esc(p.codigo)}" value="${esc(p.ncm || '')}" size="10"></td><td><input class="ed-fiscal" data-campo="cfop" data-cod="${esc(p.codigo)}" value="${esc(p.cfop || '')}" size="5"></td><td><input class="ed-fiscal" data-campo="origem" data-cod="${esc(p.codigo)}" value="${esc(p.origem ?? '')}" size="2"></td><td>${esc(p.ean)}</td></tr>`).join('')}
+    <div class="bloco"><form id="fncm" class="form-cert"><label>Aplicar NCM em todos sem NCM<input name="ncm" placeholder="0000.00.00" maxlength="10"></label><label>CFOP de venda<input name="cfop" value="5102" maxlength="4"></label><label>CSOSN<input name="csosn" value="102" maxlength="3"></label><label>CEST (vazio se não houver)<input name="cest" maxlength="9"></label><label>Origem<select name="origem"><option value="0">0 – Nacional</option><option value="1">1 – Importação direta</option><option value="2">2 – Importado (mercado interno)</option></select></label><button class="btn primario">Aplicar</button><div id="mncm"></div></form>
+      <small>Vale só para os produtos que estão sem NCM. Borracha de vedação de porta costuma ser classificada em 4016.93.00 (juntas e gaxetas de borracha vulcanizada), CEST 01.007.00; só use após confirmar. Produto de outra família (e de outro fornecedor) tem NCM e CEST próprios.</small></div>
+    <div class="bloco"><div class="tabela"><table><thead><tr><th>Código</th><th>Produto</th><th>NCM</th><th>CFOP de venda</th><th>CSOSN</th><th>CEST</th><th>Origem</th><th>EAN</th></tr></thead><tbody>
+      ${l.map((p) => `<tr><td>${esc(p.codigo)}</td><td>${esc(p.nome)}</td><td><input class="ed-fiscal" data-campo="ncm" data-cod="${esc(p.codigo)}" value="${esc(p.ncm || '')}" size="10"></td><td><input class="ed-fiscal" data-campo="cfop" data-cod="${esc(p.codigo)}" value="${esc(p.cfop || '')}" size="5"></td><td><input class="ed-fiscal" data-campo="csosn" data-cod="${esc(p.codigo)}" value="${esc(p.csosn || '')}" size="4"></td><td><input class="ed-fiscal" data-campo="cest" data-cod="${esc(p.codigo)}" value="${esc(p.cest || '')}" size="8"></td><td><input class="ed-fiscal" data-campo="origem" data-cod="${esc(p.codigo)}" value="${esc(p.origem ?? '')}" size="2"></td><td>${esc(p.ean)}</td></tr>`).join('')}
     </tbody></table></div><div id="mfiscal"></div></div>`;
   },
   async raiox() {
@@ -2766,7 +2766,10 @@ document.addEventListener('submit', async (ev) => {
     await enviar('/api/produtos', { itens }, 'mcfop'); }
   if (id === 'fncm') { ev.preventDefault(); const d = corpo(); const ncm = d.ncm.replace(/\D/g, '');
     if (ncm.length !== 8) return msg('mncm', 'NCM tem 8 dígitos.');
-    const itens = [...document.querySelectorAll('.ed-fiscal[data-campo="ncm"]')].filter((i) => !i.value.trim()).map((i) => ({ codigo: i.dataset.cod, ncm, cfop: d.cfop, origem: d.origem }));
+    const cs = (d.csosn || '').replace(/\D/g, ''), ce = (d.cest || '').replace(/\D/g, '');
+    if (cs && !/^(102|103|300|400|500|900)$/.test(cs)) return msg('mncm', 'CSOSN: use 102, 103, 300, 400, 500 ou 900.');
+    if (ce && ce.length !== 7) return msg('mncm', 'CEST tem 7 dígitos.');
+    const itens = [...document.querySelectorAll('.ed-fiscal[data-campo="ncm"]')].filter((i) => !i.value.trim()).map((i) => ({ codigo: i.dataset.cod, ncm, cfop: d.cfop, origem: d.origem, csosn: cs || undefined, cest: ce || undefined }));
     if (!itens.length) return msg('mncm', 'Nenhum produto sem NCM.');
     const amostra = itens.slice(0, 6).map((i) => i.codigo).join(', ') + (itens.length > 6 ? ` e mais ${itens.length - 6}` : '');
     if (!(await confirmarTela(`Aplicar o NCM ${d.ncm} em ${itens.length} produto(s) que estão sem NCM nesta lista: ${amostra}. Confirma?`, 'Aplicar'))) return;
