@@ -89,6 +89,7 @@ async function apiReal(caminho, opts = {}) {
 
 // ---------- menu (mesma organização do mock) ----------
 const GRUPOS = [
+  ['Operação', [['Painel do dia', 'opdia'], ['Despachar', 'despachar'], ['Vendas', ''], ['Perguntas', ''], ['Devoluções', '']]],
   ['Vendas', [['Vendas, envios e lucro', 'vendas'], ['Análise de vendas e frete', 'analise'], ['Frete: previsto × cobrado', 'frete'], ['Expedição', 'expedicao'], ['Devoluções', 'devolucoes']]],
   ['Comunicação', [['Perguntas (IA)', 'perguntas'], ['Respostas e automações', 'respostas'], ['Mensagens e reclamações', 'reclamacoes']]],
   ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Notas recebidas (compras)', 'compras'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
@@ -102,6 +103,7 @@ const GRUPOS = [
 const NIVEL = { 'dono': 5, 'socio': 5, 'gerente': 3, 'operador': 2, 'leitura': 1 };
 const NOME_PAPEL = { dono: 'dono', socio: 'sócio', gerente: 'gerente', operador: 'operador', leitura: 'leitura' };
 const MIN_TELA = {
+  'Painel do dia': 2, 'Despachar': 2,
   'Expedição': 2, 'Devoluções': 2, 'Fotos e capas': 2,
   'Perguntas (IA)': 3, 'Respostas e automações': 3, 'Mensagens e reclamações': 3, 'Produtos e fornecedores': 3, 'Kits': 3,
   'Cadastro via API': 3, 'Edição em massa': 3, 'Compatibilidade': 3, 'Multicontas e cópia': 3, 'Promoções e Ads': 3, 'Infrações e qualidade': 3,
@@ -261,7 +263,7 @@ document.addEventListener('change', (ev) => {
   if (el.dataset.vf === 'dias') { window.__VF.de = ''; window.__VF.ate = ''; }
   rotear();
 });
-document.addEventListener('change', (ev) => { const el = ev.target.closest('[data-exf],[data-dvf]'); if (!el) return; if (el.dataset.exf) window.__EXF = { ...(window.__EXF || {}), [el.dataset.exf]: el.value }; else window.__DVF = { ...(window.__DVF || {}), [el.dataset.dvf]: el.value }; rotear(); });
+document.addEventListener('change', (ev) => { const el = ev.target.closest('[data-exf],[data-dvf],[data-opf]'); if (!el) return; if (el.dataset.exf) window.__EXF = { ...(window.__EXF || {}), [el.dataset.exf]: el.value }; else if (el.dataset.opf) window.__OPF = { ...(window.__OPF || {}), [el.dataset.opf]: el.value }; else window.__DVF = { ...(window.__DVF || {}), [el.dataset.dvf]: el.value }; rotear(); });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('[data-acao="csv-exp"]')) return; baixarCsv('expedicao.csv', (window.__EX_LINHAS || []).map((p) => ({ data: p.criado, dias_esperando: diasDe(p.criado), pedido: p.id, itens: (p.itens || []).map((i) => i.qtd + 'x ' + i.titulo).join(' | '), sku: (p.itens || []).map((i) => i.sku).join(' | '), unidades: p.unid, total: p.total, situacao: p.fase }))); });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('[data-acao="csv-dev"]')) return; baixarCsv('devolucoes.csv', (window.__DV_LINHAS || []).map((c) => ({ aberta: c.criada, tipo: TIPO_RECL[c.tipo] || c.tipo, situacao: c.status, pedido: c.pedido_id, produto: c.produto, anuncio: c.item, valor: c.valor, motivo: c.grupo, codigo: c.motivo, etapa: c.etapa, atualizada: c.atualizada, dias: c.dias }))); });
 document.addEventListener('click', (ev) => { if (!ev.target.closest('[data-acao="vf-limpar"]')) return; window.__VF = { ...VF_PADRAO }; rotear(); });
@@ -340,6 +342,85 @@ const TIPO_RECL = { mediations: 'reclamação', returns: 'devolução', cancel_p
 const diasDe = (x) => Math.floor((Date.now() - new Date(x)) / 864e5);
 // ---------- telas ----------
 const TELAS = {
+  // ---------- Operação: telas do trabalho do dia (grupo novo, não substitui nada) ----------
+  async opdia() {
+    const r = await api('/api/vendas?dias=30');
+    const peds = (r.pedidos || []).map(linhaPedido);
+    const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
+    const comPrazo = pend.map((p) => { const e = (p.dados || {}).envio || {}; const pz = e.prazo_despacho ? new Date(e.prazo_despacho) : null;
+      return { ...p, horas: pz ? (pz - Date.now()) / 36e5 : null }; });
+    const atras = comPrazo.filter((p) => p.horas != null && p.horas < 0).length;
+    const hoje24 = comPrazo.filter((p) => p.horas != null && p.horas >= 0 && p.horas < 24).length;
+    const unid = pend.reduce((s, p) => s + p.unid, 0);
+    const entregues = peds.filter((p) => p.fase === 'entregue').length;
+    const aCaminho = peds.filter((p) => p.fase === 'enviada').length;
+    const probl = peds.filter((p) => p.fase === 'cancelada' || p.fase === 'não entregue').length;
+    const sep = {}; for (const p of pend) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
+    const prods = Object.keys(sep).length;
+    const hora = new Date().getHours(), saud = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite';
+    const linhas = [atras ? `<b class="ruim">${n(atras)} atrasado(s)</b>` : null, hoje24 ? `${n(hoje24)} vence(m) em 24 h` : null].filter(Boolean).join(' · ');
+    return `<div class="op-hero">
+      <small>${saud}, ${esc((EU?.nome || '').split(' ')[0] || 'tudo bem')}</small>
+      <h1>${n(pend.length)} ${pend.length === 1 ? 'pedido para despachar' : 'pedidos para despachar'}</h1>
+      <p>${linhas || 'Nenhum pedido com prazo apertado.'}</p>
+      <a class="btn primario" href="#despachar">Começar a despachar</a>
+    </div>
+    <div class="grade">
+      <div class="kpi"><span>Peças a separar</span><strong>${n(unid)}</strong><small>${n(prods)} produto(s) diferente(s)</small></div>
+      <div class="kpi"><span>A caminho do comprador</span><strong>${n(aCaminho)}</strong><small>já despachados, em trânsito</small></div>
+      <div class="kpi"><span>Entregues nos 30 dias</span><strong>${n(entregues)}</strong><small>de ${n(peds.length)} pedido(s)</small></div>
+      <div class="kpi ${probl ? 'ruim' : ''}"><span>Com problema</span><strong>${n(probl)}</strong><small>cancelados ou não entregues</small></div>
+    </div>
+    <div class="bloco"><h2>O que separar no estoque</h2>
+      <div class="sub-titulo">Somado por produto, considerando todos os pedidos a despachar.</div>
+      <div class="tabela"><table class="sem-ordem compacta"><thead><tr><th>Produto</th><th>Peças</th></tr></thead><tbody>
+      ${Object.entries(sep).sort((a, b) => b[1].q - a[1].q).slice(0, 10).map(([k, v]) => `<tr><td>${esc(v.t || '')}<br><small>${esc(k)}</small></td><td><b>${n(v.q)}</b></td></tr>`).join('') || '<tr><td colspan="2" class="vazio">Nada a separar agora.</td></tr>'}
+      </tbody></table></div>
+      <div class="acoes"><a class="btn" href="#despachar">Abrir o Despachar</a><a class="btn" href="#vendas">Relatório de vendas e lucro</a></div>
+    </div>`;
+  },
+  async despachar() {
+    const f = { busca: '', ...(window.__OPF || {}) };
+    const r = await api('/api/vendas?dias=30');
+    const MODO = { 'xd_drop_off': 'Levar na agência', 'drop_off': 'Levar nos Correios ou agência', 'cross_docking': 'Coleta — eles buscam aqui', 'self_service': 'Flex', 'fulfillment': 'Full', 'custom': 'Envio por conta própria', 'not_specified': 'a combinar' };
+    const peds = (r.pedidos || []).map(linhaPedido).map((p) => { const e = (p.dados || {}).envio || {}; const pz = e.prazo_despacho ? new Date(e.prazo_despacho) : null;
+      return { ...p, e, pz, horas: pz ? (pz - Date.now()) / 36e5 : null, impressa: e.etiqueta_impressa || e.substatus === 'printed' }; });
+    const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
+    const b = f.busca.toLowerCase().trim();
+    const lista = (b ? pend.filter((p) => p.busca.includes(b)) : pend).sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
+    const atras = pend.filter((p) => p.horas != null && p.horas < 0).length;
+    const h24 = pend.filter((p) => p.horas != null && p.horas >= 0 && p.horas < 24).length;
+    const semEtq = pend.filter((p) => !p.impressa).length;
+    const prazo = (p) => { if (p.e.enviado_em) return '<span class="pill ok">despachado</span>';
+      if (p.horas == null) return '<span class="pill">sem prazo informado</span>';
+      if (p.horas < 0) return `<span class="pill erro">atrasado ${Math.ceil(-p.horas / 24)} dia(s)</span>`;
+      if (p.horas < 24) return `<span class="pill alerta">vence em ${Math.max(1, Math.round(p.horas))} h</span>`;
+      return `<span class="pill ok">em ${Math.floor(p.horas / 24)} dia(s)</span>`; };
+    const sep = {}; for (const p of pend) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
+    return `<div><h1>Despachar</h1><div class="sub-titulo">O que precisa sair, o mais apertado primeiro. A etiqueta continua sendo impressa no Mercado Livre — o botão de imprimir aqui entra na próxima etapa.</div></div>
+    <div class="bloco filtros"><label>Buscar <input data-opf="busca" value="${esc(f.busca)}" placeholder="pedido, produto ou SKU"></label></div>
+    <div class="grade">
+      <div class="kpi"><span>A despachar</span><strong>${n(pend.length)}</strong><small>${n(pend.reduce((s, p) => s + p.unid, 0))} peça(s)</small></div>
+      <div class="kpi ${atras ? 'ruim' : ''}"><span>Prazo vencido</span><strong>${n(atras)}</strong><small>${atras ? 'despache hoje: atraso derruba a reputação' : 'nenhum atrasado'}</small></div>
+      <div class="kpi"><span>Vence em 24 h</span><strong>${n(h24)}</strong><small>de ${n(pend.length)} pedido(s)</small></div>
+      <div class="kpi"><span>Etiqueta não impressa</span><strong>${n(semEtq)}</strong><small>imprima no Mercado Livre</small></div>
+    </div>
+    <div class="grade2">
+      <div class="bloco"><h2>Pedidos</h2><div class="sub-titulo">${n(lista.length)} pedido(s).</div>
+        ${lista.slice(0, 200).map((p) => `<div class="op-card">
+          <div class="op-topo">${prazo(p)}<small>${esc(MODO[p.e.modo] || p.e.modo || 'envio a combinar')}</small></div>
+          <div class="op-itens">${(p.itens || []).map((i) => `<div><b>${n(i.qtd || 1)}&times;</b> ${esc(i.titulo || '')}<br><small>${esc(i.sku || i.id || '')}</small></div>`).join('')}</div>
+          <div class="op-pe"><small>Pedido ${esc(p.id)}${p.pack_id ? ` · pacote ${esc(p.pack_id)}` : ''} · ${(p.itens || []).length} ${(p.itens || []).length === 1 ? 'item' : 'itens'} · ${n(p.unid)} peça(s)</small>
+            <span class="pill ${p.impressa ? 'ok' : 'alerta'}">${p.impressa ? 'etiqueta impressa' : 'etiqueta não impressa'}</span></div>
+        </div>`).join('') || '<div class="vazio">Nada a despachar agora. Quando entrar uma venda, ela aparece aqui.</div>'}
+      </div>
+      <div class="bloco"><h2>Lista de separação</h2><div class="sub-titulo">Uma volta só no estoque: somado por produto.</div>
+        <div class="tabela"><table class="sem-ordem compacta"><thead><tr><th>Produto</th><th>Peças</th></tr></thead><tbody>
+        ${Object.entries(sep).sort((a, b) => b[1].q - a[1].q).map(([k, v]) => `<tr><td>${esc(v.t || '')}<br><small>${esc(k)}</small></td><td><b>${n(v.q)}</b></td></tr>`).join('') || '<tr><td colspan="2" class="vazio">Nada a separar.</td></tr>'}
+        </tbody></table></div>
+      </div>
+    </div>`;
+  },
   async painel() {
     const per = Number(window.__PF || 30);
     const [p, adsR, vd, perg, recl] = await Promise.all([api('/api/painel'), api('/api/anuncios').catch(() => ({})),
