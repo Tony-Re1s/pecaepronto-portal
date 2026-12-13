@@ -418,12 +418,12 @@ const TELAS = {
     </div>
     <div class="grade">
       <div class="kpi"><span>A despachar</span><strong>${n(pend.length)}</strong><small>${n(pend.reduce((s, p) => s + p.unid, 0))} peça(s)</small></div>
-      <div class="kpi ${atras ? 'ruim' : ''}"><span>Prazo vencido</span><strong>${n(atras)}</strong><small>${atras ? 'despache hoje: atraso derruba a reputação' : 'nenhum atrasado'}</small></div>
-      <div class="kpi"><span>Vence em 24 h</span><strong>${n(h24)}</strong><small>de ${n(pend.length)} pedido(s)</small></div>
-      <div class="kpi ${semNf ? 'ruim' : ''}"><span>Sem nota fiscal</span><strong>${n(semNf)}</strong><small>${semNf ? 'etiqueta bloqueada até emitir' : 'todas com nota'}</small></div>
-      <div class="kpi"><span>Etiqueta não impressa</span><strong>${n(semEtq)}</strong><small>${folhas ? n(folhas) + ' folha(s) no formato escolhido' : 'nenhuma pendente'}</small></div>
+      <div class="kpi ${atras ? 'ruim' : 'calmo'}"><span>Prazo vencido</span><strong>${n(atras)}</strong><small>${atras ? 'despache hoje: atraso derruba a reputação' : 'nenhum atrasado'}</small></div>
+      <div class="kpi ${h24 ? 'alerta' : 'calmo'}"><span>Vence em 24 h</span><strong>${n(h24)}</strong><small>de ${n(pend.length)} pedido(s)</small></div>
+      <div class="kpi ${semNf ? 'ruim' : 'calmo'}"><span>Sem nota fiscal</span><strong>${n(semNf)}</strong><small>${semNf ? 'etiqueta bloqueada até emitir' : 'todas com nota'}</small></div>
+      <div class="kpi ${semEtq ? 'alerta' : 'calmo'}"><span>Etiqueta não impressa</span><strong>${n(semEtq)}</strong><small>${folhas ? n(folhas) + ' folha(s) no formato escolhido' : 'nenhuma pendente'}</small></div>
     </div>
-    <div class="grade2">
+    <div class="op-grade">
       <div>
         ${lista.slice(0, 200).map((p) => { const [cor, txt] = faixa(p); return `<div class="op-card">
           <div class="op-faixa" style="background:${cor}">${txt}</div>

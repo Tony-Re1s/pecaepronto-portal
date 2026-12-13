@@ -378,7 +378,18 @@ tr.fin-hist td{background:#FAFAFA}
 .op-nf.ok{background:#dcfce7;color:#166534}
 .op-nf.falta{background:#fef3c7;color:#92400e}
 .op-card .op-pe{padding:0 16px 14px}
-.op-card .op-pe .btn{display:inline-block}
+.op-card .op-pe .btn{display:inline-flex;align-items:center;justify-content:center}
 .op-b-nf{background:#b91c1c;color:#fff;border-color:#b91c1c}
 .op-b-etq{background:#1e293b;color:#fff;border-color:#1e293b}
 .op-sep h2{background:#0f172a;color:#fff;margin:-16px -16px 0;padding:13px 16px;border-radius:12px 12px 0 0}
+
+/* Despachar: pedidos largos, separacao estreita */
+.op-grade{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+@media(max-width:1000px){.op-grade{grid-template-columns:1fr}}
+/* cartoes do topo: cada um com a sua cor, para dar para ler de longe */
+.kpi.ruim{border-top-color:#B91C1C;background:#FEF6F6}
+.kpi.ruim strong{color:#B91C1C}
+.kpi.alerta{border-top-color:#D97706;background:#FFFCF5}
+.kpi.alerta strong{color:#B45309}
+.kpi.calmo{border-top-color:#15803D}
+.kpi.calmo strong{color:#15803D}
