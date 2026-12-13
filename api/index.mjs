@@ -734,6 +734,7 @@ const PARAMS = {
   fila_escrita_ativa: { nome: 'Trava geral de escrita no Mercado Livre', tipo: 'simnao', padrao: 'nao', ajuda: '"sim" libera a fila a alterar anúncios no ML. Deixe "não" até aprovar.' },
   fila_lote_por_minuto: { nome: 'Chamadas ao ML por minuto (fila)', tipo: 'numero', min: 1, max: 120, padrao: '30', ajuda: 'Ritmo da fila de chamadas à API do ML.' },
   estoque_minimo_ativar: { nome: 'Estoque mínimo para ativar anúncio', tipo: 'numero', min: 0, max: 1000, padrao: '5', ajuda: 'Abaixo disso o anúncio fica pausado.' },
+  estoque_sync_ml: { nome: 'Mandar o estoque para o Mercado Livre sozinho', tipo: 'sim_nao', padrao: 'nao', ajuda: '"sim" faz a rodada de hora em hora enfileirar o envio do estoque. A fila ainda obedece a trava geral de escrita e a da loja: as tres precisam estar ligadas para algo sair daqui.' },
   estoque_teto: { nome: 'Máximo de unidades publicado no anúncio', tipo: 'numero', min: 0, max: 9999, padrao: '0', ajuda: 'Teto do número que vai para o Mercado Livre. O fornecedor pode ter 900 peças, mas anunciar 900 convida compra em volume que talvez não dê para atender. 0 = sem teto, manda o estoque como está.' },
   nfe_producao_liberada: { nome: 'NF-e em produção (vale de verdade)', tipo: 'simnao', padrao: 'nao', ajuda: '"não" deixa toda emissão travada em homologação (sem valor fiscal). Só ligue depois dos testes.' },
   nfe_tipo_venda: { nome: 'Emitir nota de venda', tipo: 'simnao', padrao: 'sim', ajuda: 'Liga e desliga a emissão de notas de venda.' },
@@ -855,6 +856,68 @@ async function iaTexto(prompt) {
 }
 
 // ---------- rotas ----------
+// Monta o plano de estoque e enfileira um PUT por anúncio que precisa mudar.
+// A fila (mlauth) só executa escrita com a trava geral e a da loja ligadas, então
+// enfileirar aqui não envia nada por si só.
+async function planoEstoque(ids) {
+  const minimo = Number(await cfg('estoque_minimo_ativar')) || 5;
+  const teto = Number(await cfg('estoque_teto')) || 0;
+  const linhas = await q(`
+    with anun as (
+      select i.id, i.sku, i.status, i.estoque, i.ml_user_id, split_part(i.sku,'_',1) pp
+        from ml_itens i
+       where i.ml_user_id = any($1::bigint[]) and i.status in ('active','paused')
+    )
+    select a.id, a.sku, a.status, a.estoque, a.ml_user_id::text loja, a.pp,
+           c.codigo, p.estoque_fornecedor, p.estoque_fornecedor_em
+      from anun a
+      left join pp_codigo c on c.pp = a.pp
+      left join produtos p on p.codigo = c.codigo
+     order by a.sku`, [ids]);
+  const destino = (e) => (e < minimo ? 0 : teto > 0 ? Math.min(e, teto) : e);
+  const mudar = [];
+  let iguais = 0, semCodigo = 0, semLeitura = 0;
+  for (const l of linhas) {
+    if (!l.codigo) { semCodigo++; continue; }
+    if (l.estoque_fornecedor == null) { semLeitura++; continue; }
+    const d = destino(Number(l.estoque_fornecedor)), atual = Number(l.estoque ?? 0);
+    if (d === atual) { iguais++; continue; }
+    mudar.push({ id: l.id, sku: l.sku, loja: l.loja, codigo: l.codigo, estoque_fornecedor: Number(l.estoque_fornecedor),
+      atual, destino: d, lido_em: l.estoque_fornecedor_em,
+      efeito: d === 0 ? 'pausa por falta de estoque' : atual === 0 ? 'volta a ficar ativo' : 'só muda a quantidade' });
+  }
+  return { minimo, teto, total: linhas.length, mudar, iguais, semCodigo, semLeitura };
+}
+
+async function enfileirarEstoqueMl(ids, soLoja) {
+  const p = await planoEstoque(ids);
+  const alvo = soLoja ? p.mudar.filter((m) => m.loja === soLoja) : p.mudar;
+  let criados = 0, jaNaFila = 0;
+  for (const m of alvo) {
+    // não duplica: se já existe job pendente de estoque para este anúncio, deixa quieto
+    const [ja] = await q(`select 1 from ml_jobs where tipo='estoque' and referencia=$1 and status in ('pendente','executando') limit 1`, [String(m.id)]);
+    if (ja) { jaNaFila++; continue; }
+    await q(`insert into ml_jobs (tipo, referencia, metodo, caminho, corpo, status, ml_user_id)
+             values ('estoque', $1, 'PUT', $2, $3::jsonb, 'pendente', $4::bigint)`,
+      [String(m.id), '/items/' + m.id, JSON.stringify({ available_quantity: m.destino }), m.loja]);
+    criados++;
+  }
+  return { ok: true, criados, ja_na_fila: jaNaFila, mudancas: alvo.length,
+    pausar: alvo.filter((m) => m.destino === 0).length, reativar: alvo.filter((m) => m.atual === 0 && m.destino > 0).length };
+}
+
+// Rodada automática: lê o estoque do fornecedor e, se o parâmetro estiver ligado, enfileira o envio.
+async function estoqueAuto() {
+  const ligado = (await cfg('estoque_sync_ml')) === 'sim';
+  const donos = (await q(`select distinct dono_id::text d from fornecedores where api_tipo='vtex' and api_base is not null`)).map((x) => x.d);
+  if (!donos.length) return { ok: true, aviso: 'nenhum fornecedor com fonte configurada' };
+  const leitura = await consultarEstoqueFornecedor(donos, null, 0);
+  if (!ligado) return { ok: true, leitura, envio: 'desligado no Admin' };
+  const lojas = (await q(`select ml_user_id::text m from lojas where desconectada_em is null`)).map((x) => x.m);
+  const envio = await enfileirarEstoqueMl(lojas, null);
+  return { ok: true, leitura, envio };
+}
+
 // ===== Estoque do fornecedor pela loja VTEX =====
 // Caminho escolhido em 11/12: a busca pública de catálogo devolve só uma estimativa de estoque
 // (a VTEX arredonda por ordem de grandeza desde set/2024), então a quantidade real sai da
@@ -2217,6 +2280,13 @@ Responda só com o texto da resposta.`;
       mudancas: mudar.slice(0, 500),
       sem_codigo: [...new Set(semCodigo.map((l) => l.pp || String(l.sku).split('_')[0]))].slice(0, 40) };
   },
+  // ---------- estoque -> Mercado Livre: enfileira o envio (a fila so executa com as travas ligadas) ----------
+  async 'POST /api/estoque/aplicar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 5);
+    if (!ids.length) return { erro: 'Só o dono ou um sócio pode mandar estoque para o Mercado Livre.' };
+    return enfileirarEstoqueMl(ids, b.loja ? String(b.loja) : null);
+  },
   async 'POST /api/estoque/consultar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
     const donos = await donosDo(u.uid, 3);
@@ -3033,6 +3103,15 @@ export default {
           && crypto.timingSafeEqual(Buffer.from(vinda), Buffer.from(chave));
         if (!req.headers.get('x-neon-trigger-invocation-id') && !iguais) return json(req, { erro: 'nao autorizado' }, 401);
         return json(req, await dfeAuto());
+      }
+      if (url.pathname === '/interno/estoque') {
+        // Mesma proteção da rota do DFe: só o agendador do Neon ou quem tem a chave de admin.
+        const chave = await seg('admin_key');
+        const vinda = req.headers.get('x-admin-key') || '';
+        const iguais = chave && vinda.length === chave.length && vinda.length > 0
+          && crypto.timingSafeEqual(Buffer.from(vinda), Buffer.from(chave));
+        if (!req.headers.get('x-neon-trigger-invocation-id') && !iguais) return json(req, { erro: 'nao autorizado' }, 401);
+        return json(req, await estoqueAuto());
       }
       const rota = ROTAS[`${req.method} ${url.pathname}`];
       if (!rota) return json(req, { ok: true, servico: 'Portal Peça & Pronto — API' });
