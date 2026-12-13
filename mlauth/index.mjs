@@ -511,6 +511,9 @@ async function worker() {
     if (r.ok && j.tipo === 'consulta' && syncOk.includes(String(j.ml_user_id))) { try { await gravarRaioX(j, JSON.parse(txt)); } catch (e) { console.error('raiox', e.message); } }
     // estoque enviado: anota no portal o que o ML passou a ter, para a previa nao repetir o envio.
     // available_quantity 0 pausa o anuncio no ML (substatus out_of_stock) e um valor > 0 o reativa.
+    if (r.ok && j.tipo === 'ativar' && j.referencia) {
+      await sql`update ml_itens set status='active', sub_status=null, sincronizado_em=now() where id=${j.referencia}`;
+    }
     if (r.ok && j.tipo === 'estoque' && j.referencia) {
       const qt = Number((j.corpo || {}).available_quantity ?? 0);
       await sql`update ml_itens set estoque=${qt}, status=${qt > 0 ? 'active' : 'paused'}, sincronizado_em=now() where id=${j.referencia}`;
