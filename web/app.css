@@ -397,3 +397,10 @@ tr.fin-hist td{background:#FAFAFA}
 .op-card .perg-texto{margin:9px 0 0;font-size:15px;line-height:1.45}
 .op-prazo{margin-top:6px;font-size:13.5px;color:#334155}
 .op-prazo small{color:var(--suave)}
+
+/* Fornecedores: fonte e consulta na mesma linha, botões menores */
+.btn.peq{height:32px;padding:0 11px;font-size:13px}
+.forn-linha{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.forn-linha .forn-base{height:32px;border:1px solid #D1D5DB;border-radius:8px;padding:0 10px;font-size:13px;min-width:200px}
+.forn-ult{min-width:120px;line-height:1.35}
+.forn-ult .suave{color:var(--suave)}
