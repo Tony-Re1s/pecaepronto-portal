@@ -489,10 +489,16 @@ const TELAS = {
       <div class="kpi ${s.pausar ? 'ruim' : 'calmo'}"><span>Seriam pausados</span><strong>${n(s.pausar)}</strong><small>estoque abaixo de ${n(r.minimo)}</small></div>
       <div class="kpi calmo"><span>Voltariam a ficar ativos</span><strong>${n(s.reativar)}</strong><small>estavam zerados e têm estoque</small></div>
       <div class="kpi"><span>Já estão certos</span><strong>${n(s.iguais)}</strong><small>nada a fazer</small></div>
+      <div class="kpi"><span>Pausados à mão</span><strong>${n(s.travados)}</strong><small>trava: o estoque não reativa</small></div>
       <div class="kpi ${s.sem_codigo ? 'ruim' : ''}"><span>Sem código do fornecedor</span><strong>${n(s.sem_codigo)}</strong><small>ficam de fora: o portal não sabe o estoque</small></div>
       <div class="kpi ${s.sem_leitura ? 'alerta' : ''}"><span>Sem leitura de estoque</span><strong>${n(s.sem_leitura)}</strong><small>código ligado, mas nunca consultado</small></div>
     </div>
     ${s.sem_codigo ? `<div class="aviso">Estes códigos PP não têm produto do fornecedor vinculado, então o estoque deles não é conhecido e eles não entram na sincronização: <b>${(r.sem_codigo || []).map(esc).join(', ')}</b>. Para incluí-los, vincule o código CenterParts em Produtos e fornecedores.</div>` : ''}
+    ${s.travados ? `<div class="bloco"><h2>Largada: ativar os pausados à mão</h2>
+      <div class="sub-titulo"><b>${n(s.travados)} anúncio(s)</b> estão pausados à mão, e por isso o estoque <b>não mexe neles</b> — nem para ativar. Essa é a trava: o que foi pausado por você só volta por você.
+      Este botão é a largada: ativa de uma vez os que têm estoque suficiente. Daí em diante o automático só atualiza a quantidade e só pausa e reativa o que ele mesmo pausou.</div>
+      <div class="acoes"><button class="btn" data-acao="estoque-largada">Ativar os pausados à mão que têm estoque</button></div>
+      <div id="mlargada"></div></div>` : ''}
     <div class="bloco"><div class="acoes">
       <button class="btn primario" data-acao="estoque-aplicar">Mandar estas mudanças para a fila (${n(s.mudam)})</button>
       <span class="suave">A fila só executa com a trava geral de escrita e a da loja ligadas. Sem isso, os envios ficam marcados como bloqueados.</span></div>
@@ -2916,6 +2922,12 @@ document.addEventListener('click', async (ev) => {
   if (a === 'sync') { b.disabled = true; const r = await api('/api/sync', { method: 'POST', body: JSON.stringify({ loja: b.dataset.loja }) }); if (r.erro) { alert(r.erro); b.disabled = false; return; } b.textContent = 'Na fila…'; }
   if (a === 'sugerir') { b.disabled = true; b.textContent = 'Pensando…'; const r = await api('/api/perguntas/sugerir', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) });
     b.disabled = false; b.textContent = 'Nova sugestão da IA'; if (r.erro) return msg('mresp-' + b.dataset.id, r.erro); document.getElementById('resp-' + b.dataset.id).value = r.sugestao; }
+  if (a === 'estoque-largada') { b.disabled = true;
+    const r = await api('/api/estoque/ativar-pausados', { method: 'POST', body: JSON.stringify({}) });
+    b.disabled = false;
+    if (r.erro) { msg('mlargada', r.erro, false); return; }
+    msg('mlargada', `${n(r.criados)} ativação(ões) na fila` + (r.ja_na_fila ? ` · ${n(r.ja_na_fila)} já esperavam` : '') + (r.sem_estoque_suficiente ? ` · ${n(r.sem_estoque_suficiente)} ficaram de fora por terem menos de ${n(r.minimo)} no fornecedor` : '') + '. A fila só executa com as travas de escrita ligadas.', true);
+    return; }
   if (a === 'estoque-aplicar') { b.disabled = true;
     const r = await api('/api/estoque/aplicar', { method: 'POST', body: JSON.stringify({}) });
     b.disabled = false;
