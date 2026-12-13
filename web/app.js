@@ -500,6 +500,12 @@ const TELAS = {
       Esta lista some conforme os anúncios vão sendo ativados.</div>
       <div class="acoes"><button class="btn primario" data-acao="estoque-largada">Ativar os ${n(s.esperando_podem)} que já têm estoque</button></div>
       <div id="mlargada"></div></div>` : ''}
+    <div class="bloco"><h2>Fotos do fornecedor</h2>
+      <div class="sub-titulo">O fornecedor troca o endereço da foto quando atualiza o produto, e o anúncio fica com a foto quebrada: o Mercado Livre pausa o anúncio ou ele segue ativo só com a capa.
+      Esta ação relê os endereços atuais no catálogo do fornecedor e reenvia a lista de fotos de quem mudou. A capa continua sendo a nossa arte.</div>
+      <div class="acoes"><button class="btn" data-acao="fotos-conferir">Conferir as fotos</button>
+      <button class="btn primario" data-acao="fotos-aplicar">Mandar as fotos para a fila</button></div>
+      <div id="mfotos"></div></div>
     <div class="bloco"><div class="acoes">
       <button class="btn primario" data-acao="estoque-aplicar">Mandar estas mudanças para a fila (${n(s.mudam)})</button>
       <span class="suave">A fila só executa com a trava geral de escrita e a da loja ligadas. Sem isso, os envios ficam marcados como bloqueados.</span></div>
@@ -2928,6 +2934,22 @@ document.addEventListener('click', async (ev) => {
     b.disabled = false;
     if (r.erro) { msg('mlargada', r.erro, false); return; }
     msg('mlargada', `${n(r.criados)} ativação(ões) na fila` + (r.ja_na_fila ? ` · ${n(r.ja_na_fila)} já esperavam` : '') + (r.sem_estoque_ainda ? ` · ${n(r.sem_estoque_ainda)} continuam na lista, esperando o fornecedor repor` : '') + '. A fila só executa com as travas de escrita ligadas.', true);
+    return; }
+  if (a === 'fotos-conferir') { b.disabled = true;
+    msg('mfotos', 'Lendo o catálogo do fornecedor. Isto demora um pouco.', true);
+    const r = await api('/api/estoque/fotos');
+    b.disabled = false;
+    if (r.erro) { msg('mfotos', r.erro, false); return; }
+    msg('mfotos', r.mudar.length
+      ? `${n(r.mudar.length)} anúncio(s) com foto desatualizada, em ${n(r.codigos)} código(s) lido(s)` + (r.sem_resposta ? ` · ${n(r.sem_resposta)} código(s) sem foto no catálogo` : '') + '. Use "Mandar as fotos para a fila" para corrigir.'
+      : `Nenhuma foto desatualizada em ${n(r.codigos)} código(s) lido(s).`, true);
+    return; }
+  if (a === 'fotos-aplicar') { b.disabled = true;
+    msg('mfotos', 'Lendo o catálogo do fornecedor e montando os envios. Isto demora um pouco.', true);
+    const r = await api('/api/estoque/fotos', { method: 'POST', body: JSON.stringify({}) });
+    b.disabled = false;
+    if (r.erro) { msg('mfotos', r.erro, false); return; }
+    msg('mfotos', `${n(r.criados)} envio(s) de foto na fila` + (r.ja_na_fila ? ` · ${n(r.ja_na_fila)} já estavam esperando` : '') + (r.sem_resposta ? ` · ${n(r.sem_resposta)} código(s) sem foto no catálogo` : '') + '. Acompanhe em Conta › Fila e histórico.', true);
     return; }
   if (a === 'estoque-aplicar') { b.disabled = true;
     const r = await api('/api/estoque/aplicar', { method: 'POST', body: JSON.stringify({}) });
