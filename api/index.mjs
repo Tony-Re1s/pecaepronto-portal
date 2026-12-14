@@ -1877,7 +1877,21 @@ const ROTAS = {
       } else estoque = 'loja sem estoque vinculado';
     }
     if (status === 'autorizada' && b.pedido) await q(`update ml_pedidos set dados = dados - 'faturamento' where id::text=$1`, [String(b.pedido)]).catch(() => {});
-    return { id: String(reg.id), status, numero, serie, chave, cStat, xMotivo, protocolo: nProt, ambiente: amb, estoque };
+    // nota de venda autorizada em produção: anexa o XML ao pedido no Mercado Livre (só retirada/envio próprio; drop_off, cross_docking e Full não aceitam este envio)
+    let enviadaML = null;
+    if (status === 'autorizada' && b.pedido && amb === 1 && tipo === 'venda') {
+      const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_modo modo, p.dados->'envio'->>'modo' modo2 from ml_pedidos p where p.id::text=$1`, [String(b.pedido)]);
+      if (pd) {
+        const modo = String(pd.modo || pd.modo2 || '');
+        if (['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'].includes(modo)) enviadaML = 'não enviada: este tipo de envio (' + modo + ') não aceita anexo por este caminho';
+        else {
+          await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) select 'nf_ml',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
+            where not exists (select 1 from ml_jobs where tipo='nf_ml' and referencia=$1 and status in ('pendente','executando','ok'))`, [String(b.pedido), `/packs/${pd.pack || b.pedido}/fiscal_documents`, JSON.stringify({ nfe_id: String(reg.id) }), pd.loja, u.uid]);
+          enviadaML = 'na fila para enviar ao Mercado Livre';
+        }
+      }
+    }
+    return { id: String(reg.id), status, numero, serie, chave, cStat, xMotivo, protocolo: nProt, ambiente: amb, estoque, enviada_ml: enviadaML };
   },
   async 'POST /api/nfe/cancelar'(u, url, req) {
     const b = await req.json();

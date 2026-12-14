@@ -519,8 +519,19 @@ async function worker() {
     }
     const init = { method: j.metodo, headers: { authorization: 'Bearer ' + t.access_token, 'content-type': 'application/json' } };
     if (j.corpo && j.metodo !== 'GET') init.body = typeof j.corpo === 'string' ? j.corpo : JSON.stringify(j.corpo);
+    // nota fiscal de venda: anexa o XML autorizado (nfeProc) ao pedido, em multipart (docs: /packs/{pack_id}/fiscal_documents)
+    if (j.tipo === 'nf_ml') {
+      const [nf] = await sql`select xml_enviado, xml_retorno, status from nfe where id=${(j.corpo || {}).nfe_id}::bigint`;
+      const NSF = 'http://www.portalfiscal.inf.br/nfe';
+      const prot = ((nf && nf.xml_retorno || '').match(/<protNFe[\s\S]*?<\/protNFe>/) || [])[0] || '';
+      if (!nf || nf.status !== 'autorizada' || !prot) { await sql`update ml_jobs set status='erro', resposta='nota não autorizada ou sem protocolo', concluido_em=now() where id=${j.id}`; erro++; continue; }
+      const proc = `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="${NSF}" versao="4.00">${nf.xml_enviado}${prot.replace(/^<protNFe(?![^>]*xmlns=)/, `<protNFe xmlns="${NSF}"`)}</nfeProc>`;
+      const fd = new FormData(); fd.append('fiscal_document', new Blob([proc], { type: 'application/xml' }), 'nota_fiscal.xml');
+      init.headers = { authorization: 'Bearer ' + t.access_token }; init.body = fd;
+    }
     const r = await fetch('https://api.mercadolibre.com' + j.caminho, init);
     const txt = await r.text();
+    if (r.ok && j.tipo === 'nf_ml' && j.referencia) await sql`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('nf_ml', jsonb_build_object('em', now(), 'nfe_id', ${String((j.corpo || {}).nfe_id)}::text)) where id=${j.referencia}::bigint`;
     if (r.status === 429) {
       const n = Number(j.tentativas || 0) + 1;
       await sql`update ml_jobs set status='pendente', tentativas=${n}, tentar_apos=now()+make_interval(secs=>${Math.min(3600, 30 * 2 ** n + Math.floor(Math.random() * 30))}), http_status=429 where id=${j.id}`;
