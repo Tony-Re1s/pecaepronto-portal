@@ -453,6 +453,15 @@ async function posSync(j, d) {
 async function agendarSync() {
   const lojas = await lojasSync();
   if (!lojas.length) return;
+  // mensagens do comprador: lê sozinho os pedidos pagos recentes que ainda não foram lidos ou cuja leitura tem mais de 1 hora (sem depender de clique nem de regravar a venda)
+  try {
+    const pend = await q(`select p.id::text id, p.pack_id::text pack, p.ml_user_id::text ml from ml_pedidos p
+      where p.ml_user_id::text = any($1::text[]) and p.status='paid' and p.criado > now() - interval '15 days' and coalesce(p.envio_status,'') <> 'delivered'
+        and (not (coalesce(p.dados,'{}'::jsonb) ? 'mensagens') or (p.dados->'mensagens'->>'lido_em')::timestamptz < now() - interval '1 hour')
+        and not exists (select 1 from ml_jobs j where j.tipo='sync_msgs' and j.referencia=p.id::text and (j.status in ('pendente','executando') or j.criado_em > now() - interval '10 minutes'))
+      order by p.criado desc limit 20`, ['{' + lojas.join(',') + '}']);
+    for (const r of pend) await enfileirar('sync_msgs', r.ml, `/messages/packs/${r.pack || r.id}/sellers/${r.ml}?tag=post_sale&mark_as_read=false&limit=50`, r.id);
+  } catch (e) { console.error('agendar mensagens', e.message); }
   const ev = await q(`select id, topico, recurso, user_id from ml_eventos where not coalesce(processado,false) and user_id::text = any($1::text[]) order by id limit 200`, ['{' + lojas.join(',') + '}']);
   for (const e of ev) {
     const r = String(e.recurso || ''), ml = e.user_id;
