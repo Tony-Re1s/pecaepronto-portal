@@ -564,7 +564,7 @@ const TELAS = {
     const atras = pend.filter((p) => p.atrasado).length;
     const h24 = pend.filter((p) => !p.atrasado && p.horas != null && p.horas >= 0 && p.horas < 24).length;
     const semSync = pend.filter((p) => p.semEnvio || p.velho).length;
-    const semNf = pend.filter((p) => !p.nf).length, semEtq = pend.filter((p) => !p.impressa).length;
+    const semNf = pend.filter((p) => !p.nf).length, semEtq = pend.filter((p) => !p.retirada && !p.impressa).length;
     const folhas = f.fmt === 'a4tres' ? Math.ceil(semEtq / 3) : semEtq;
     // faixa de prazo no topo do cartao, como no mock: cor + frase em palavras
     const ate = (p) => (p.pz ? ` — despachar até ${dt(p.pz)}` : '');
