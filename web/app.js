@@ -547,7 +547,8 @@ const TELAS = {
       const noPrazoML = e.sla === 'on_time';
       const horas = pz ? (pz - Date.now()) / 36e5 : null;
       const atrasado = horas != null && horas < 0 && !naoLiberado && !noPrazoML && !velho;
-      return { ...p, e, c, pz, horas, atrasado, velho, naoLiberado, noPrazoML, semEnvio: !e.status,
+      const retirada = (p.tags || []).includes('no_shipping');
+      return { ...p, e, c, pz, horas, atrasado, velho, naoLiberado, noPrazoML, retirada, semEnvio: !e.status && !retirada,
         impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: p.nf || null }; });
     const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
     const ordenados = pend.slice().sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
@@ -563,6 +564,7 @@ const TELAS = {
     const ate = (p) => (p.pz ? ` — despachar até ${dt(p.pz)}` : '');
     const faixa = (p) => { const r = faixaBase(p); return [r[0], r[1] + (p.e.enviado_em ? '' : ate(p))]; };
     const faixaBase = (p) => { if (p.e.enviado_em) return ['#15803d', 'DESPACHADO — o Mercado Livre avisou'];
+      if (p.retirada) return ['#0f766e', 'RETIRADA — o comprador busca com você (sem envio)'];
       if (p.semEnvio) return ['#475569', 'ENVIO AINDA NÃO SINCRONIZADO — confira no Mercado Livre'];
       if (p.naoLiberado) return ['#475569', 'O MERCADO LIVRE AINDA NÃO LIBEROU ESTE ENVIO'];
       if (p.horas == null) return ['#475569', 'SEM PRAZO INFORMADO'];
