@@ -127,7 +127,14 @@ async function enfileirar(tipo, ml, caminho, ref = null) {
     where not exists (select 1 from ml_jobs where caminho=${caminho} and ml_user_id=${ml} and status in ('pendente','executando'))`;
 }
 const skuDe = (it) => it.seller_custom_field || ((it.attributes || []).find((a) => a.id === 'SELLER_SKU') || {}).value_name || null;
+async function gravarDescricao(j, texto) {
+  const m = /^\/items\/(MLB\d+)\/description/.exec(j.caminho || ''); if (!m) return;
+  const t = String(texto || '');
+  await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('descricao_tam', $3::int, 'descricao_em', now(), 'desc_brinde', $4::boolean, 'desc_codfab', $5::boolean)) where id=$1 and ml_user_id=$2::bigint`,
+    [m[1], String(j.ml_user_id), t.length, /brinde/i.test(t), /c[oó]digo do fabricante/i.test(t)]);
+}
 async function gravarRaioX(j, d) {
+  if (j.referencia === 'descricao' && d && typeof d === 'object') await gravarDescricao(j, d.plain_text ?? d.text ?? '');
   if (j.referencia === 'item' && d && d.id && String(d.seller_id) === String(j.ml_user_id)) {
     await gravarItens(j.ml_user_id, [d]);
     await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('item_em', now())) where id=$1 and ml_user_id=$2::bigint`, [d.id, String(j.ml_user_id)]);
@@ -522,7 +529,10 @@ async function worker() {
     }
     if (r.ok && j.tipo === 'responder' && j.referencia) { await sql`update ml_perguntas set status='ANSWERED', respondida=now() where id=${j.referencia}::bigint`; await enfileirar('sync_pergunta', j.ml_user_id, '/questions/' + j.referencia + '?api_version=4'); }
     if (r.ok && j.tipo === 'importar_empresa') { try { await importarEmpresa(j.ml_user_id, JSON.parse(txt)); extra = '\n--empresa importada'; } catch (e) { console.error('importar', e); extra = '\n--falha ao importar empresa'; } }
-    const semDado = !r.ok && r.status === 404 && (j.tipo === 'sync_performance' || j.tipo === 'sync_moderacao');
+    // 404 na leitura da descrição = o anúncio não tem descrição: grava tamanho 0 (não repete a chamada)
+    const semDesc = !r.ok && r.status === 404 && j.tipo === 'consulta' && j.referencia === 'descricao';
+    if (semDesc && syncOk.includes(String(j.ml_user_id))) { try { await gravarDescricao(j, ''); } catch (e) { console.error('desc', e.message); } }
+    const semDado = semDesc || (!r.ok && r.status === 404 && (j.tipo === 'sync_performance' || j.tipo === 'sync_moderacao'));
     if (semDado && j.tipo === 'sync_performance') await q(`insert into ml_itens_qualidade (item_id, ml_user_id, perf_em, perf_404) values ($1,$2,now(),true) on conflict (item_id) do update set perf_em=now(), perf_404=true`, [j.referencia, j.ml_user_id]);
     if (semDado && j.tipo === 'sync_moderacao') await q(`insert into ml_itens_qualidade (item_id, ml_user_id, mod_em) values ($1,$2,now()) on conflict (item_id) do update set mod_em=now()`, [j.referencia, j.ml_user_id]);
     await sql`update ml_jobs set status=${r.ok || semDado ? 'ok' : 'erro'}, http_status=${r.status}, resposta=${(j.tipo.startsWith('sync_') && r.ok ? extra.trim() : txt + extra).slice(0, 200000)}, concluido_em=now() where id=${j.id}`;
