@@ -1828,6 +1828,9 @@ const ROTAS = {
     if (tipo === 'venda' && b.pedido) {
       const [ja] = await q(`select numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') and empresa_id=$2`, [String(b.pedido), emp.id]);
       if (ja && !b.forcar) return { erro: `O pedido ${b.pedido} já tem a nota ${ja.numero}.`, duplicada: true };
+      // nota que ficou em "erro" (conexão caiu) pode ter sido autorizada na SEFAZ sem o portal saber: emitir outra duplicaria a venda. Não passa nem com "forçar"; resolve com "Consultar na SEFAZ".
+      const [pend] = await q(`select numero, serie from nfe where pedido_id=$1 and tipo='venda' and status='erro' and ambiente=$2 and empresa_id=$3 order by id desc limit 1`, [String(b.pedido), amb, emp.id]);
+      if (pend) return { erro: `O pedido ${b.pedido} tem a nota ${pend.serie}/${pend.numero} em erro (sem resposta da SEFAZ). Ela pode ter sido autorizada. Consulte na SEFAZ (botão na lista de notas) antes de emitir de novo.`, pendente_consulta: true };
     }
     // série e número
     const usoSerie = tipo === 'devolucao' || tipo === 'devolucao_fornecedor' ? 'devolucao' : tipo === 'avulsa' ? 'avulsa' : 'venda';
@@ -1911,7 +1914,7 @@ const ROTAS = {
     const prot = (ret.match(/<protNFe[\s\S]*?<\/protNFe>/) || [''])[0];
     const cStat = tagXml(ret, 'cStat'), xMotivo = tagXml(ret, 'xMotivo');
     const cStatProt = tagXml(prot, 'cStat'), nProt = tagXml(prot, 'nProt');
-    if (cStat === '217') return { situacao: 'nao_consta', cStat, xMotivo, numero: n.numero, serie: n.serie, mensagem: `A SEFAZ não tem a nota ${n.serie}/${n.numero}: ela não foi autorizada. O número fica sem uso (use Inutilizar para fechá-lo) e a próxima emissão pega o número seguinte.` };
+    if (cStat === '217') { await q(`update nfe set status='nao_enviada', cstat='217', xmotivo=$1 where id=$2`, [xMotivo, n.id]); return { situacao: 'nao_consta', cStat, xMotivo, numero: n.numero, serie: n.serie, mensagem: `A SEFAZ não tem a nota ${n.serie}/${n.numero}: ela não foi autorizada. O número fica sem uso (use Inutilizar para fechá-lo) e a próxima emissão pega o número seguinte.` }; }
     if (cStat === '100' && cStatProt === '100' && nProt) {
       await q('update nfe set status=$1, cstat=$2, xmotivo=$3, protocolo=$4, xml_retorno=$5 where id=$6', ['autorizada', '100', xMotivo, nProt, r.corpo.slice(0, 20000), n.id]);
       let estoque = null, enviadaML = null;
