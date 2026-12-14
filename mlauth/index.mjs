@@ -328,6 +328,25 @@ async function posSync(j, d) {
     return 'pedidos ' + n + '/' + tot;
   }
   if (j.tipo === 'sync_pedido') { await avisosPedidos(ml, [d]); return 'pedidos ' + await gravarPedidos(ml, [d]); }
+  // dados do comprador para a NF-e: 1) /orders/{id} dá o billing_info.id; 2) /orders/billing-info/MLB/{id} dá nome, documento e endereço.
+  // O resultado fica em ml_pedidos.dados.faturamento só até a tela ler (a API apaga) e nunca no texto do job.
+  if (j.tipo === 'sync_fat_pedido') {
+    const bid = d && d.buyer && d.buyer.billing_info && d.buyer.billing_info.id;
+    if (!bid) return 'pedido sem billing_info';
+    await enfileirar('sync_fat_comprador', ml, '/orders/billing-info/MLB/' + bid, j.referencia);
+    return 'billing_info localizado';
+  }
+  if (j.tipo === 'sync_fat_comprador') {
+    const bi = (d && d.buyer && d.buyer.billing_info) || {}, id = bi.identification || {}, ad = bi.address || {}, tx = bi.taxes || {};
+    const doc = String(id.number || '').replace(/\D/g, '');
+    if (!doc || !j.referencia) return 'sem documento';
+    const uf = String((ad.state && (ad.state.code || ad.state.name)) || '').slice(-2).toUpperCase();
+    const contrib = /^contribuinte$/i.test(String((tx.taxpayer_type && tx.taxpayer_type.description) || ''));
+    const dest = { doc, xNome: String(bi.name || '').slice(0, 60), ie: contrib ? String((tx.inscriptions && tx.inscriptions.state_registration) || '').replace(/\D/g, '') : '', email: '',
+      end: { CEP: String(ad.zip_code || '').replace(/\D/g, ''), xLgr: String(ad.street_name || '').slice(0, 60), nro: String(ad.street_number || 'SN').slice(0, 60), xCpl: '', xBairro: String(ad.neighborhood || '').slice(0, 60), xMun: String(ad.city_name || '').slice(0, 60), UF: uf, cMun: '' } };
+    await q(`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('faturamento', $1::jsonb) where id=$2::bigint`, [JSON.stringify(dest), j.referencia]);
+    return 'dados do comprador gravados para a nota (' + (id.type || '') + ')';
+  }
   if (j.tipo === 'sync_envio_det') {
     // detalhe do envio para a tela de Expedição: situação, prazo de despacho, modo, etiqueta e rastreio (só leitura)
     const so = d.shipping_option || {}, lt = d.lead_time || {}, h = d.status_history || {};

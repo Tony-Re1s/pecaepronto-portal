@@ -1459,7 +1459,16 @@ const ROTAS = {
       itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: pr?.cfop || regrasV.venda.dentro, csosn: pr?.csosn || '', cest: pr?.cest || '', qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm, falta_cfop: !pr?.cfop });
     }
     const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
-    return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null };
+    // dados do comprador para a nota (billing_info do ML): a fila busca e grava em dados.faturamento; aqui lemos uma vez e apagamos do banco
+    const [fat] = await q(`select dados->'faturamento' f from ml_pedidos where id=$1::bigint`, [p.id]);
+    let dest = fat?.f || null, aguardando = false;
+    if (dest) await q(`update ml_pedidos set dados = dados - 'faturamento' where id=$1::bigint`, [p.id]);
+    else {
+      aguardando = true;
+      await q(`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, referencia, status) select 'sync_fat_pedido','GET',$1,$2::bigint,$3,'pendente'
+        where not exists (select 1 from ml_jobs where tipo in ('sync_fat_pedido','sync_fat_comprador') and referencia=$3 and status in ('pendente','executando'))`, ['/orders/' + p.id, p.loja, p.id]);
+    }
+    return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null, dest, aguardando };
   },
   // ---------- financeiro: contas a pagar e a receber, contas (bancos/caixas), transferências, conciliação e fluxo de caixa ----------
   async 'GET /api/financeiro'(u, url) {
@@ -1728,8 +1737,8 @@ const ROTAS = {
     const tipo = ['venda', 'devolucao', 'devolucao_fornecedor', 'avulsa'].includes(b.tipo) ? b.tipo : null;
     if (!tipo) return { erro: 'Tipo de nota inválido.' };
     if (!(await liberadoNf('nfe_tipo_' + tipo))) return { erro: `A emissão de nota de ${{ devolucao: 'devolução', devolucao_fornecedor: 'devolução ao fornecedor' }[tipo] || tipo} está desligada no Admin.` };
-    const amb = Number(b.ambiente) === 1 ? 1 : 2;
-    if (amb === 1 && !(await liberadoNf('nfe_producao_liberada'))) return { erro: 'Produção travada: as notas só saem em homologação até liberarem no Admin.' };
+    // o ambiente vem só do Admin (nfe_producao_liberada): liberado = produção, travado = homologação; a tela não escolhe
+    const amb = (await liberadoNf('nfe_producao_liberada')) ? 1 : 2;
     // quem pode emitir: dono/sócio da empresa ou gerente de uma loja ligada a ela
     const [perm] = await q(`select 1 ok from empresas e where e.id=$1 and (e.dono_id=$2 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$2 and a.papel in ('dono','socio','gerente')))`, [b.empresa, u.uid]);
     if (!perm) return { erro: 'Você não pode emitir nota por esta empresa.' };
