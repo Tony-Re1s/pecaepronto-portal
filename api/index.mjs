@@ -905,6 +905,52 @@ async function planoEstoque(ids) {
   return { minimo, teto, total: linhas.length, mudar, iguais, semCodigo, semLeitura, travados, esperando };
 }
 
+// Descrição de anúncio (texto simples, sem emoji) montada só com o que já está no título e na ficha do próprio anúncio.
+function montarDescricao(titulo, marca) {
+  const t = String(titulo || '').replace(/\s+/g, ' ').trim();
+  const tipos = [
+    [/^Borracha \(guarnição\) Para Carroceria \/ Coluna Da Porta (.+)$/i, 'Borracha de vedação (guarnição) da carroceria / coluna da porta'],
+    [/^Borracha \(guarnição\) De Vedação Da Tampa Do Porta-malas (.+)$/i, 'Borracha de vedação (guarnição) da tampa do porta-malas'],
+    [/^Borracha \(guarnição\) De Vedação Do Capô E Tampa Traseira \(porta-malas\) (.+)$/i, 'Borracha de vedação (guarnição) do capô e da tampa traseira (porta-malas)'],
+  ];
+  let peca = null, r = null;
+  for (const [re, nome] of tipos) { const m = re.exec(t); if (m) { peca = nome; r = m[1]; break; } }
+  if (!peca) return null;
+  const lm = /\s+(Centerflex(?:\s+Premium)?)$/i.exec(r);
+  const premium = !!lm && /premium/i.test(lm[1]);
+  if (lm) r = r.slice(0, lm.index);
+  const sm = /\s+(\d+(?:,\d+)?)\s?m$/i.exec(r);
+  if (!sm) return null;
+  const comprimento = sm[1];
+  r = r.slice(0, sm.index);
+  // último bloco de anos seguidos; o que vem antes é o veículo, o que vem depois é o perfil
+  const re = /((?:\s(?:19|20)\d{2})+)(?=\s|$)/g; let ult = null, x;
+  while ((x = re.exec(r))) ult = x;
+  if (!ult) return null;
+  const anos = ult[1].trim().split(/\s+/);
+  let veic = r.slice(0, ult.index).trim(), cauda = r.slice(ult.index + ult[0].length).trim();
+  let portas = null;
+  for (const campo of ['veic', 'cauda']) {
+    const s = campo === 'veic' ? veic : cauda; const pm = /(?:^|\s)([24])p(?=\s|$)/.exec(s);
+    if (pm) { portas = pm[1]; const n = (s.slice(0, pm.index) + ' ' + s.slice(pm.index + pm[0].length)).replace(/\s+/g, ' ').trim(); if (campo === 'veic') veic = n; else cauda = n; }
+  }
+  if (!veic) return null;
+  const lista = anos.length === 1 ? anos[0] : anos.slice(0, -1).join(', ') + ' e ' + anos[anos.length - 1];
+  const faixa = anos.length === 1 ? anos[0] : `${anos[0]} a ${anos[anos.length - 1]}`;
+  const L = [];
+  L.push(`${peca} para ${veic}${portas ? ', ' + portas + ' portas' : ''}, anos ${faixa}.`, '');
+  L.push('PARA QUAL VEÍCULO', `- Veículo e versões: ${veic}`);
+  if (portas) L.push(`- Portas: ${portas} portas`);
+  L.push(`- Anos: ${lista}`, '');
+  L.push('SOBRE A PEÇA', `- Peça: ${peca}`, `- Marca: ${marca || 'Centerflex'}`);
+  if (premium) L.push('- Linha: Premium');
+  if (cauda) L.push(`- Modelo / perfil: ${cauda}`);
+  L.push(`- Comprimento: ${comprimento} m`, '- Material: borracha', '- Quantidade: 1 unidade', '- Produto novo, fabricado no Brasil', '- Garantia de fábrica: 90 dias', '');
+  L.push('BRINDE', 'Acompanha 1 frasco de fluido limpador de para-brisa multiuso de 100 ml.', '');
+  L.push('COMPATIBILIDADE', 'Confira na tabela de compatibilidade do anúncio se a peça serve no seu veículo. Em caso de dúvida, envie uma pergunta informando modelo, ano e número de portas.');
+  return L.join('\n');
+}
+
 async function enfileirarEstoqueMl(ids, soLoja) {
   const p = await planoEstoque(ids);
   const alvo = soLoja ? p.mudar.filter((m) => m.loja === soLoja) : p.mudar;
@@ -2394,6 +2440,41 @@ Responda só com o texto da resposta.`;
     const ids = await idsNivel(u, 5);
     if (!ids.length) return { erro: 'Só o dono ou um sócio pode ativar anúncios.' };
     return { ok: true, ...(await enfileirarPrimeiraAtivacao(ids)) };
+  },
+  // ---------- descrições dos anúncios: exemplos e envio em massa (a fila só executa com as duas travas ligadas) ----------
+  async 'POST /api/descricoes/exemplos'(u) {
+    const ids = await idsNivel(u, 5);
+    if (!ids.length) return { erro: 'Só o dono ou um sócio vê os exemplos.' };
+    const l = await q(`select id, titulo, dados->'attributes' at from ml_itens where ml_user_id = any($1::bigint[]) and status in ('active','paused') order by id`, [ids]);
+    const marcaDe = (i) => ((i.at || []).find((a) => a.id === 'BRAND') || {}).v;
+    const grupos = [(t) => /Coluna Da Porta/i.test(t) && /\b2p\b/.test(t), (t) => /Coluna Da Porta/i.test(t) && /\b4p\b/.test(t), (t) => /Porta-malas/i.test(t) && !/Premium$/i.test(t), (t) => /Premium$/i.test(t), (t) => /Capô/i.test(t) || /Sem Aba/i.test(t)];
+    const out = [];
+    for (const g of grupos) { const i = l.find((x) => g(x.titulo) && !out.some((o) => o.id === x.id) && montarDescricao(x.titulo, marcaDe(x))); if (i) out.push({ id: i.id, titulo: i.titulo, texto: montarDescricao(i.titulo, marcaDe(i)) }); }
+    const sem = l.filter((x) => !montarDescricao(x.titulo, marcaDe(x))).length;
+    return { exemplos: out, sem_modelo: sem, total: l.length };
+  },
+  async 'POST /api/descricoes/enviar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 5);
+    if (!ids.length) return { erro: 'Só o dono ou um sócio pode enviar descrições.' };
+    const loja = String(b.loja || '');
+    const lojas = loja ? ids.filter((x) => String(x) === loja) : ids;
+    if (!lojas.length) return { erro: 'Escolha uma loja sua no topo.' };
+    // só anúncios ativos ou pausados que ainda não têm descrição (ou nunca foram conferidos); 100 por vez
+    const l = await q(`select id, ml_user_id::text loja, titulo, dados->'attributes' at, (dados->'raiox'->>'descricao_tam')::int tam from ml_itens
+        where ml_user_id = any($1::bigint[]) and status in ('active','paused') and coalesce((dados->'raiox'->>'descricao_tam')::int, 0) = 0
+          and not exists (select 1 from ml_jobs j where j.tipo='descricao' and j.referencia=ml_itens.id and j.status in ('pendente','executando'))
+        order by id limit 400`, [lojas]);
+    let criados = 0, semModelo = 0;
+    for (const i of l) {
+      if (criados >= 100) break;
+      const texto = montarDescricao(i.titulo, ((i.at || []).find((a) => a.id === 'BRAND') || {}).v);
+      if (!texto) { semModelo++; continue; }
+      await q(`insert into ml_jobs (tipo, referencia, metodo, caminho, corpo, status, ml_user_id) values ('descricao', $1, 'POST', $2, $3::jsonb, 'pendente', $4::bigint)`,
+        [i.id, '/items/' + i.id + '/description?api_version=2', JSON.stringify({ plain_text: texto }), i.loja]);
+      criados++;
+    }
+    return { ok: true, enfileirados: criados, sem_modelo: semModelo, restantes: Math.max(0, l.length - criados - semModelo) };
   },
   async 'POST /api/estoque/aplicar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
