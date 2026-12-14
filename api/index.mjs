@@ -2442,17 +2442,6 @@ Responda só com o texto da resposta.`;
     return { ok: true, ...(await enfileirarPrimeiraAtivacao(ids)) };
   },
   // ---------- descrições dos anúncios: exemplos e envio em massa (a fila só executa com as duas travas ligadas) ----------
-  async 'POST /api/descricoes/exemplos'(u) {
-    const ids = await idsNivel(u, 5);
-    if (!ids.length) return { erro: 'Só o dono ou um sócio vê os exemplos.' };
-    const l = await q(`select id, titulo, dados->'attributes' at from ml_itens where ml_user_id = any($1::bigint[]) and status in ('active','paused') order by id`, [ids]);
-    const marcaDe = (i) => ((i.at || []).find((a) => a.id === 'BRAND') || {}).v;
-    const grupos = [(t) => /Coluna Da Porta/i.test(t) && /\b2p\b/.test(t), (t) => /Coluna Da Porta/i.test(t) && /\b4p\b/.test(t), (t) => /Porta-malas/i.test(t) && !/Premium$/i.test(t), (t) => /Premium$/i.test(t), (t) => /Capô/i.test(t) || /Sem Aba/i.test(t)];
-    const out = [];
-    for (const g of grupos) { const i = l.find((x) => g(x.titulo) && !out.some((o) => o.id === x.id) && montarDescricao(x.titulo, marcaDe(x))); if (i) out.push({ id: i.id, titulo: i.titulo, texto: montarDescricao(i.titulo, marcaDe(i)) }); }
-    const sem = l.filter((x) => !montarDescricao(x.titulo, marcaDe(x))).length;
-    return { exemplos: out, sem_modelo: sem, total: l.length };
-  },
   async 'POST /api/descricoes/enviar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
     const ids = await idsNivel(u, 5);
