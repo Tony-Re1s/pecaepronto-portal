@@ -589,7 +589,7 @@ const TELAS = {
     const acao = (p) => { const url = p.e && p.envio_id ? `https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe` : null;
       if (!p.nf) return `<a class="btn op-b-nf" href="#notas" data-acao="nf-do-pedido" data-id="${esc(p.id)}">Emitir nota fiscal</a>`;
       if (p.retirada) return p.op.separado_em
-        ? `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="entregue">Entreguei ao comprador</a> <a class="btn" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="desfazer">Desfazer separado</a>`
+        ? `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="entregue">Entreguei ao comprador</a> <a class="btn" href="https://vendedores.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe" target="_blank" rel="noopener">Abrir no Mercado Livre ↗ (Avisar entrega)</a> <a class="btn" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="desfazer">Desfazer separado</a>`
         : `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="separado">Separei a peça — pronto para retirar</a>`;
       if (!p.impressa) return url ? `<a class="btn op-b-etq" href="${url}" target="_blank" rel="noopener">Imprimir etiqueta</a>` : `<span class="pill">etiqueta no Mercado Livre</span>`;
       return `<span class="pill ok">etiqueta impressa · aguardando o Mercado Livre</span>`; };
@@ -2270,7 +2270,7 @@ document.addEventListener('click', async (ev) => {
     if (!confirm('Enviar esta mensagem ao comprador do pedido ' + b.dataset.id + '?\n\n' + t + '\n\nDepois de enviada, não dá para apagar.')) return;
     const r = await api('/api/pedidos/mensagens/responder', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id, texto: t }) });
     if (r.erro) return alert(r.erro); if (ta) ta.value = ''; alert(r.aviso || 'Enviada para a fila.'); return; }
-  if (a === 'op-estado') { ev.preventDefault(); const r = await api('/api/pedidos/operacao', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id, evento: b.dataset.ev }) }); if (r.erro) return alert(r.erro); rotear(); return; }
+  if (a === 'op-estado') { ev.preventDefault(); const r = await api('/api/pedidos/operacao', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id, evento: b.dataset.ev }) }); if (r.erro) return alert(r.erro); if (b.dataset.ev === 'entregue') { const w = window.open('https://vendedores.mercadolivre.com.br/vendas/' + encodeURIComponent(b.dataset.id) + '/detalhe', '_blank', 'noopener'); if (!w) alert('Entrega registrada no portal. Agora abra o pedido no Mercado Livre e clique em Avisar entrega (o navegador bloqueou a abertura automática).'); } rotear(); return; }
   if (a === 'msg-atualizar') { ev.preventDefault(); b.textContent = 'Buscando… volte em 1 minuto'; b.setAttribute('aria-disabled', 'true'); api('/api/pedidos/mensagens/atualizar', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id }) }).then((r) => { if (r && r.erro) alert(r.erro); }); return; }
   if (a === 'nf-do-pedido') { try { sessionStorage.setItem('pp_nf_pedido', b.dataset.id); sessionStorage.setItem('pp_nf_volta', b.dataset.id); } catch {} }
   if (a === 'nf-pedido') { const f = document.getElementById('fnota'); const id = f.pedido.value.replace(/\D/g, ''); if (!id) return msg('mnota', 'Informe o número do pedido.');
