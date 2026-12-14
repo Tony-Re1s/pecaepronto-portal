@@ -2264,7 +2264,8 @@ const ROTAS = {
   async 'GET /api/vendas'(u, url) {
     const ids = await idsNivel(u, 1);
     const dias = Math.min(400, Math.max(1, Number(url.searchParams.get('dias')) || 30));
-    const peds = await q(`select p.id::text id, p.criado, p.status, p.total, p.pago, p.tarifa, p.frete_vendedor, p.itens, p.envio_id::text envio_id, p.envio_status, p.pack_id::text pack_id, p.tags, p.dados, l.dono_id
+    const peds = await q(`select p.id::text id, p.criado, p.status, p.total, p.pago, p.tarifa, p.frete_vendedor, p.itens, p.envio_id::text envio_id, p.envio_status, p.pack_id::text pack_id, p.tags, p.dados, l.dono_id,
+        (select jsonb_build_object('id', n.id::text, 'numero', n.numero, 'serie', n.serie, 'ambiente', n.ambiente, 'status', n.status) from nfe n where n.pedido_id=p.id::text and n.tipo='venda' and n.status in ('autorizada','enviando') order by n.id desc limit 1) nf
         from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id
         where p.ml_user_id = any($1::bigint[]) and p.criado > now() - make_interval(days => $2) order by p.criado desc limit 2000`, [ids, dias]);
     const custos = await custoPorSku(peds);
