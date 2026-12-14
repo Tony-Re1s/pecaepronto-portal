@@ -540,7 +540,7 @@ const TELAS = {
       const horas = pz ? (pz - Date.now()) / 36e5 : null;
       const atrasado = horas != null && horas < 0 && !naoLiberado && !noPrazoML && !velho;
       return { ...p, e, c, pz, horas, atrasado, velho, naoLiberado, noPrazoML, semEnvio: !e.status,
-        impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: (p.dados || {}).nf || null }; });
+        impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: p.nf || null }; });
     const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
     const ordenados = pend.slice().sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
     const lista = f.ped ? ordenados.filter((p) => String(p.id) === String(f.ped)) : ordenados;
@@ -570,6 +570,7 @@ const TELAS = {
       return `<div>${nomes} <small>e mais ${n(it.length - 3)}</small></div>`; };
     const acao = (p) => { const url = p.e && p.envio_id ? `https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe` : null;
       if (!p.nf) return `<a class="btn op-b-nf" href="#notas" data-acao="nf-do-pedido" data-id="${esc(p.id)}">Emitir nota fiscal</a>`;
+      if (!p.impressa && !p.envio_id) return `<span class="pill ok">nota emitida · sem etiqueta (retirada)</span>`;
       if (!p.impressa) return url ? `<a class="btn op-b-etq" href="${url}" target="_blank" rel="noopener">Imprimir etiqueta</a>` : `<span class="pill">etiqueta no Mercado Livre</span>`;
       return `<span class="pill ok">etiqueta impressa · aguardando o Mercado Livre</span>`; };
     const sep = {}; for (const p of pend) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
@@ -600,7 +601,7 @@ const TELAS = {
             <div class="op-itens">${itensTxt(p)}</div>
             <div class="op-quem"><b>${n(p.unid)} peça(s)</b> · ${esc(MODO[p.e.modo] || p.e.modo || 'envio a combinar')}${p.c.nome ? ` · ${esc(p.c.nome)}` : ''}${p.c.cidade ? ` · ${esc(p.c.cidade)}${p.c.uf ? '/' + esc(p.c.uf) : ''}` : ''}</div>
             ${p.velho && p.e.atualizado ? `<div class="op-prazo"><small>Dado lido do Mercado Livre em ${dt(p.e.atualizado)}</small></div>` : ''}
-            <div class="op-nf ${p.nf ? 'ok' : 'falta'}">${p.nf ? `&check; NF-e ${esc(p.nf.numero || '')} · XML no envio` : 'Sem nota fiscal — etiqueta bloqueada'}</div>
+            <div class="op-nf ${p.nf ? 'ok' : 'falta'}">${p.nf ? `&check; NF-e ${esc(p.nf.numero || '')} emitida${p.nf.ambiente === 2 ? ' (homologação — teste)' : ''}` : 'Sem nota fiscal — etiqueta bloqueada'}</div>
           </div>
           <div class="op-pe">${acao(p)}</div>
         </div>`; }).join('') || '<div class="bloco"><div class="vazio">Nada a despachar agora. Quando entrar uma venda, ela aparece aqui.</div></div>'}
