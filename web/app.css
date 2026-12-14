@@ -408,3 +408,5 @@ tr.fin-hist td{background:#FAFAFA}
 .op-msgs .msg{margin:5px 0;padding:6px 9px;border-radius:8px;background:#f1f5f9}
 .op-msgs .msg.eu{background:#e0f2fe}
 .op-msgs .msg small{display:block;color:#64748b}
+.op-msgs .msg-resp{display:flex;gap:8px;align-items:flex-end;margin:8px 0}
+.op-msgs .msg-resp textarea{flex:1;font:inherit;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px}
