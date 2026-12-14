@@ -1914,7 +1914,7 @@ const ROTAS = {
     const prot = (ret.match(/<protNFe[\s\S]*?<\/protNFe>/) || [''])[0];
     const cStat = tagXml(ret, 'cStat'), xMotivo = tagXml(ret, 'xMotivo');
     const cStatProt = tagXml(prot, 'cStat'), nProt = tagXml(prot, 'nProt');
-    if (cStat === '217') { await q(`update nfe set status='nao_enviada', cstat='217', xmotivo=$1 where id=$2`, [xMotivo, n.id]); return { situacao: 'nao_consta', cStat, xMotivo, numero: n.numero, serie: n.serie, mensagem: `A SEFAZ não tem a nota ${n.serie}/${n.numero}: ela não foi autorizada. O número fica sem uso (use Inutilizar para fechá-lo) e a próxima emissão pega o número seguinte.` }; }
+    if (cStat === '217') { await q(`update nfe set status='nao_enviada', cstat='217', xmotivo=$1 where id=$2`, [xMotivo, n.id]); return { situacao: 'nao_consta', cStat, xMotivo, numero: n.numero, serie: n.serie, mensagem: `A SEFAZ não tem a nota ${n.serie}/${n.numero}: ela não foi autorizada. O número fica pulado (desde 01/11/2026 a SEFAZ-SP não pede inutilização) e a próxima emissão pega o número seguinte.` }; }
     if (cStat === '100' && cStatProt === '100' && nProt) {
       await q('update nfe set status=$1, cstat=$2, xmotivo=$3, protocolo=$4, xml_retorno=$5 where id=$6', ['autorizada', '100', xMotivo, nProt, r.corpo.slice(0, 20000), n.id]);
       let estoque = null, enviadaML = null;
