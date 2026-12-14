@@ -569,7 +569,7 @@ const TELAS = {
       const nomes = it.slice(0, 3).map((i) => esc(String(i.titulo || '').split(' ').slice(-2).join(' '))).join(', ');
       return `<div>${nomes} <small>e mais ${n(it.length - 3)}</small></div>`; };
     const acao = (p) => { const url = p.e && p.envio_id ? `https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe` : null;
-      if (!p.nf) return `<a class="btn op-b-nf" href="#notas">Emitir nota fiscal</a>`;
+      if (!p.nf) return `<a class="btn op-b-nf" href="#notas" data-acao="nf-do-pedido" data-id="${esc(p.id)}">Emitir nota fiscal</a>`;
       if (!p.impressa) return url ? `<a class="btn op-b-etq" href="${url}" target="_blank" rel="noopener">Imprimir etiqueta</a>` : `<span class="pill">etiqueta no Mercado Livre</span>`;
       return `<span class="pill ok">etiqueta impressa · aguardando o Mercado Livre</span>`; };
     const sep = {}; for (const p of pend) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
@@ -2239,6 +2239,7 @@ document.addEventListener('click', async (ev) => {
   const a = b.dataset.acao;
   if (a === 'nf-item-mais') { document.querySelector('#nf-itens tbody').insertAdjacentHTML('beforeend', nfLinha()); nfTotal(); }
   if (a === 'nf-item-menos') { b.closest('tr').remove(); nfTotal(); }
+  if (a === 'nf-do-pedido') { try { sessionStorage.setItem('pp_nf_pedido', b.dataset.id); } catch {} }
   if (a === 'nf-pedido') { const f = document.getElementById('fnota'); const id = f.pedido.value.replace(/\D/g, ''); if (!id) return msg('mnota', 'Informe o número do pedido.');
     const r = await api('/api/nfe/pedido?id=' + id); if (r.erro) return msg('mnota', r.erro);
     if (r.empresa && f.empresa.querySelector(`option[value="${r.empresa}"]`)) f.empresa.value = r.empresa; nfSerieAuto();
@@ -3169,7 +3170,10 @@ async function rotear() {
     if (rota === 'compat') cvMostrar();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();
-    if (rota === 'notas') { nfAjustarForm(); const ch = sessionStorage.getItem('pp_dev_forn'); if (ch) { sessionStorage.removeItem('pp_dev_forn'); const f = document.getElementById('fnota'); if (f) { f.tipo.value = 'devolucao_fornecedor'; nfAjustarForm(); document.getElementById('nf-compra').value = ch; document.querySelector('[data-acao="nf-compra"]').click(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' }); } } }
+    if (rota === 'notas') { nfAjustarForm();
+      // veio do botão "Emitir nota fiscal" de um pedido: abre como venda, com o pedido e os dados do comprador já buscando
+      let pdNf = null; try { pdNf = sessionStorage.getItem('pp_nf_pedido'); sessionStorage.removeItem('pp_nf_pedido'); } catch {}
+      if (pdNf) { const f = document.getElementById('fnota'); if (f && f.tipo.querySelector('option[value="venda"]')) { f.tipo.value = 'venda'; nfAjustarForm(); f.pedido.value = pdNf; document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' }); document.querySelector('[data-acao="nf-pedido"]').click(); } } const ch = sessionStorage.getItem('pp_dev_forn'); if (ch) { sessionStorage.removeItem('pp_dev_forn'); const f = document.getElementById('fnota'); if (f) { f.tipo.value = 'devolucao_fornecedor'; nfAjustarForm(); document.getElementById('nf-compra').value = ch; document.querySelector('[data-acao="nf-compra"]').click(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' }); } } }
     if (rota === 'financeiro') finAjustarForm();
     if (rota === 'estoque') { const id = sessionStorage.getItem('pp_xml_pend'); if (id) { sessionStorage.removeItem('pp_xml_pend'); api('/api/dfe/xml?id=' + id).then((x) => (x.erro ? msg('mxml', x.erro) : abrirXmlEstoque(x.xml))); } }
   } catch (e) { if (e.message !== 'login') $app().insertAdjacentHTML('beforeend', '<main><div class="aviso">Não consegui carregar agora. Tente de novo.</div></main>'); }
