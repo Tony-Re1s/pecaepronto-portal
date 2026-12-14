@@ -523,6 +523,11 @@ async function worker() {
       // se ele aparecer pausado a mao, e pausa do Tony: o estoque nao reativa.
       await sql`update ml_itens set status='active', sub_status=null, ativado_em=coalesce(ativado_em, now()), sincronizado_em=now() where id=${j.referencia}`;
     }
+    // descrição enviada: anota no portal o tamanho gravado (o anúncio deixa de contar como sem descrição)
+    if (r.ok && j.tipo === 'descricao' && j.referencia) {
+      const tx = String((j.corpo || {}).plain_text || '');
+      await sql`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('descricao_tam', ${tx.length}::int, 'descricao_em', now(), 'desc_brinde', true, 'desc_codfab', false)) where id=${j.referencia} and ml_user_id=${j.ml_user_id}::bigint`;
+    }
     if (r.ok && j.tipo === 'estoque' && j.referencia) {
       const qt = Number((j.corpo || {}).available_quantity ?? 0);
       await sql`update ml_itens set estoque=${qt}, status=${qt > 0 ? 'active' : 'paused'}, sincronizado_em=now() where id=${j.referencia}`;

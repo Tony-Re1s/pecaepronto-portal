@@ -2670,7 +2670,9 @@ function blocoDescricoes(l) {
   const sem = ver.filter((i) => i.descricao_tam === 0).length, com = ver.length - sem;
   return `<div class="bloco"><div class="sub-titulo">Descrição dos anúncios (só leitura): confere se cada anúncio ativo ou pausado tem descrição, se traz o brinde e se ainda tem a linha “Código do fabricante”.</div>
     <div class="grade"><div class="kpi"><span>Conferidos</span><strong>${n(ver.length)}</strong><small>de ${n(ap.length)}</small></div><div class="kpi"><span>Sem descrição</span><strong>${n(sem)}</strong></div><div class="kpi"><span>Com descrição</span><strong>${n(com)}</strong><small>${n(ver.filter((i) => i.desc_brinde).length)} com brinde · ${n(ver.filter((i) => i.desc_codfab).length)} com código do fabricante</small></div></div>
-    <div id="desc-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="descricoes-anuncios">Conferir descrições (100 por vez)</button></div></div>`;
+    <div id="desc-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="descricoes-anuncios">Conferir descrições (100 por vez)</button>
+    <button class="btn" type="button" data-acao="descricoes-exemplos">Ver 5 exemplos de descrição</button>
+    <button class="btn" type="button" data-acao="descricoes-enviar">Enviar descrições (100 por vez)</button></div><div id="desc-ex"></div></div>`;
 }
 async function consultar(tipo, extra, alvo) {
   const el = document.getElementById(alvo);
@@ -3041,6 +3043,23 @@ document.addEventListener('click', async (ev) => {
     try {
       const r = await api('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo: 'descricao_fila', loja: (/^\d+$/.test(lojaSel()) ? lojaSel() : '') || (EU?.lojas || [])[0]?.id, itens: ids }) });
       el.innerHTML = r.erro ? `<div class="aviso">${esc(r.erro)}</div>` : `<div class="sub-titulo">${n(r.enfileirados)} anúncio(s) na fila de leitura. A fila anda aos poucos: abra a tela de novo em alguns minutos para ver os números e clique de novo para os próximos 100.</div>`;
+    } finally { b.disabled = false; }
+  }
+  if (a === 'descricoes-exemplos') {
+    const el = document.getElementById('desc-ex'); if (!el) return;
+    b.disabled = true;
+    try {
+      const r = await api('/api/descricoes/exemplos', { method: 'POST', body: '{}' });
+      el.innerHTML = r.erro ? `<div class="aviso">${esc(r.erro)}</div>` : `<div class="sub-titulo">Cada texto é montado só com o título e a ficha do próprio anúncio. ${n(r.sem_modelo)} de ${n(r.total)} anúncios não têm um título no padrão e ficam de fora do envio.</div>` + (r.exemplos || []).map((x) => `<div class="bloco"><b>${esc(x.id)}</b> · ${esc(x.titulo)}<pre style="white-space:pre-wrap">${esc(x.texto)}</pre></div>`).join('');
+    } finally { b.disabled = false; }
+  }
+  if (a === 'descricoes-enviar') {
+    const el = document.getElementById('desc-anun'); if (!el) return;
+    if (!(await confirmarTela('Enviar a descrição para até 100 anúncios sem descrição, pela fila do Mercado Livre? Só acrescenta a descrição; não muda preço, estoque, fotos nem título.', 'Enviar'))) return;
+    b.disabled = true;
+    try {
+      const r = await api('/api/descricoes/enviar', { method: 'POST', body: JSON.stringify({ loja: (/^\d+$/.test(lojaSel()) ? lojaSel() : '') || (EU?.lojas || [])[0]?.id }) });
+      el.innerHTML = r.erro ? `<div class="aviso">${esc(r.erro)}</div>` : `<div class="sub-titulo">${n(r.enfileirados)} descrição(ões) na fila${r.sem_modelo ? `, ${n(r.sem_modelo)} fora do padrão de título (não enviadas)` : ''}${r.restantes ? `; ainda restam ${n(r.restantes)}: clique de novo depois que esta leva terminar` : ''}. Só sai com as duas travas de escrita ligadas; acompanhe na Fila.</div>`;
     } finally { b.disabled = false; }
   }
   if (a === 'cv-tirar') { const o = cvLista(); delete o[b.dataset.id]; cvSalvar(o); }
