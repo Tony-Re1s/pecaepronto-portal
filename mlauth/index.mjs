@@ -175,7 +175,12 @@ async function gravarPedidos(ml, lista) {
   await q(`insert into ml_pedidos(id,ml_user_id,criado,fechado,status,total,pago,tarifa,itens,envio_id,comprador_id,pack_id,tags,sincronizado_em,dados)
     select r.id,$2::bigint,r.criado,r.fechado,r.status,r.total,r.pago,r.tarifa,r.itens,r.envio_id,r.comprador_id,r.pack_id,r.tags,now(),r.dados
     from jsonb_to_recordset($1::jsonb) r(id bigint,criado timestamptz,fechado timestamptz,status text,total numeric,pago numeric,tarifa numeric,itens jsonb,envio_id bigint,comprador_id bigint,pack_id bigint,tags jsonb,dados jsonb)
-    on conflict(id) do update set fechado=excluded.fechado,status=excluded.status,total=excluded.total,pago=excluded.pago,tarifa=excluded.tarifa,itens=excluded.itens,envio_id=excluded.envio_id,pack_id=excluded.pack_id,tags=excluded.tags,sincronizado_em=now(),dados=case when ml_pedidos.dados ? 'envio' then excluded.dados || jsonb_build_object('envio', ml_pedidos.dados->'envio') else excluded.dados end`, [JSON.stringify(rows), String(ml)]);
+    on conflict(id) do update set fechado=excluded.fechado,status=excluded.status,total=excluded.total,pago=excluded.pago,tarifa=excluded.tarifa,itens=excluded.itens,envio_id=excluded.envio_id,pack_id=excluded.pack_id,tags=excluded.tags,sincronizado_em=now(),dados=excluded.dados || coalesce((select jsonb_object_agg(e.k, e.v) from jsonb_each(ml_pedidos.dados) e(k, v) where e.k in ('envio','faturamento')), '{}'::jsonb)`, [JSON.stringify(rows), String(ml)]);
+  // dados do comprador para a nota: pedido pago e recente, sem nota e ainda sem os dados, entra na fila (2 consultas de leitura); sem o usuário clicar em nada
+  for (const r of rows) if (r.status === 'paid' && Date.now() - new Date(r.criado).getTime() < 15 * 864e5) {
+    const [p] = await sql`select 1 ok from ml_pedidos where id=${r.id} and not (coalesce(dados,'{}'::jsonb) ? 'faturamento') and not exists (select 1 from nfe where pedido_id=${String(r.id)} and status in ('autorizada','enviando'))`;
+    if (p) await enfileirar('sync_fat_pedido', ml, '/orders/' + r.id, String(r.id));
+  }
   // custo do frete pago pelo vendedor (1 GET por envio, só os que ainda não têm)
   for (const r of rows) if (r.envio_id) {
     const [p] = await sql`select frete_vendedor from ml_pedidos where id=${r.id}`;
