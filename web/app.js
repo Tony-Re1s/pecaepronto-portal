@@ -1697,7 +1697,6 @@ const TELAS = {
     const opt = (a, sel) => a.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(sel) ? 'selected' : ''}>${esc(t)}</option>`).join('');
     const empOpts = opt(emps.map((e) => [e.id, `${e.nome}${e.cnpj ? ' · ' + e.cnpj : ''} · ${(cfgN.regimes.find((r) => r.id === e.regime) || {}).nome || ''}`]));
     const podeEmitir = emps.some((e) => e.pode_emitir);
-    const ambOpts = `<option value="2">Homologação (teste, sem valor fiscal)</option>${cfgN.producao ? '<option value="1">Produção (vale de verdade)</option>' : ''}`;
     return `<div><h1>Notas fiscais</h1><div class="sub-titulo">Emissão direto na SEFAZ-SP pelo portal, com o certificado de cada empresa: venda (a partir do pedido do Mercado Livre), devolução (a partir da nota de venda) e avulsa. Séries, cancelamento e inutilização ficam aqui também.</div></div>
     ${cfgN.producao ? '<div class="aviso">Produção liberada no Admin: notas em "Produção" têm valor fiscal.</div>' : '<div class="aviso ok-aviso">Produção travada no Admin: toda nota sai em <b>homologação</b> (teste, sem valor fiscal).</div>'}
     <div class="grade">
@@ -1707,11 +1706,11 @@ const TELAS = {
       <div class="kpi"><span>Valor em produção (mês)</span><strong>${brl(k.valorMes)}</strong><small>notas autorizadas</small></div>
     </div>
     ${podeEmitir ? `<div class="bloco" id="bemitir"><h2>Emitir nota</h2>
-      <form id="fnota" class="form-nota" autocomplete="off">
+      <form id="fnota" class="form-nota" autocomplete="off" data-amb="${cfgN.producao ? 1 : 2}" data-series="${esc(JSON.stringify((cfgN.series || []).filter((x) => x.ativa).map((x) => ({ empresa: x.empresa, ambiente: x.ambiente, serie: x.serie, uso: x.uso }))))}">
         <div class="filtros-linha">
           <label>Tipo<select name="tipo" id="nf-tipo">${opt([['venda', 'Venda (pedido do Mercado Livre)'], ['devolucao', 'Devolução de venda (entrada)'], ['devolucao_fornecedor', 'Devolução ao fornecedor (saída)'], ['avulsa', 'Avulsa (preencher tudo)']].filter(([v]) => cfgN.tipos[v]))}</select></label>
           <label class="largo">Empresa emitente<select name="empresa">${empOpts}</select></label>
-          <label>Ambiente<select name="ambiente">${ambOpts}</select></label>
+          <label>Ambiente<span class="pill ${cfgN.producao ? 'ok' : 'erro'}" title="Definido pelo Admin (NF-e em produção)">${cfgN.producao ? 'Produção (vale de verdade)' : 'Homologação (teste)'}</span></label>
           <label>Série<input name="serie" inputmode="numeric" size="4" placeholder="auto"></label>
         </div>
         <div class="filtros-linha" data-nf="venda"><label>Pedido do Mercado Livre<input name="pedido" inputmode="numeric" placeholder="nº do pedido"></label><button class="btn" type="button" data-acao="nf-pedido">Buscar pedido</button><input type="hidden" name="loja"><span id="nf-pedinfo"></span></div>
@@ -2150,9 +2149,18 @@ function nfTotal() {
   const fr = Number(String(f.frete.value || 0).replace(',', '.')), ds = Number(String(f.desconto.value || 0).replace(',', '.'));
   document.getElementById('nf-total').innerHTML = `Produtos ${brl(soma)} + frete ${brl(fr)} − desconto ${brl(ds)} = <b>Total da nota ${brl(soma + fr - ds)}</b>`;
 }
+function nfSerieAuto() {
+  const f = document.getElementById('fnota'); if (!f || f.serie.dataset.manual) return;
+  let ss = []; try { ss = JSON.parse(f.dataset.series || '[]'); } catch {}
+  const uso = f.tipo.value === 'avulsa' ? 'avulsa' : ['devolucao', 'devolucao_fornecedor'].includes(f.tipo.value) ? 'devolucao' : 'venda';
+  const lista = ss.filter((x) => String(x.empresa) === String(f.empresa.value) && String(x.ambiente) === String(f.dataset.amb));
+  const s = lista.find((x) => x.uso === uso) || lista.find((x) => x.uso === 'todas');
+  f.serie.value = s ? s.serie : '';
+}
 function nfAjustarForm() {
   const f = document.getElementById('fnota'); if (!f) return;
   const t = f.tipo.value;
+  nfSerieAuto();
   f.querySelectorAll('[data-nf]').forEach((el) => { el.hidden = !el.dataset.nf.split(' ').includes(t); });
   const tb = document.querySelector('#nf-itens tbody');
   const modoCompra = t === 'devolucao_fornecedor', eraCompra = tb.dataset.modo === 'compra';
@@ -2165,6 +2173,11 @@ function nfAjustarForm() {
 function cadResultado(r) {
   if (!r.cadastros || !r.cadastros.length) return `<p class="vazio">${esc(r.cStat)} · ${esc(r.xMotivo || 'Nada encontrado.')}</p>`;
   return `<div class="tabela"><table class="sem-ordem"><thead><tr><th>IE</th><th>Nome</th><th>Situação</th><th>NF-e</th><th>Regime</th><th>Endereço</th></tr></thead><tbody>${r.cadastros.map((c) => `<tr><td>${esc(c.ie)}<br><small>${esc(c.cnpj || c.cpf)} · ${esc(c.uf)}</small></td><td>${esc(c.nome)}${c.fantasia ? `<br><small>${esc(c.fantasia)}</small>` : ''}</td><td>${esc(c.situacao)}${c.baixa ? `<br><small>baixa ${esc(c.baixa)}</small>` : ''}</td><td>${esc(c.nfe)}</td><td>${esc(c.regime)}</td><td><small>${esc([c.endereco.xLgr, c.endereco.nro, c.endereco.xBairro, c.endereco.xMun, c.endereco.CEP].filter(Boolean).join(', '))}</small></td></tr>`).join('')}</tbody></table></div><small>${r.cache ? 'Consulta das últimas 24 h, guardada no portal.' : 'Consultado agora na SEFAZ.'}</small>`;
+}
+async function nfCep(f) {
+  const cep = (f.d_CEP.value || '').replace(/\D/g, ''); if (cep.length !== 8) return;
+  try { const c = await (await fetch(`https://viacep.com.br/ws/${cep}/json/`)).json(); if (c.erro) return;
+    f.d_xLgr.value = f.d_xLgr.value || c.logradouro || ''; f.d_xBairro.value = f.d_xBairro.value || c.bairro || ''; f.d_xMun.value = c.localidade || f.d_xMun.value; f.d_UF.value = c.uf || f.d_UF.value; f.d_cMun.value = c.ibge || ''; } catch {}
 }
 function nfPreencherDest(d) {
   const f = document.getElementById('fnota'); if (!f || !d) return;
@@ -2185,11 +2198,9 @@ document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (['nf-st', 'nf-tp', 'nf-amb', 'nf-emp'].includes(el.id)) filtrarNotas();
   if (el.id === 'nf-tipo') nfAjustarForm();
-  if (el.name === 'd_CEP' && el.closest('#fnota')) {
-    const cep = el.value.replace(/\D/g, ''); if (cep.length !== 8) return;
-    try { const c = await (await fetch(`https://viacep.com.br/ws/${cep}/json/`)).json(); if (c.erro) return;
-      const f = el.form; f.d_xLgr.value = f.d_xLgr.value || c.logradouro || ''; f.d_xBairro.value = f.d_xBairro.value || c.bairro || ''; f.d_xMun.value = c.localidade || ''; f.d_UF.value = c.uf || ''; f.d_cMun.value = c.ibge || ''; } catch {}
-  }
+  if (el.name === 'empresa' && el.closest('#fnota')) nfSerieAuto();
+  if (el.name === 'serie' && el.closest('#fnota')) { if (el.value) el.dataset.manual = '1'; else { delete el.dataset.manual; nfSerieAuto(); } }
+  if (el.name === 'd_CEP' && el.closest('#fnota')) await nfCep(el.form);
 });
 document.addEventListener('submit', async (ev) => {
   const f = ev.target;
@@ -2204,9 +2215,9 @@ document.addEventListener('submit', async (ev) => {
       if (passou) return msg('mnota', `Quantidade acima do que ainda pode ser devolvido (máx. ${passou.dataset.max}).`);
       if (!itens.length) return msg('mnota', 'Informe a quantidade a devolver em ao menos um item.');
     }
-    const corpo = { tipo: v.tipo, empresa: v.empresa, ambiente: v.ambiente, serie: v.serie, pedido: v.tipo === 'venda' ? v.pedido : undefined, loja: v.tipo === 'venda' ? v.loja : undefined, ref_chave: v.tipo === 'devolucao_fornecedor' ? v.compra_chave : v.ref_chave, ie_fornecedor: v.ie_fornecedor, natOp: v.natOp, tpNF: v.tpNF, finNFe: v.finNFe,
+    const corpo = { tipo: v.tipo, empresa: v.empresa, serie: v.serie, pedido: v.tipo === 'venda' ? v.pedido : undefined, loja: v.tipo === 'venda' ? v.loja : undefined, ref_chave: v.tipo === 'devolucao_fornecedor' ? v.compra_chave : v.ref_chave, ie_fornecedor: v.ie_fornecedor, natOp: v.natOp, tpNF: v.tpNF, finNFe: v.finNFe,
       dest, itens, frete: String(v.frete || 0).replace(',', '.'), desconto: String(v.desconto || 0).replace(',', '.'), infCpl: v.infCpl, mexer_estoque: !!f.mexer_estoque.checked };
-    const amb = v.ambiente === '1' ? 'PRODUÇÃO (vale de verdade)' : 'homologação (teste)';
+    const amb = f.dataset.amb === '1' ? 'PRODUÇÃO (vale de verdade)' : 'homologação (teste)';
     if (!confirm(`Emitir nota de ${({ devolucao: 'devolução de venda', devolucao_fornecedor: 'devolução ao fornecedor' })[v.tipo] || v.tipo} em ${amb}?\n\nDestinatário: ${v.d_xNome}\n${itens.length} item(ns)\n${document.getElementById('nf-total').textContent}`)) return;
     const bt = f.querySelector('button[type=submit]'); bt.disabled = true; msg('mnota', 'Montando, assinando e enviando para a SEFAZ-SP…', true);
     let r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify(corpo) });
@@ -2230,10 +2241,19 @@ document.addEventListener('click', async (ev) => {
   if (a === 'nf-item-menos') { b.closest('tr').remove(); nfTotal(); }
   if (a === 'nf-pedido') { const f = document.getElementById('fnota'); const id = f.pedido.value.replace(/\D/g, ''); if (!id) return msg('mnota', 'Informe o número do pedido.');
     const r = await api('/api/nfe/pedido?id=' + id); if (r.erro) return msg('mnota', r.erro);
-    if (r.empresa && f.empresa.querySelector(`option[value="${r.empresa}"]`)) f.empresa.value = r.empresa;
+    if (r.empresa && f.empresa.querySelector(`option[value="${r.empresa}"]`)) f.empresa.value = r.empresa; nfSerieAuto();
     f.loja.value = r.loja; document.querySelector('#nf-itens tbody').innerHTML = r.itens.map(nfLinha).join('');
     document.getElementById('nf-pedinfo').innerHTML = `${esc(r.apelido)} · ${brl(r.total)}${r.nota_existente ? ` · <b>já tem a nota ${esc(r.nota_existente.numero)}</b>` : ''}${r.itens.some((i) => i.falta_ncm) ? ' · <b>produto sem NCM: preencha</b>' : ''}`;
-    msg('mnota', 'Itens do pedido carregados. O Mercado Livre não passa os dados do comprador pela API que o portal usa: preencha o destinatário.', true); nfTotal(); }
+    nfTotal();
+    if (r.dest) { nfPreencherDest(r.dest); await nfCep(f); return msg('mnota', 'Itens e dados do comprador carregados do pedido. Confira o destinatário antes de emitir.', true); }
+    msg('mnota', 'Itens carregados. Buscando os dados do comprador no Mercado Livre…', true);
+    for (let k = 0; k < 24 && r.aguardando; k++) {
+      await new Promise((ok) => setTimeout(ok, 5000));
+      if (f.pedido.value.replace(/\D/g, '') !== id) return;
+      const r2 = await api('/api/nfe/pedido?id=' + id); if (r2.erro) return msg('mnota', r2.erro);
+      if (r2.dest) { nfPreencherDest(r2.dest); await nfCep(f); return msg('mnota', 'Itens e dados do comprador carregados do pedido. Confira o destinatário antes de emitir.', true); }
+    }
+    msg('mnota', 'Os dados do comprador ainda não chegaram do Mercado Livre. Clique em Buscar pedido de novo em um minuto, ou preencha o destinatário.'); }
   if (a === 'nf-buscar-ie') { const f = document.getElementById('fnota'); const doc = (f.d_doc?.value || '').replace(/\D/g, ''), uf = (f.d_UF?.value || 'SP').toUpperCase();
     if (!doc) return msg('mnota', 'Abra a nota de compra ou informe o CNPJ do fornecedor antes.');
     b.disabled = true; const r = await api('/api/fiscal/cadastro', { method: 'POST', body: JSON.stringify({ doc, uf, empresa: f.empresa?.value }) }); b.disabled = false;
@@ -2250,7 +2270,7 @@ document.addEventListener('click', async (ev) => {
     document.getElementById('nf-compinfo').innerHTML = `${esc(r.fornecedor.xNome)} · NF ${esc(r.numero)}/${esc(r.serie)} de ${esc(r.emissao)} · ${brl(r.total)}${r.estoque ? '' : ' · <b>nota não lançada em estoque: escolha o SKU</b>'}`;
     msg('mnota', 'Destinatário e impostos vêm da nota de compra. Informe só a quantidade a devolver de cada item (pode ser parcial).', true); nfTotal(); }
   if (a === 'nf-devolver') { const r = await api('/api/nfe/origem?id=' + b.dataset.id); if (r.erro) return alert(r.erro);
-    const f = document.getElementById('fnota'); f.tipo.value = 'devolucao'; nfAjustarForm(); f.empresa.value = r.empresa; f.ref_chave.value = r.chave;
+    const f = document.getElementById('fnota'); f.tipo.value = 'devolucao'; nfAjustarForm(); f.empresa.value = r.empresa; nfSerieAuto(); f.ref_chave.value = r.chave;
     document.querySelector('#nf-itens tbody').innerHTML = (r.itens || []).map((i) => nfLinha({ ...i, cfop: '1202' })).join('') || nfLinha();
     nfPreencherDest(r.dest); nfTotal(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' });
     msg('mnota', 'Devolução montada a partir da nota de venda. Confira as quantidades devolvidas (pode ser parcial).', true); }
