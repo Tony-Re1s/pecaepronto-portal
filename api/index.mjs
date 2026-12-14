@@ -1893,6 +1893,63 @@ const ROTAS = {
     }
     return { id: String(reg.id), status, numero, serie, chave, cStat, xMotivo, protocolo: nProt, ambiente: amb, estoque, enviada_ml: enviadaML };
   },
+  // Consulta a situação de uma nota pela chave (NFeConsultaProtocolo4). Só lê da SEFAZ; serve para nota que ficou em "erro" ou "enviando" quando a conexão caiu.
+  async 'POST /api/nfe/consultar'(u, url, req) {
+    const b = await req.json();
+    const [n] = await q('select id, empresa_id, ambiente, serie, numero, chave, status, tipo, pedido_id, ml_user_id_loja, itens from nfe where id=$1', [b.id]);
+    if (!n) return { erro: 'Nota não encontrada.' };
+    const [perm] = await q(`select 1 ok from empresas e where e.id=$1 and (e.dono_id=$2 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$2 and a.papel in ('dono','socio','gerente')))`, [n.empresa_id, u.uid]);
+    if (!perm) return { erro: 'Você não pode consultar nota desta empresa.' };
+    if (!['erro', 'enviando'].includes(n.status)) return { erro: `Esta nota está "${n.status}"; a consulta serve só para nota em erro ou enviando.` };
+    if (soDig(n.chave, 44).length !== 44) return { erro: 'Nota sem chave de acesso.' };
+    const c = await certDaEmpresa(u.uid, n.empresa_id); if (!c || typeof c === 'string') return { erro: 'Certificado da empresa indisponível.' };
+    const corpo = `<consSitNFe xmlns="${NS}" versao="4.00"><tpAmb>${n.ambiente}</tpAmb><xServ>CONSULTAR</xServ><chNFe>${n.chave}</chNFe></consSitNFe>`;
+    let r;
+    try { r = await soap(SEFAZ_URL(n.ambiente, 'nfeconsultaprotocolo4'), envelope('NFeConsultaProtocolo4', corpo), c, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4/nfeConsultaNF'); }
+    catch (err) { return { erro: 'Sem resposta da SEFAZ agora (' + String(err.code || err.message).slice(0, 80) + '). Nada foi alterado; tente de novo em alguns minutos.' }; }
+    const ret = (r.corpo.match(/<retConsSitNFe[\s\S]*?<\/retConsSitNFe>/) || [r.corpo])[0];
+    const prot = (ret.match(/<protNFe[\s\S]*?<\/protNFe>/) || [''])[0];
+    const cStat = tagXml(ret, 'cStat'), xMotivo = tagXml(ret, 'xMotivo');
+    const cStatProt = tagXml(prot, 'cStat'), nProt = tagXml(prot, 'nProt');
+    if (cStat === '217') return { situacao: 'nao_consta', cStat, xMotivo, numero: n.numero, serie: n.serie, mensagem: `A SEFAZ não tem a nota ${n.serie}/${n.numero}: ela não foi autorizada. O número fica sem uso (use Inutilizar para fechá-lo) e a próxima emissão pega o número seguinte.` };
+    if (cStat === '100' && cStatProt === '100' && nProt) {
+      await q('update nfe set status=$1, cstat=$2, xmotivo=$3, protocolo=$4, xml_retorno=$5 where id=$6', ['autorizada', '100', xMotivo, nProt, r.corpo.slice(0, 20000), n.id]);
+      let estoque = null, enviadaML = null;
+      if (n.ambiente === 1 && n.tipo === 'venda') {
+        const [l] = n.ml_user_id_loja ? await q('select estoque_id::text e from lojas where ml_user_id=$1', [n.ml_user_id_loja]) : [null];
+        const eid = l?.e || (await q('select l.estoque_id::text e from lojas l where l.empresa_id=$1 and l.estoque_id is not null limit 1', [n.empresa_id]))[0]?.e;
+        if (eid) {
+          const ja = n.pedido_id ? (await q(`select 1 from estoque_mov where estoque_id=$1 and origem='venda_ml' and documento=$2 and not cancelado limit 1`, [eid, String(n.pedido_id)])).length : 0;
+          const jaNota = (await q(`select 1 from estoque_mov where estoque_id=$1 and documento=$2 and not cancelado limit 1`, [eid, n.chave])).length;
+          if (!ja && !jaNota) {
+            const res = [];
+            for (const i of n.itens || []) if (i.sku || i.cProd) {
+              const rr = await lancarEstoque(u, { estoque: eid, tipo: 'saida', origem: 'nfe_saida', sku: i.sku || i.cProd, qtd: i.qtd, descricao: i.xProd, documento: n.chave, referencia: `NF ${n.numero}/${n.serie}` });
+              res.push(rr.erro ? `${i.sku || i.cProd}: ${rr.erro}` : null);
+            }
+            await q('update nfe set estoque_id=$1 where id=$2', [eid, n.id]);
+            estoque = res.filter(Boolean).length ? 'com avisos: ' + res.filter(Boolean).join('; ') : 'lançado';
+          } else estoque = 'já baixado';
+        } else estoque = 'loja sem estoque vinculado';
+        if (n.pedido_id) {
+          const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_modo modo, p.dados->'envio'->>'modo' modo2 from ml_pedidos p where p.id::text=$1`, [String(n.pedido_id)]);
+          if (pd) {
+            const modo = String(pd.modo || pd.modo2 || '');
+            if (['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'].includes(modo)) enviadaML = 'não enviada: este tipo de envio (' + modo + ') não aceita anexo por este caminho';
+            else {
+              await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) select 'nf_ml',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
+                where not exists (select 1 from ml_jobs where tipo='nf_ml' and referencia=$1 and status in ('pendente','executando','ok'))`, [String(n.pedido_id), `/packs/${pd.pack || n.pedido_id}/fiscal_documents`, JSON.stringify({ nfe_id: String(n.id) }), pd.loja, u.uid]);
+              enviadaML = 'na fila para enviar ao Mercado Livre';
+            }
+          }
+          await q(`update ml_pedidos set dados = dados - 'faturamento' where id::text=$1`, [String(n.pedido_id)]).catch(() => {});
+        }
+      } else if (n.tipo !== 'venda') estoque = 'não lançado automaticamente (nota de ' + n.tipo + '): confira o estoque';
+      return { situacao: 'autorizada', cStat, xMotivo, protocolo: nProt, numero: n.numero, serie: n.serie, estoque, enviada_ml: enviadaML, mensagem: `A nota ${n.serie}/${n.numero} estava autorizada na SEFAZ. Protocolo ${nProt} gravado.` };
+    }
+    if (cStat === '101') { await q(`update nfe set status='cancelada', cancelada_em=now(), xml_retorno=$1 where id=$2`, [r.corpo.slice(0, 20000), n.id]); return { situacao: 'cancelada', cStat, xMotivo, mensagem: 'A SEFAZ informa que a nota está cancelada.' }; }
+    return { situacao: 'outra', cStat, xMotivo, mensagem: `SEFAZ respondeu ${cStat} — ${xMotivo}. Nada foi alterado.` };
+  },
   async 'POST /api/nfe/cancelar'(u, url, req) {
     const b = await req.json();
     const [n] = await q('select id, empresa_id, ambiente, chave, protocolo, status, criado_em, estoque_id::text eid, itens, tipo, numero, serie from nfe where id=$1', [b.id]);
