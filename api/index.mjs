@@ -1899,7 +1899,7 @@ const ROTAS = {
   // Consulta a situação de uma nota pela chave (NFeConsultaProtocolo4). Só lê da SEFAZ; serve para nota que ficou em "erro" ou "enviando" quando a conexão caiu.
   async 'POST /api/nfe/consultar'(u, url, req) {
     const b = await req.json();
-    const [n] = await q('select id, empresa_id, ambiente, serie, numero, chave, status, tipo, pedido_id, ml_user_id_loja, itens from nfe where id=$1', [b.id]);
+    const [n] = await q('select id, empresa_id, ambiente, serie, numero, chave, status, tipo, pedido_id, ml_user_id_loja, itens, xmotivo envio_erro from nfe where id=$1', [b.id]);
     if (!n) return { erro: 'Nota não encontrada.' };
     const [perm] = await q(`select 1 ok from empresas e where e.id=$1 and (e.dono_id=$2 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$2 and a.papel in ('dono','socio','gerente')))`, [n.empresa_id, u.uid]);
     if (!perm) return { erro: 'Você não pode consultar nota desta empresa.' };
@@ -1914,7 +1914,7 @@ const ROTAS = {
     const prot = (ret.match(/<protNFe[\s\S]*?<\/protNFe>/) || [''])[0];
     const cStat = tagXml(ret, 'cStat'), xMotivo = tagXml(ret, 'xMotivo');
     const cStatProt = tagXml(prot, 'cStat'), nProt = tagXml(prot, 'nProt');
-    if (cStat === '217') { await q(`update nfe set status='nao_enviada', cstat='217', xmotivo=$1 where id=$2`, [xMotivo, n.id]); return { situacao: 'nao_consta', cStat, xMotivo, numero: n.numero, serie: n.serie, mensagem: `A SEFAZ não tem a nota ${n.serie}/${n.numero}: ela não foi autorizada. O número fica pulado (desde 01/11/2026 a SEFAZ-SP não pede inutilização) e a próxima emissão pega o número seguinte.` }; }
+    if (cStat === '217') { await q(`update nfe set status='nao_enviada', cstat='217', xmotivo=$1 where id=$2`, [(xMotivo + (n.envio_erro ? ' · erro no envio: ' + n.envio_erro : '')).slice(0, 300), n.id]); return { situacao: 'nao_consta', cStat, xMotivo, numero: n.numero, serie: n.serie, tipo: n.tipo, pedido: n.pedido_id, mensagem: `A SEFAZ não tem a nota ${n.serie}/${n.numero}: ela não foi autorizada. O número fica pulado (desde 01/11/2026 a SEFAZ-SP não pede inutilização) e a próxima emissão pega o número seguinte.` }; }
     if (cStat === '100' && cStatProt === '100' && nProt) {
       await q('update nfe set status=$1, cstat=$2, xmotivo=$3, protocolo=$4, xml_retorno=$5 where id=$6', ['autorizada', '100', xMotivo, nProt, r.corpo.slice(0, 20000), n.id]);
       let estoque = null, enviadaML = null;

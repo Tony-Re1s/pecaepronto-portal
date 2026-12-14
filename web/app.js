@@ -2249,8 +2249,20 @@ document.addEventListener('submit', async (ev) => {
     let r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify(corpo) });
     if (r.duplicada && confirm(r.erro + '\n\nEmitir mesmo assim?')) r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify({ ...corpo, forcar: true }) });
     bt.disabled = false;
+    // conexão caiu no envio: a nota pode ter sido autorizada; consulta sozinho (até 3 vezes) antes de devolver a tela
+    if (r.erro && r.id) {
+      for (let i = 1; i <= 3; i++) {
+        msg('mnota', `Sem resposta da SEFAZ. Consultando se a nota foi autorizada (${i}/3)…`, true);
+        await new Promise((ok) => setTimeout(ok, 4000));
+        const c = await api('/api/nfe/consultar', { method: 'POST', body: JSON.stringify({ id: r.id }) });
+        if (c.erro) continue;
+        alert(c.mensagem + (c.estoque ? '\nEstoque: ' + c.estoque : '') + (c.enviada_ml ? '\nMercado Livre: ' + c.enviada_ml : ''));
+        return rotear();
+      }
+      return msg('mnota', r.erro + ' A consulta automática também não teve resposta: use "Consultar na SEFAZ" na lista de notas.');
+    }
     if (r.erro) return msg('mnota', r.erro);
-    if (r.status !== 'autorizada') return msg('mnota', `Rejeitada pela SEFAZ: ${r.cStat} — ${r.xMotivo}. Corrija e emita de novo (o número ${r.numero} fica livre para reenviar ou inutilizar).`);
+    if (r.status !== 'autorizada') return msg('mnota', `Rejeitada pela SEFAZ: ${r.cStat} — ${r.xMotivo}. Corrija e emita de novo (o número ${r.numero} fica livre para reenviar).`);
     alert(`Nota ${r.serie}/${r.numero} autorizada (${r.ambiente === 1 ? 'produção' : 'homologação'}).\nProtocolo ${r.protocolo}${r.estoque ? '\nEstoque: ' + r.estoque : ''}${r.enviada_ml ? '\nMercado Livre: ' + r.enviada_ml : ''}`);
     // veio do botão do Despachar: volta para lá
     let volta = null; try { volta = sessionStorage.getItem('pp_nf_volta'); sessionStorage.removeItem('pp_nf_volta'); } catch {}
@@ -2312,7 +2324,9 @@ document.addEventListener('click', async (ev) => {
     nfPreencherDest(r.dest); nfTotal(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' });
     msg('mnota', 'Devolução montada a partir da nota de venda. Confira as quantidades devolvidas (pode ser parcial).', true); }
   if (a === 'nf-consultar') { const r = await api('/api/nfe/consultar', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) }); if (r.erro) return alert(r.erro);
-    alert(r.mensagem + (r.estoque ? '\nEstoque: ' + r.estoque : '') + (r.enviada_ml ? '\nMercado Livre: ' + r.enviada_ml : '')); rotear(); }
+    alert(r.mensagem + (r.estoque ? '\nEstoque: ' + r.estoque : '') + (r.enviada_ml ? '\nMercado Livre: ' + r.enviada_ml : '')); await rotear();
+    // não consta na SEFAZ: volta para a emissão do mesmo pedido, já carregado
+    if (r.situacao === 'nao_consta' && r.tipo === 'venda' && r.pedido) { const f = document.getElementById('fnota'); if (f && f.pedido) { f.pedido.value = r.pedido; f.scrollIntoView({ behavior: 'smooth', block: 'start' }); document.querySelector('[data-acao="nf-pedido"]')?.click(); } } }
   if (a === 'nf-cancelar') { const just = prompt(`Cancelar a nota ${b.dataset.n}? O cancelamento é registrado na SEFAZ e não dá para desfazer.\n\nJustificativa (mínimo 15 letras):`);
     if (just === null) return; if (just.trim().length < 15) return alert('A justificativa precisa de pelo menos 15 letras.');
     const r = await api('/api/nfe/cancelar', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, justificativa: just }) }); if (r.erro) return alert(r.erro); alert('Nota cancelada na SEFAZ.'); rotear(); }
