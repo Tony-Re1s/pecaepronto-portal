@@ -2546,7 +2546,7 @@ Responda só com o texto da resposta.`;
     const ids = await idsNivel(u, 1);
     const lista = await lojasSyncPortal();
     return q(`select l.ml_user_id::text loja, coalesce(l.apelido, l.ml_user_id::text) apelido, l.ml_user_id::text = any($2::text[]) liberada,
-        (select max(sincronizado_em) from ml_itens i where i.ml_user_id=l.ml_user_id) itens_em, (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id) itens,
+        (select max(sincronizado_em) from ml_itens i where i.ml_user_id=l.ml_user_id) itens_em, (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id and i.status in ('active','paused')) itens, (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id and i.status='closed') fechados,
         (select count(*)::int from ml_pedidos p where p.ml_user_id=l.ml_user_id) pedidos, (select count(*)::int from ml_perguntas g where g.ml_user_id=l.ml_user_id) perguntas,
         (select count(*)::int from ml_jobs j where j.ml_user_id=l.ml_user_id and j.status='pendente' and j.tipo like 'sync%') na_fila
         from lojas l where l.ml_user_id = any($1::bigint[])`, [ids, lista]);

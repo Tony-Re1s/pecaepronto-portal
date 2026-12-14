@@ -2616,8 +2616,8 @@ function tabelaReclamacoes(l, opts = {}) {
 }
 function blocoSync(sy) {
   if (!Array.isArray(sy) || !sy.length) return '';
-  return `<div class="bloco"><h2>Sincronização com o ML</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Anúncios</th><th>Vendas</th><th>Perguntas</th><th>Última atualização</th><th>Na fila</th><th></th></tr></thead><tbody>
-    ${sy.map((s) => `<tr><td>${esc(s.apelido)}</td><td>${n(s.itens)}</td><td>${n(s.pedidos)}</td><td>${n(s.perguntas)}</td><td>${dt(s.itens_em)}</td><td>${n(s.na_fila)}</td>
+  return `<div class="bloco"><h2>Sincronização com o ML</h2><div class="tabela"><table><thead><tr><th>Loja</th><th>Anúncios<br><small>ativos e pausados</small></th><th>Vendas</th><th>Perguntas</th><th>Última atualização</th><th>Na fila</th><th></th></tr></thead><tbody>
+    ${sy.map((s) => `<tr><td>${esc(s.apelido)}</td><td>${n(s.itens)}${s.fechados ? `<br><small>${n(s.fechados)} fechados (histórico)</small>` : ''}</td><td>${n(s.pedidos)}</td><td>${n(s.perguntas)}</td><td>${dt(s.itens_em)}</td><td>${n(s.na_fila)}</td>
       <td>${s.liberada ? `<button class="btn" data-acao="sync" data-loja="${esc(s.loja)}">Sincronizar agora</button>` : '<span class="pill">aguardando liberação</span>'}</td></tr>`).join('')}
   </tbody></table></div><small>Só leitura. A fila respeita o limite de chamadas do ML, então uma sincronização completa leva alguns minutos.</small></div>`;
 }
