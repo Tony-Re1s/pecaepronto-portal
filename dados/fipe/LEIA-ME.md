@@ -5,6 +5,7 @@ Dados públicos da Tabela FIPE, guardados aqui para consulta sem precisar buscar
 ## Arquivos
 - `fipe_carros_completo_tab339.json` — 2.399 versões de carros (tabela de referência 339, nov/2026). Chave "marcaId|versaoId"; campos `marca`, `versao`, `anos` (ex.: "2019 Flex"; 32000 = zero km, ignorar). Cobre bem Fiat, VW, GM, Renault, Citroën, Toyota, Honda, Jeep, Mitsubishi; parcial em Hyundai, Peugeot, Ford, Kia; sem Nissan, Chery, BYD.
 - `versoes_fipe_borrachas.csv` — pesquisa anterior (06–07/12) dos carros dos anúncios de borracha: Marca, Veículo, Ano, Nome na FIPE/Webmotors, Versão considerada, Fonte.
+- `fipe_ao_vivo_tab339.tsv` — consulta ao vivo de 14/12/2026 (1.238 versões, sem cabeçalho): `marcaId|versaoId`, nome da versão, anos (separados por vírgula; zero km e combustível removidos). Inclui Nissan, Chery, BYD, Hyundai, Peugeot, Ford, Kia e os modelos novos (Pulse, Tracker, Yaris, Tera etc.).
 
 ## Ids de marca (FIPE, tipo 1 = carros)
 Fiat 21, Ford 22, GM 23, Honda 25, Hyundai 26, Jeep 29, Kia 31, Mercedes 39, Mitsubishi 41, Nissan 43, Peugeot 44, Renault 48, Toyota 56, VW 59, Citroën 13, Chery 245/161, BYD 238, RAM 185, Iveco 208, Dodge 17.
