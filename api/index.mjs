@@ -2432,7 +2432,7 @@ const ROTAS = {
   async 'GET /api/devolucoes'(u) {
     const ids = await idsNivel(u, 2);
     const recl = await q(`select id::text id, tipo, status, etapa, motivo, pedido_id::text pedido_id, criada, atualizada, dados from ml_reclamacoes where ml_user_id = any($1::bigint[]) order by criada desc limit 300`, [ids]);
-    const canc = await q(`select id::text id, criado, total, itens, dados from ml_pedidos where ml_user_id = any($1::bigint[]) and (status='cancelled' or dados->'pagamentos' @> '[{"status":"refunded"}]') order by criado desc limit 200`, [ids]);
+    const canc = await q(`select id::text id, criado, total, itens, dados from ml_pedidos where ml_user_id = any($1::bigint[]) and ((status='cancelled' and not (coalesce(tags,'[]'::jsonb) ? 'not_paid')) or dados->'pagamentos' @> '[{"status":"refunded"}]') order by criado desc limit 200`, [ids]);
     return { reclamacoes: recl, cancelados: canc };
   },
 
