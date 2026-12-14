@@ -1774,7 +1774,8 @@ const TELAS = {
         <td>${x.pedido_id ? 'pedido ' + esc(x.pedido_id) : ''}${x.ref_chave ? `<br><small title="${esc(x.ref_chave)}">ref. …${esc(x.ref_chave.slice(-12))}</small>` : ''}</td><td>${x.ambiente == 1 ? 'produção' : 'homologação'}</td>
         <td class="acoes">${['autorizada', 'cancelada'].includes(x.status) ? `<a class="btn" href="#danfe-${x.id}">DANFE</a> <button class="btn" data-acao="xml" data-id="${x.id}">XML</button>` : ''}
           ${x.status === 'autorizada' && x.tipo === 'venda' && cfgN.tipos.devolucao ? ` <button class="btn" data-acao="nf-devolver" data-id="${x.id}">Devolver</button>` : ''}
-          ${x.status === 'autorizada' && x.tipo !== 'teste' ? ` <button class="btn" data-acao="nf-cancelar" data-id="${x.id}" data-n="${x.serie}/${x.numero}">Cancelar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhuma nota ainda.</td></tr>'}
+          ${x.status === 'autorizada' && x.tipo !== 'teste' ? ` <button class="btn" data-acao="nf-cancelar" data-id="${x.id}" data-n="${x.serie}/${x.numero}">Cancelar</button>` : ''}
+          ${x.status === 'erro' || x.status === 'enviando' ? ` <button class="btn" data-acao="nf-consultar" data-id="${x.id}" data-n="${x.serie}/${x.numero}">Consultar na SEFAZ</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhuma nota ainda.</td></tr>'}
       </tbody></table></div></div>
     <div class="grade2">
       <div class="bloco"><h2>Séries</h2><div class="sub-titulo">Cada empresa informa as séries que usa e a última nota emitida em cada uma. Quem já emite em outro sistema pode <b>continuar a mesma série</b> (parando de emitir nela no sistema antigo) ou <b>abrir uma série nova só para o portal</b>, que evita número repetido. Empresa sem série cadastrada começa na série 1, nota 1. Séries de 890 a 999 são reservadas à SEFAZ.</div>
@@ -2310,6 +2311,8 @@ document.addEventListener('click', async (ev) => {
     document.querySelector('#nf-itens tbody').innerHTML = (r.itens || []).map((i) => nfLinha({ ...i, cfop: '1202' })).join('') || nfLinha();
     nfPreencherDest(r.dest); nfTotal(); document.getElementById('bemitir').scrollIntoView({ behavior: 'smooth' });
     msg('mnota', 'Devolução montada a partir da nota de venda. Confira as quantidades devolvidas (pode ser parcial).', true); }
+  if (a === 'nf-consultar') { const r = await api('/api/nfe/consultar', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) }); if (r.erro) return alert(r.erro);
+    alert(r.mensagem + (r.estoque ? '\nEstoque: ' + r.estoque : '') + (r.enviada_ml ? '\nMercado Livre: ' + r.enviada_ml : '')); rotear(); }
   if (a === 'nf-cancelar') { const just = prompt(`Cancelar a nota ${b.dataset.n}? O cancelamento é registrado na SEFAZ e não dá para desfazer.\n\nJustificativa (mínimo 15 letras):`);
     if (just === null) return; if (just.trim().length < 15) return alert('A justificativa precisa de pelo menos 15 letras.');
     const r = await api('/api/nfe/cancelar', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, justificativa: just }) }); if (r.erro) return alert(r.erro); alert('Nota cancelada na SEFAZ.'); rotear(); }
