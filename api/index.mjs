@@ -2536,6 +2536,7 @@ Responda só com o texto da resposta.`;
     const ids = await idsNivel(u, 1);
     const itens = await q(`select i.id, i.ml_user_id::text loja, i.titulo, i.preco, i.status, i.sub_status, i.estoque, i.vendidos, i.tipo_anuncio, i.sku, i.permalink, i.thumb, i.catalogo, i.saude, i.frete_gratis,
         i.atualizado, i.sincronizado_em, (i.dados->>'fotos')::int fotos, i.dados->'tags' tags, i.dados->>'logistica' logistica, l.dono_id,
+        (i.dados->'raiox'->>'visitas')::int visitas, i.dados->'raiox'->>'visitas_em' visitas_em,
         (select count(*)::int from ml_perguntas g where g.item_id=i.id and g.status='UNANSWERED') perguntas_abertas, coalesce(i.dados->'attributes' @> '[{"id":"HAS_COMPATIBILITIES","v":"Sim"}]', false) compat
         from ml_itens i join lojas l on l.ml_user_id=i.ml_user_id where i.ml_user_id = any($1::bigint[]) order by i.status, i.titulo limit 5000`, [ids]);
     const info = await custoPorSku(itens.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })), true);
@@ -2707,7 +2708,11 @@ Responda só com o texto da resposta.`;
     if ((await nivelLoja(u.uid, loja)) < 1) return { erro: 'Escolha uma loja sua no topo.' };
     if (!(await lojasConsultaPortal()).includes(loja)) return { erro: 'Esta loja não está liberada para consultas. Ligue a consulta manual ou a sincronização dela no Admin.' };
     const item = String(b.item || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    // visitas (só leitura): da loja numa janela de dias, e de até 20 anúncios de uma vez
+    const lote = (Array.isArray(b.itens) ? b.itens : []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)).slice(0, 20);
     const caminhos = {
+      visitas_loja: () => [7, 30].includes(Number(b.dias)) && `/users/${loja}/items_visits/time_window?last=${Number(b.dias)}&unit=day`,
+      visitas_lote: () => lote.length > 0 && `/visits/items?ids=${lote.join(',')}`,
       item: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}?include_attributes=all`,
       visitas: () => /^MLB\d{6,14}$/.test(item) && `/visits/items?ids=${item}`,
       compat: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/compatibilities`,

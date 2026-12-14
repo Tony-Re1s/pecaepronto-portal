@@ -379,6 +379,11 @@ const TELAS = {
       ${Object.entries(sep).sort((a, b) => b[1].q - a[1].q).slice(0, 10).map(([k, v]) => `<tr><td>${esc(v.t || '')}<br><small>${esc(k)}</small></td><td><b>${n(v.q)}</b></td></tr>`).join('') || '<tr><td colspan="2" class="vazio">Nada a separar agora.</td></tr>'}
       </tbody></table></div>
       <div class="acoes"><a class="btn" href="#despachar">Abrir o Despachar</a><a class="btn" href="#vendas">Relatório de vendas e lucro</a></div>
+    </div>
+    <div class="bloco"><h2>Visitas da loja</h2>
+      <div class="sub-titulo">Quantas vezes os anúncios foram abertos. A consulta ao Mercado Livre é só de leitura e leva até 1 minuto.</div>
+      <div id="vis-loja"></div>
+      <div class="acoes"><button class="btn" type="button" data-acao="visitas-loja">Ver visitas da loja</button></div>
     </div>`;
   },
   async opvendas() {
@@ -1364,6 +1369,8 @@ const TELAS = {
     return `<div><h1>Anúncios</h1><div class="sub-titulo">Dados da última sincronização (sem consultar o ML de novo). Cada linha mostra de onde sai o lucro: preço − tarifa − frete − embalagem = líquido; líquido − custo do produto = lucro.</div></div>
     ${blocoRegras(R)}
     ${blocoSync(sy)}
+    <div class="bloco"><div class="sub-titulo">Visitas aparecem embaixo do título de cada anúncio (total dos últimos 2 anos, como o ML informa). Só leitura.</div>
+      <div id="vis-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="visitas-anuncios">Atualizar visitas dos anúncios ativos</button></div></div>
     <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div><div class="kpi"><span>Em revisão / inativos</span><strong>${n(st('under_review') + st('inactive'))}</strong></div><div class="kpi"><span>Margem negativa</span><strong>${n(l.filter((i) => i.margem != null && i.margem < 0).length)}</strong></div></div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
       <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
@@ -2625,7 +2632,7 @@ function linhaAnuncio(i, sel) {
   const lucro = i.margem == null ? `<span class="pill alerta">${i.custo == null ? 'sem custo' : 'sem peso'}</span>` : `<span class="${i.margem < 0 ? 'neg' : ''}"><strong>${brl(i.margem)}</strong></span><br><small>${String(i.margem_pct ?? '').replace('.', ',')}% do preço</small>`;
   return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id + ' ' + (i.codigo || '')).toLowerCase())}" data-st="${esc(i.status)}">
     <td>${sel ? `<input type="checkbox" class="massa-sel" value="${esc(i.id)}">` : i.thumb ? `<img src="${esc(https(i.thumb))}" alt="" width="44" height="44" loading="lazy">` : ''}</td>
-    <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small></td>
+    <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''}${i.visitas != null ? ` · ${n(i.visitas)} visita(s)` : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small></td>
     <td><small>${esc(i.sku)}${i.codigo ? `<br>cód. ${esc(i.codigo)}${i.peso != null ? ` · ${String(i.peso).replace('.', ',')} kg` : ''}` : ''}</small></td>
     <td><strong>${brl(i.preco)}</strong></td>
     <td>${brl(i.tarifa)}<br><small>${String(i.tarifa_pct ?? '').replace('.', ',')}%</small></td>
@@ -2990,6 +2997,34 @@ document.addEventListener('click', async (ev) => {
       <div class="tabela"><table class="sem-ordem"><tbody>${R.map((p, k) => `<tr><td><input type="checkbox" class="cv-r" value="${k}" checked></td><td>${esc(cvNome(p))}<br><small>${esc(p.id)}</small></td></tr>`).join('')}</tbody></table></div><button class="btn primario" type="button" data-acao="cv-add">Adicionar marcadas à lista</button>` : '<div class="aviso">Nenhuma versão encontrada.</div>'; }
   if (a === 'cv-add' || a === 'cv-add-todas') { const R = window.__CVR || [], o = cvLista();
     [...document.querySelectorAll('.cv-r')].filter((x) => a === 'cv-add-todas' || x.checked).forEach((x) => { const p = R[Number(x.value)]; if (p) o[p.id] = cvNome(p); }); cvSalvar(o); }
+  if (a === 'visitas-loja') {
+    const el = document.getElementById('vis-loja'); if (!el) return;
+    b.disabled = true;
+    const soma = (d) => (Array.isArray(d?.results) ? d.results.reduce((t, x) => t + Number(x.total || 0), 0) : Number(d?.total_visits ?? NaN));
+    try {
+      const [d7, d30] = await Promise.all([consultar('visitas_loja', { dias: 7 }, 'vis-loja'), consultar('visitas_loja', { dias: 30 }, null)]);
+      const v7 = d7 ? soma(d7) : NaN, v30 = d30 ? soma(d30) : NaN;
+      if (Number.isFinite(v7) || Number.isFinite(v30)) el.innerHTML = `<div class="grade"><div class="kpi"><span>Últimos 7 dias</span><strong>${Number.isFinite(v7) ? n(v7) : '—'}</strong><small>${Number.isFinite(v7) ? n(Math.round(v7 / 7)) + ' por dia' : ''}</small></div><div class="kpi"><span>Últimos 30 dias</span><strong>${Number.isFinite(v30) ? n(v30) : '—'}</strong><small>${Number.isFinite(v30) ? n(Math.round(v30 / 30)) + ' por dia' : ''}</small></div></div>`;
+      else if (!el.innerHTML) el.innerHTML = '<div class="aviso">Não consegui ler as visitas agora. Tente de novo em alguns minutos.</div>';
+    } finally { b.disabled = false; }
+  }
+  if (a === 'visitas-anuncios') {
+    const el = document.getElementById('vis-anun'); if (!el) return;
+    const ids = (window.__ANUN || []).filter((i) => i.status === 'active').sort((x, y) => (x.visitas_em ? new Date(x.visitas_em).getTime() : 0) - (y.visitas_em ? new Date(y.visitas_em).getTime() : 0)).map((i) => i.id);
+    if (!ids.length) { el.innerHTML = '<div class="aviso">Nenhum anúncio ativo na lista.</div>'; return; }
+    b.disabled = true;
+    try {
+      const tot = Math.min(ids.length, 100);
+      let feitos = 0;
+      for (let k = 0; k < tot; k += 20) {
+        const d = await consultar('visitas_lote', { itens: ids.slice(k, Math.min(k + 20, tot)) }, null);
+        if (!d) { el.innerHTML = '<div class="aviso">O Mercado Livre não respondeu a esta consulta agora. Nada foi alterado.</div>'; return; }
+        feitos = Math.min(k + 20, tot);
+        el.innerHTML = `<div class="carregando">${n(feitos)} de ${n(tot)} anúncios atualizados…</div>`;
+      }
+      el.innerHTML = `<div class="sub-titulo">Visitas atualizadas para ${n(feitos)} anúncio(s)${ids.length > tot ? ` (de ${n(ids.length)} ativos, os ${n(tot)} sem visita ou mais desatualizados; clique de novo para os próximos)` : ''}. Abra a tela de novo para ver os números.</div>`;
+    } finally { b.disabled = false; }
+  }
   if (a === 'cv-tirar') { const o = cvLista(); delete o[b.dataset.id]; cvSalvar(o); }
   if (a === 'cv-limpar' && (await confirmarTela('Limpar a lista de veículos?', 'Limpar'))) cvSalvar({});
   if (a === 'cmp-todos') document.querySelectorAll('.cmp-sel').forEach((x) => { x.checked = true; });
