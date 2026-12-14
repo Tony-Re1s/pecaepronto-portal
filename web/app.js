@@ -2226,7 +2226,10 @@ document.addEventListener('submit', async (ev) => {
     bt.disabled = false;
     if (r.erro) return msg('mnota', r.erro);
     if (r.status !== 'autorizada') return msg('mnota', `Rejeitada pela SEFAZ: ${r.cStat} — ${r.xMotivo}. Corrija e emita de novo (o número ${r.numero} fica livre para reenviar ou inutilizar).`);
-    alert(`Nota ${r.serie}/${r.numero} autorizada (${r.ambiente === 1 ? 'produção' : 'homologação'}).\nProtocolo ${r.protocolo}${r.estoque ? '\nEstoque: ' + r.estoque : ''}`); rotear(); }
+    alert(`Nota ${r.serie}/${r.numero} autorizada (${r.ambiente === 1 ? 'produção' : 'homologação'}).\nProtocolo ${r.protocolo}${r.estoque ? '\nEstoque: ' + r.estoque : ''}${r.enviada_ml ? '\nMercado Livre: ' + r.enviada_ml : ''}`);
+    // veio do botão do Despachar: volta para lá
+    let volta = null; try { volta = sessionStorage.getItem('pp_nf_volta'); sessionStorage.removeItem('pp_nf_volta'); } catch {}
+    if (volta && String(volta) === String(corpo.pedido || f.pedido?.value || '').replace(/\D/g, '')) { if (location.hash === '#despachar') rotear(); else location.hash = '#despachar'; } else rotear(); }
   if (f.id === 'fserie') { ev.preventDefault();
     const v = Object.fromEntries(new FormData(f)); v.ativa = !!f.ativa.checked;
     const r = await api('/api/nfe/series', { method: 'POST', body: JSON.stringify(v) }); if (r.erro) return msg('mserie', r.erro); rotear(); }
@@ -2240,7 +2243,7 @@ document.addEventListener('click', async (ev) => {
   const a = b.dataset.acao;
   if (a === 'nf-item-mais') { document.querySelector('#nf-itens tbody').insertAdjacentHTML('beforeend', nfLinha()); nfTotal(); }
   if (a === 'nf-item-menos') { b.closest('tr').remove(); nfTotal(); }
-  if (a === 'nf-do-pedido') { try { sessionStorage.setItem('pp_nf_pedido', b.dataset.id); } catch {} }
+  if (a === 'nf-do-pedido') { try { sessionStorage.setItem('pp_nf_pedido', b.dataset.id); sessionStorage.setItem('pp_nf_volta', b.dataset.id); } catch {} }
   if (a === 'nf-pedido') { const f = document.getElementById('fnota'); const id = f.pedido.value.replace(/\D/g, ''); if (!id) return msg('mnota', 'Informe o número do pedido.');
     const r = await api('/api/nfe/pedido?id=' + id); if (r.erro) return msg('mnota', r.erro);
     if (r.empresa && f.empresa.querySelector(`option[value="${r.empresa}"]`)) f.empresa.value = r.empresa; nfSerieAuto();
