@@ -462,6 +462,16 @@ async function agendarSync() {
       order by p.criado desc limit 20`, ['{' + lojas.join(',') + '}']);
     for (const r of pend) await enfileirar('sync_msgs', r.ml, `/messages/packs/${r.pack || r.id}/sellers/${r.ml}?tag=post_sale&mark_as_read=false&limit=50`, r.id);
   } catch (e) { console.error('agendar mensagens', e.message); }
+  // dados do comprador para a nota: pedido pago e recente, sem nota e sem os dados, é lido sozinho a cada ciclo (a emissão já abre completa)
+  try {
+    const pf = await q(`select p.id::text id, p.ml_user_id::text ml from ml_pedidos p
+      where p.ml_user_id::text = any($1::text[]) and p.status='paid' and p.criado > now() - interval '15 days'
+        and not (coalesce(p.dados,'{}'::jsonb) ? 'faturamento')
+        and not exists (select 1 from nfe n where n.pedido_id=p.id::text and n.tipo='venda' and n.status in ('autorizada','enviando'))
+        and not exists (select 1 from ml_jobs j where j.tipo in ('sync_fat_pedido','sync_fat_comprador') and j.referencia=p.id::text and (j.status in ('pendente','executando') or j.criado_em > now() - interval '30 minutes'))
+      order by p.criado desc limit 20`, ['{' + lojas.join(',') + '}']);
+    for (const r of pf) await enfileirar('sync_fat_pedido', r.ml, '/orders/' + r.id, r.id);
+  } catch (e) { console.error('agendar faturamento', e.message); }
   const ev = await q(`select id, topico, recurso, user_id from ml_eventos where not coalesce(processado,false) and user_id::text = any($1::text[]) order by id limit 200`, ['{' + lojas.join(',') + '}']);
   for (const e of ev) {
     const r = String(e.recurso || ''), ml = e.user_id;
