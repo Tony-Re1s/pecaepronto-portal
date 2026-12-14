@@ -347,7 +347,7 @@ async function posSync(j, d) {
     if (!doc || !j.referencia) return 'sem documento';
     const uf = String((ad.state && (ad.state.code || ad.state.name)) || '').slice(-2).toUpperCase();
     const contrib = /^contribuinte$/i.test(String((tx.taxpayer_type && tx.taxpayer_type.description) || ''));
-    const dest = { doc, xNome: String(bi.name || '').slice(0, 60), ie: contrib ? String((tx.inscriptions && tx.inscriptions.state_registration) || '').replace(/\D/g, '') : '', email: '',
+    const dest = { doc, xNome: [bi.name, bi.last_name].map((x) => String(x || '').trim()).filter(Boolean).join(' ').slice(0, 60), ie: contrib ? String((tx.inscriptions && tx.inscriptions.state_registration) || '').replace(/\D/g, '') : '', email: '',
       end: { CEP: String(ad.zip_code || '').replace(/\D/g, ''), xLgr: String(ad.street_name || '').slice(0, 60), nro: String(ad.street_number || 'SN').slice(0, 60), xCpl: '', xBairro: String(ad.neighborhood || '').slice(0, 60), xMun: String(ad.city_name || '').slice(0, 60), UF: uf, cMun: '' } };
     await q(`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('faturamento', $1::jsonb) where id=$2::bigint`, [JSON.stringify(dest), j.referencia]);
     return 'dados do comprador gravados para a nota (' + (id.type || '') + ')';
