@@ -2445,8 +2445,8 @@ Responda só com o texto da resposta.`;
   async 'POST /api/descricoes/exemplos'(u) {
     const ids = await idsNivel(u, 5);
     if (!ids.length) return { erro: 'Só o dono ou um sócio vê os exemplos.' };
-    const l = await q(`select id, titulo, dados->'attributes' at from ml_itens where ml_user_id = any($1::bigint[]) and status in ('active','paused') order by id`, [ids]);
-    const marcaDe = (i) => ((i.at || []).find((a) => a.id === 'BRAND') || {}).v;
+    const l = await q(`select id, titulo, dados->'attributes' atr from ml_itens where ml_user_id = any($1::bigint[]) and status in ('active','paused') order by id`, [ids]);
+    const marcaDe = (i) => ((i.atr || []).find((a) => a.id === 'BRAND') || {}).v;
     const grupos = [(t) => /Coluna Da Porta/i.test(t) && /\b2p\b/.test(t), (t) => /Coluna Da Porta/i.test(t) && /\b4p\b/.test(t), (t) => /Porta-malas/i.test(t) && !/Premium$/i.test(t), (t) => /Premium$/i.test(t), (t) => /Capô/i.test(t) || /Sem Aba/i.test(t)];
     const out = [];
     for (const g of grupos) { const i = l.find((x) => g(x.titulo) && !out.some((o) => o.id === x.id) && montarDescricao(x.titulo, marcaDe(x))); if (i) out.push({ id: i.id, titulo: i.titulo, texto: montarDescricao(i.titulo, marcaDe(i)) }); }
@@ -2461,14 +2461,14 @@ Responda só com o texto da resposta.`;
     const lojas = loja ? ids.filter((x) => String(x) === loja) : ids;
     if (!lojas.length) return { erro: 'Escolha uma loja sua no topo.' };
     // só anúncios ativos ou pausados que ainda não têm descrição (ou nunca foram conferidos); 100 por vez
-    const l = await q(`select id, ml_user_id::text loja, titulo, dados->'attributes' at, (dados->'raiox'->>'descricao_tam')::int tam from ml_itens
+    const l = await q(`select id, ml_user_id::text loja, titulo, dados->'attributes' atr, (dados->'raiox'->>'descricao_tam')::int tam from ml_itens
         where ml_user_id = any($1::bigint[]) and status in ('active','paused') and coalesce((dados->'raiox'->>'descricao_tam')::int, 0) = 0
           and not exists (select 1 from ml_jobs j where j.tipo='descricao' and j.referencia=ml_itens.id and j.status in ('pendente','executando'))
         order by id limit 400`, [lojas]);
     let criados = 0, semModelo = 0;
     for (const i of l) {
       if (criados >= 100) break;
-      const texto = montarDescricao(i.titulo, ((i.at || []).find((a) => a.id === 'BRAND') || {}).v);
+      const texto = montarDescricao(i.titulo, ((i.atr || []).find((a) => a.id === 'BRAND') || {}).v);
       if (!texto) { semModelo++; continue; }
       await q(`insert into ml_jobs (tipo, referencia, metodo, caminho, corpo, status, ml_user_id) values ('descricao', $1, 'POST', $2, $3::jsonb, 'pendente', $4::bigint)`,
         [i.id, '/items/' + i.id + '/description?api_version=2', JSON.stringify({ plain_text: texto }), i.loja]);
