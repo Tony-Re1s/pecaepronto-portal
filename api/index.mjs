@@ -2275,6 +2275,17 @@ const ROTAS = {
   // Telas de operação (06/12/2026). Tudo lido do banco, que é preenchido pela fila (só GET, só lojas da lista
   // app_config.sync_lojas). Qualquer alteração no ML vira job na fila e passa pela trava de escrita.
   // =====================================================================
+  // pede ao Mercado Livre as mensagens do comprador deste pedido (só leitura; não marca como lida). O resultado aparece no pedido em cerca de 1 minuto.
+  async 'POST /api/pedidos/mensagens/atualizar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 1);
+    const [p] = await q(`select id::text id, ml_user_id::text loja, pack_id::text pack from ml_pedidos where id::text=$1 and ml_user_id = any($2::bigint[])`, [String(b.pedido || '').replace(/\D/g, ''), ids]);
+    if (!p) return { erro: 'Pedido não encontrado nas suas lojas.' };
+    const caminho = `/messages/packs/${p.pack || p.id}/sellers/${p.loja}?tag=post_sale&mark_as_read=false&limit=50`;
+    await q(`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, referencia, status) select 'sync_msgs','GET',$1,$2::bigint,$3,'pendente'
+      where not exists (select 1 from ml_jobs where caminho=$1 and ml_user_id=$2::bigint and status in ('pendente','executando'))`, [caminho, p.loja, p.id]);
+    return { ok: true };
+  },
   async 'GET /api/vendas'(u, url) {
     const ids = await idsNivel(u, 1);
     const dias = Math.min(400, Math.max(1, Number(url.searchParams.get('dias')) || 30));
