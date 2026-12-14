@@ -2306,6 +2306,20 @@ const ROTAS = {
     if (!j) return { erro: 'Já existe uma resposta deste pedido esperando na fila.' };
     return { ok: true, job: j.id, aviso: (await travasDesligadas([p.loja])) ? 'Guardada na fila, mas há trava de escrita desligada no Admin: não vai ao Mercado Livre até ser liberada.' : 'Na fila: sai em cerca de 1 minuto.' };
   },
+  // etapas manuais de um pedido de retirada: separado e entregue (o Mercado Livre não avisa o portal quando a retirada acontece)
+  async 'POST /api/pedidos/operacao'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ev = String(b.evento || '');
+    if (!['separado', 'entregue', 'desfazer'].includes(ev)) return { erro: 'Ação inválida.' };
+    const ids = await idsNivel(u, 2);
+    const [p] = await q(`select id::text id, tags from ml_pedidos where id::text=$1 and ml_user_id = any($2::bigint[])`, [String(b.pedido || '').replace(/\D/g, ''), ids]);
+    if (!p) return { erro: 'Pedido não encontrado nas suas lojas (ou sem permissão de operador).' };
+    if (!(p.tags || []).includes('no_shipping')) return { erro: 'Estas etapas valem só para pedido de retirada (sem envio).' };
+    const campos = ev === 'separado' ? { separado_em: new Date().toISOString(), separado_por: u.uid } : ev === 'entregue' ? { entregue_em: new Date().toISOString(), entregue_por: u.uid } : null;
+    if (campos) await q(`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('operacao', coalesce(dados->'operacao','{}'::jsonb) || $1::jsonb) where id::text=$2`, [JSON.stringify(campos), p.id]);
+    else await q(`update ml_pedidos set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{operacao}', coalesce(dados->'operacao','{}'::jsonb) - 'separado_em' - 'separado_por' - 'entregue_em' - 'entregue_por') where id::text=$1`, [p.id]);
+    return { ok: true };
+  },
   async 'GET /api/vendas'(u, url) {
     const ids = await idsNivel(u, 1);
     const dias = Math.min(400, Math.max(1, Number(url.searchParams.get('dias')) || 30));

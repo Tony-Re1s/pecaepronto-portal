@@ -410,3 +410,7 @@ tr.fin-hist td{background:#FAFAFA}
 .op-msgs .msg small{display:block;color:#64748b}
 .op-msgs .msg-resp{display:flex;gap:8px;align-items:flex-end;margin:8px 0}
 .op-msgs .msg-resp textarea{flex:1;font:inherit;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px}
+.op-msgs summary{cursor:pointer;font-weight:600}
+.msg-nova{color:#b91c1c}
+.op-passos{margin-top:8px;font-size:13px;display:flex;gap:12px;flex-wrap:wrap;color:#64748b}
+.op-passos .ok{color:#166534;font-weight:600}

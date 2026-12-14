@@ -163,7 +163,10 @@ function graficosPainel(an, ads) {
 const TIPO_AN = { gold_pro: 'Premium', gold_special: 'Clássico', free: 'Grátis' };
 function faseEnvio(p) {
   if (p.status === 'cancelled') return 'cancelada';
+  const op = (p.dados || {}).operacao || {};
+  if (op.entregue_em) return 'entregue'; // confirmado pelo vendedor no portal (retirada)
   if (p.envio_status === 'delivered' || (p.tags || []).includes('delivered')) return 'entregue';
+  if ((p.tags || []).includes('no_shipping') && op.separado_em && p.status === 'paid') return 'pronto para retirada';
   if (p.envio_status === 'shipped') return 'enviada';
   if (p.envio_status === 'not_delivered') return 'não entregue';
   if (p.envio_status === 'ready_to_ship' || p.envio_status === 'pending' || p.envio_status === 'handling') return 'a enviar';
@@ -174,10 +177,12 @@ function faseEnvio(p) {
 function msgsHtml(p) {
   const m = (p.dados || {}).mensagens, it = (m && m.itens) || [];
   const quando = (x) => (x ? dt(x) : '');
-  const lista = it.slice(-3).map((x) => `<div class="msg ${x.de === 'eu' ? 'eu' : 'comp'}"><small>${x.de === 'eu' ? 'Você' : 'Comprador'} · ${esc(quando(x.em))}</small><div>${esc(x.texto)}</div></div>`).join('');
-  return `<div class="op-msgs">${m && m.aguardando ? '<div class="op-nf falta">Comprador aguardando sua resposta</div>' : ''}${lista || (m ? '<small>Sem mensagens do comprador.</small>' : '<small>Mensagens ainda não lidas do Mercado Livre.</small>')}
+  const lista = it.slice(-5).map((x) => `<div class="msg ${x.de === 'eu' ? 'eu' : 'comp'}"><small>${x.de === 'eu' ? 'Você' : 'Comprador'} · ${esc(quando(x.em))}</small><div>${esc(x.texto)}</div></div>`).join('');
+  const nova = !!(m && m.aguardando);
+  const resumo = `Conversa com o comprador${it.length ? ` (${n(it.length)})` : ''}${nova ? ' <b class="msg-nova">● nova mensagem</b>' : ''}`;
+  return `<details class="op-msgs"${nova ? ' open' : ''}><summary>${resumo}</summary>${nova ? '<div class="op-nf falta">Comprador aguardando sua resposta</div>' : ''}${lista || (m ? '<small>Sem mensagens do comprador.</small>' : '<small>Mensagens ainda não lidas do Mercado Livre.</small>')}
     ${m && m.responder_para ? `<div class="msg-resp"><textarea data-msg-txt="${esc(p.id)}" maxlength="350" rows="2" placeholder="Responder ao comprador (até 350 caracteres, sem link, e-mail ou telefone)"></textarea><a class="btn primario" href="#despachar" data-acao="msg-enviar" data-id="${esc(p.id)}">Enviar resposta</a></div>` : ''}
-    <a class="btn" href="#despachar" data-acao="msg-atualizar" data-id="${esc(p.id)}">Atualizar mensagens</a>${m && m.lido_em ? ` <small>lidas em ${esc(dt(m.lido_em))}</small>` : ''}</div>`;
+    <a class="btn" href="#despachar" data-acao="msg-atualizar" data-id="${esc(p.id)}">Atualizar mensagens</a>${m && m.lido_em ? ` <small>lidas em ${esc(dt(m.lido_em))}</small>` : ''}</details>`;
 }
 function linhaPedido(p) {
   const itens = p.itens || [], unid = itens.reduce((s, i) => s + Number(i.qtd || 1), 0);
@@ -366,7 +371,7 @@ const TELAS = {
     const entregues = peds.filter((p) => p.fase === 'entregue').length;
     const aCaminho = peds.filter((p) => p.fase === 'enviada').length;
     const probl = peds.filter((p) => p.fase === 'cancelada' || p.fase === 'não entregue').length;
-    const sep = {}; for (const p of pend) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
+    const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
     const prods = Object.keys(sep).length;
     const hora = new Date().getHours(), saud = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite';
     const linhas = [atras ? `<b class="ruim">${n(atras)} atrasado(s)</b>` : null, hoje24 ? `${n(hoje24)} vence(m) em 24 h` : null].filter(Boolean).join(' · ');
@@ -401,9 +406,9 @@ const TELAS = {
     const peds = (r.pedidos || []).map(linhaPedido).map((p) => { const e = (p.dados || {}).envio || {};
       return { ...p, e, rastreio: e.rastreio || null }; });
     const SIT = { 'a enviar': ['A DESPACHAR', 'erro'], 'em andamento': ['A DESPACHAR', 'erro'], 'enviada': ['A CAMINHO', 'info'],
-      'entregue': ['ENTREGUE', 'ok'], 'não entregue': ['NÃO ENTREGUE', 'alerta'], 'cancelada': ['CANCELADA', 'alerta'] };
+      'entregue': ['ENTREGUE', 'ok'], 'pronto para retirada': ['PRONTO PARA RETIRAR', 'info'], 'não entregue': ['NÃO ENTREGUE', 'alerta'], 'cancelada': ['CANCELADA', 'alerta'] };
     const grupos = [['', 'Todos'], ['a despachar', 'A despachar'], ['a caminho', 'A caminho'], ['entregues', 'Entregues'], ['problemas', 'Problemas']];
-    const doGrupo = (p) => (p.fase === 'a enviar' || p.fase === 'em andamento' ? 'a despachar' : p.fase === 'enviada' ? 'a caminho' : p.fase === 'entregue' ? 'entregues' : 'problemas');
+    const doGrupo = (p) => (p.fase === 'a enviar' || p.fase === 'em andamento' || p.fase === 'pronto para retirada' ? 'a despachar' : p.fase === 'enviada' ? 'a caminho' : p.fase === 'entregue' ? 'entregues' : 'problemas');
     const conta = (g) => peds.filter((p) => doGrupo(p) === g).length;
     const lista = f.fase ? peds.filter((p) => doGrupo(p) === f.fase) : peds;
     const onde = (p) => { if (p.fase === 'entregue') return 'entregue ao comprador';
@@ -548,10 +553,10 @@ const TELAS = {
       const noPrazoML = e.sla === 'on_time';
       const horas = pz ? (pz - Date.now()) / 36e5 : null;
       const atrasado = horas != null && horas < 0 && !naoLiberado && !noPrazoML && !velho;
-      const retirada = (p.tags || []).includes('no_shipping');
-      return { ...p, e, c, pz, horas, atrasado, velho, naoLiberado, noPrazoML, retirada, semEnvio: !e.status && !retirada,
+      const retirada = (p.tags || []).includes('no_shipping'), op = (p.dados || {}).operacao || {};
+      return { ...p, e, c, pz, op, horas, atrasado, velho, naoLiberado, noPrazoML, retirada, semEnvio: !e.status && !retirada,
         impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: p.nf || null }; });
-    const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
+    const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento' || p.fase === 'pronto para retirada');
     const ordenados = pend.slice().sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
     const lista = f.ped ? ordenados.filter((p) => String(p.id) === String(f.ped)) : ordenados;
     const resumo = (p) => { const it = p.itens || [], t = String((it[0] || {}).titulo || 'pedido');
@@ -565,7 +570,9 @@ const TELAS = {
     const ate = (p) => (p.pz ? ` — despachar até ${dt(p.pz)}` : '');
     const faixa = (p) => { const r = faixaBase(p); return [r[0], r[1] + (p.e.enviado_em ? '' : ate(p))]; };
     const faixaBase = (p) => { if (p.e.enviado_em) return ['#15803d', 'DESPACHADO — o Mercado Livre avisou'];
-      if (p.retirada) return ['#0f766e', 'RETIRADA — o comprador busca com você (sem envio)'];
+      if (p.retirada && p.op.entregue_em) return ['#15803d', 'RETIRADA — entregue ao comprador'];
+      if (p.retirada && p.op.separado_em) return ['#0f766e', 'PRONTO PARA RETIRAR — aguardando o comprador'];
+      if (p.retirada) return ['#0f766e', 'RETIRADA — separar a peça para o comprador buscar (sem envio)'];
       if (p.semEnvio) return ['#475569', 'ENVIO AINDA NÃO SINCRONIZADO — confira no Mercado Livre'];
       if (p.naoLiberado) return ['#475569', 'O MERCADO LIVRE AINDA NÃO LIBEROU ESTE ENVIO'];
       if (p.horas == null) return ['#475569', 'SEM PRAZO INFORMADO'];
@@ -581,10 +588,12 @@ const TELAS = {
       return `<div>${nomes} <small>e mais ${n(it.length - 3)}</small></div>`; };
     const acao = (p) => { const url = p.e && p.envio_id ? `https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe` : null;
       if (!p.nf) return `<a class="btn op-b-nf" href="#notas" data-acao="nf-do-pedido" data-id="${esc(p.id)}">Emitir nota fiscal</a>`;
-      if (!p.impressa && !p.envio_id) return `<span class="pill ok">nota emitida · sem etiqueta (retirada)</span>`;
+      if (p.retirada) return p.op.separado_em
+        ? `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="entregue">Entreguei ao comprador</a> <a class="btn" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="desfazer">Desfazer separado</a>`
+        : `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="separado">Separei a peça — pronto para retirar</a>`;
       if (!p.impressa) return url ? `<a class="btn op-b-etq" href="${url}" target="_blank" rel="noopener">Imprimir etiqueta</a>` : `<span class="pill">etiqueta no Mercado Livre</span>`;
       return `<span class="pill ok">etiqueta impressa · aguardando o Mercado Livre</span>`; };
-    const sep = {}; for (const p of pend) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
+    const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
     const linhaTopo = pend.length ? `${n(pend.length)} ${pend.length === 1 ? 'pedido esperando' : 'pedidos esperando'}.${atras ? ` <b class="ruim">${n(atras)} atrasado(s).</b>` : ''}${semNf ? ` ${n(semNf)} sem nota.` : ''}` : 'Nada a despachar agora.';
     return `${semSync ? `<div class="aviso">${n(semSync)} pedido(s) com dado de envio desatualizado ou ausente. O prazo mostrado é o da última leitura do Mercado Livre — confira lá antes de tratar como atraso.</div>` : ''}
     <div class="op-cab">
@@ -613,6 +622,7 @@ const TELAS = {
             <div class="op-quem"><b>${n(p.unid)} peça(s)</b> · ${esc(MODO[p.e.modo] || p.e.modo || 'envio a combinar')}${p.c.nome ? ` · ${esc(p.c.nome)}` : ''}${p.c.cidade ? ` · ${esc(p.c.cidade)}${p.c.uf ? '/' + esc(p.c.uf) : ''}` : ''}</div>
             ${p.velho && p.e.atualizado ? `<div class="op-prazo"><small>Dado lido do Mercado Livre em ${dt(p.e.atualizado)}</small></div>` : ''}
             ${msgsHtml(p)}
+            ${p.retirada ? `<div class="op-passos"><span class="${p.nf ? 'ok' : ''}">${p.nf ? '✓' : '○'} Nota fiscal</span> <span class="${p.op.separado_em ? 'ok' : ''}">${p.op.separado_em ? '✓' : '○'} Separado</span> <span class="${p.op.entregue_em ? 'ok' : ''}">${p.op.entregue_em ? '✓' : '○'} Entregue</span></div>` : ''}
             <div class="op-nf ${p.nf ? 'ok' : 'falta'}">${p.nf ? `&check; NF-e ${esc(p.nf.numero || '')} emitida${p.nf.ambiente === 2 ? ' (homologação — teste)' : ''}${(p.dados || {}).nf_ml ? ' · enviada ao Mercado Livre' : ''}` : 'Sem nota fiscal — etiqueta bloqueada'}</div>
           </div>
           <div class="op-pe">${acao(p)}</div>
@@ -646,7 +656,7 @@ const TELAS = {
     for (const x of peds) { if (x.status === 'cancelled') continue; const m = new Date(x.criado).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 7); if (m in porMes) porMes[m] += x.total; }
     const vm = meses.map((m) => porMes[m]);
     // situação dos pedidos do período
-    const fases = [['em andamento', '#6366F1'], ['a enviar', '#F59E0B'], ['enviada', '#0EA5E9'], ['entregue', '#16A34A'], ['cancelada', '#E11D48']].map(([t, c]) => ({ t, c, v: atual.filter((x) => x.fase === t).length }));
+    const fases = [['em andamento', '#6366F1'], ['pronto para retirada', '#0D9488'], ['a enviar', '#F59E0B'], ['enviada', '#0EA5E9'], ['entregue', '#16A34A'], ['cancelada', '#E11D48']].map(([t, c]) => ({ t, c, v: atual.filter((x) => x.fase === t).length }));
     // anúncios
     const ultVenda = {}, vend30 = {};
     for (const x of peds) if (x.status !== 'cancelled') for (const i of x.itens || []) { if (!ultVenda[i.id] || x.criado > ultVenda[i.id]) ultVenda[i.id] = x.criado; if (agora - new Date(x.criado) < 30 * dia) vend30[i.id] = (vend30[i.id] || 0) + Number(i.qtd || 1); }
@@ -710,7 +720,7 @@ const TELAS = {
       ${cobertura.slice(0, 15).map((c) => `<tr><td>${esc(c.titulo)}<br><small>${esc(c.id)}</small></td><td${dv(c.vdia)}>${c.vdia.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}</td><td>${n(c.estoque)}</td><td${dv(c.dias)}>${c.dias == null ? '—' : `<span class="pill ${c.dias < 7 ? 'erro' : c.dias < 20 ? 'alerta' : 'ok'}">${n(c.dias)} dias</span>`}</td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Sem vendas nos últimos 30 dias.</td></tr>'}
       </tbody></table></div></div>
     <div class="pc"><div class="pc-cab"><h2>Últimas vendas</h2><a href="#vendas">todas as vendas →</a></div><div class="tabela"><table class="sem-ordem"><thead><tr><th>Data</th><th>Itens</th><th>Total</th><th>Situação</th></tr></thead><tbody>
-      ${peds.slice(0, 8).map((x) => `<tr><td>${dt(x.criado)}</td><td>${(x.itens || []).map((i) => `${n(i.qtd)}× ${esc(i.titulo)}`).join('<br>')}</td><td>${brl(x.total)}</td><td><span class="pill ${{ 'a enviar': 'alerta', 'em andamento': 'alerta', entregue: 'ok', cancelada: 'erro' }[x.fase] || ''}">${esc(x.fase)}</span></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">—</td></tr>'}
+      ${peds.slice(0, 8).map((x) => `<tr><td>${dt(x.criado)}</td><td>${(x.itens || []).map((i) => `${n(i.qtd)}× ${esc(i.titulo)}`).join('<br>')}</td><td>${brl(x.total)}</td><td><span class="pill ${{ 'a enviar': 'alerta', 'em andamento': 'alerta', 'pronto para retirada': 'alerta', entregue: 'ok', cancelada: 'erro' }[x.fase] || ''}">${esc(x.fase)}</span></td></tr>`).join('') || '<tr><td colspan="4" class="vazio">—</td></tr>'}
     </tbody></table></div></div>
     <small class="rodape-painel">Dados já gravados no portal (abrir o painel não consulta o ML). Escrita no ML: ${p.escrita_global ? 'ligada' : 'desligada (trava geral)'} · avisos do ML nas últimas 24 h: ${n(p.eventos.hoje)}${p.etiquetas.gravadas ? ` · etiquetas do bot: ${n(p.etiquetas.gravadas)}` : ''}${p.catalogo.codigos ? ` · códigos no catálogo: ${n(p.catalogo.codigos)}` : ''}</small>`;
   },
@@ -2260,6 +2270,7 @@ document.addEventListener('click', async (ev) => {
     if (!confirm('Enviar esta mensagem ao comprador do pedido ' + b.dataset.id + '?\n\n' + t + '\n\nDepois de enviada, não dá para apagar.')) return;
     const r = await api('/api/pedidos/mensagens/responder', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id, texto: t }) });
     if (r.erro) return alert(r.erro); if (ta) ta.value = ''; alert(r.aviso || 'Enviada para a fila.'); return; }
+  if (a === 'op-estado') { ev.preventDefault(); const r = await api('/api/pedidos/operacao', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id, evento: b.dataset.ev }) }); if (r.erro) return alert(r.erro); rotear(); return; }
   if (a === 'msg-atualizar') { ev.preventDefault(); b.textContent = 'Buscando… volte em 1 minuto'; b.setAttribute('aria-disabled', 'true'); api('/api/pedidos/mensagens/atualizar', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id }) }).then((r) => { if (r && r.erro) alert(r.erro); }); return; }
   if (a === 'nf-do-pedido') { try { sessionStorage.setItem('pp_nf_pedido', b.dataset.id); sessionStorage.setItem('pp_nf_volta', b.dataset.id); } catch {} }
   if (a === 'nf-pedido') { const f = document.getElementById('fnota'); const id = f.pedido.value.replace(/\D/g, ''); if (!id) return msg('mnota', 'Informe o número do pedido.');
