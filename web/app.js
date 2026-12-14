@@ -161,8 +161,10 @@ function graficosPainel(an, ads) {
 
 // ---------- vendas: linhas por pedido, filtros e resumo (tudo no navegador, sobre o que já está no banco) ----------
 const TIPO_AN = { gold_pro: 'Premium', gold_special: 'Clássico', free: 'Grátis' };
+// pedido que o Mercado Livre cancelou por falta de pagamento (comprador desistiu ou o pagamento não passou) não é venda cancelada
+const naoPago = (p) => p.status === 'cancelled' && (p.tags || []).includes('not_paid');
 function faseEnvio(p) {
-  if (p.status === 'cancelled') return 'cancelada';
+  if (p.status === 'cancelled') return naoPago(p) ? 'não pago' : 'cancelada';
   const op = (p.dados || {}).operacao || {};
   if (op.entregue_em) return 'entregue'; // confirmado pelo vendedor no portal (retirada)
   if (p.envio_status === 'delivered' || (p.tags || []).includes('delivered')) return 'entregue';
@@ -218,9 +220,10 @@ function filtrarPedidos(l, f) {
 function resumoPedidos(l) {
   const ok = l.filter((p) => p.status !== 'cancelled'), soma = (arr, k) => arr.reduce((s, p) => s + Number(p[k] || 0), 0);
   const fat = soma(ok, 'total'), tar = soma(ok, 'tarifa'), fre = soma(ok, 'frete_vendedor'), cus = soma(ok, 'custo'), luc = soma(ok, 'lucro');
-  return { pedidos: ok.length, cancelados: l.length - ok.length, unidades: soma(ok, 'unid'), fat, tar, fre, cus, luc, ticket: ok.length ? fat / ok.length : 0,
+  const nPago = l.filter(naoPago).length, canc = l.length - ok.length - nPago;
+  return { pedidos: ok.length, cancelados: canc, nao_pagos: nPago, unidades: soma(ok, 'unid'), fat, tar, fre, cus, luc, ticket: ok.length ? fat / ok.length : 0,
     margem: fat ? luc / fat : null, sem_custo: ok.filter((p) => p.sem_custo).length, frete_pend: ok.filter((p) => p.frete_vendedor == null).length,
-    taxa_cancel: l.length ? (l.length - ok.length) / l.length : null };
+    taxa_cancel: (l.length - nPago) ? canc / (l.length - nPago) : null };
 }
 const variacao = (a, b) => (b ? `<span class="${a >= b ? 'sobe' : 'desce'}">${a >= b ? '▲' : '▼'} ${pct(Math.abs(a - b) / b)}</span>` : '');
 const dv = (x) => (x == null || x === '' ? '' : ` data-v="${esc(x)}"`);
@@ -403,7 +406,7 @@ const TELAS = {
   async opvendas() {
     const f = { fase: '', ...(window.__OVF || {}) };
     const r = await api('/api/vendas?dias=30');
-    const peds = (r.pedidos || []).map(linhaPedido).map((p) => { const e = (p.dados || {}).envio || {};
+    const peds = (r.pedidos || []).map(linhaPedido).filter((p) => p.fase !== 'não pago').map((p) => { const e = (p.dados || {}).envio || {};
       return { ...p, e, rastreio: e.rastreio || null }; });
     const SIT = { 'a enviar': ['A DESPACHAR', 'erro'], 'em andamento': ['A DESPACHAR', 'erro'], 'enviada': ['A CAMINHO', 'info'],
       'entregue': ['ENTREGUE', 'ok'], 'pronto para retirada': ['PRONTO PARA RETIRAR', 'info'], 'não entregue': ['NÃO ENTREGUE', 'alerta'], 'cancelada': ['CANCELADA', 'alerta'] };
@@ -990,7 +993,7 @@ const TELAS = {
     const tipos = [...new Set(todos.flatMap((p) => p.tipos))];
     const sel = (k, ops) => `<select data-vf="${k}">${ops.map(([v, t]) => `<option value="${esc(v)}" ${String(f[k]) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
     const ativos = Object.entries(f).filter(([k, v]) => v !== '' && k !== 'dias' && v !== VF_PADRAO[k]).length;
-    const porFase = ['em andamento', 'a enviar', 'enviada', 'entregue', 'cancelada'].map((x) => ({ t: x, v: l.filter((p) => p.fase === x).length, c: { 'em andamento': '#6366F1', 'a enviar': '#F59E0B', enviada: '#0EA5E9', entregue: '#16A34A', cancelada: '#DC2626' }[x] })).filter((x) => x.v);
+    const porFase = ['em andamento', 'a enviar', 'enviada', 'entregue', 'cancelada', 'não pago'].map((x) => ({ t: x, v: l.filter((p) => p.fase === x).length, c: { 'em andamento': '#6366F1', 'a enviar': '#F59E0B', enviada: '#0EA5E9', entregue: '#16A34A', cancelada: '#DC2626', 'não pago': '#94A3B8' }[x] })).filter((x) => x.v);
     const porTipoN = tipos.map((t, k) => ({ t, v: l.filter((p) => p.status !== 'cancelled' && p.tipos.includes(t)).length, c: ['#4F46E5', '#0EA5E9', '#F59E0B', '#94A3B8'][k % 4] })).filter((x) => x.v);
     const porTipo = tipos.map((t) => { const g = l.filter((p) => p.status !== 'cancelled' && p.tipos.includes(t)); return { t: `${t} · ${n(g.length)} pedidos`, v: g.reduce((a, p) => a + p.total, 0) }; }).filter((x) => x.v);
     const dd = (x) => (x == null ? '—' : pct(x));
@@ -998,7 +1001,7 @@ const TELAS = {
     <div class="bloco filtros">
       <label>Período ${sel('dias', [['7', '7 dias'], ['15', '15 dias'], ['30', '30 dias'], ['60', '60 dias'], ['90', '90 dias'], ['180', '180 dias'], ['365', '12 meses']])}</label>
       <label class="par">Datas (de – até)<span><input type="date" data-vf="de" value="${esc(f.de)}" aria-label="De"><input type="date" data-vf="ate" value="${esc(f.ate)}" aria-label="Até"></span></label>
-      <label>Situação ${sel('fase', [['', 'todas'], ['em andamento', 'em andamento'], ['a enviar', 'a enviar'], ['enviada', 'enviadas'], ['entregue', 'entregues'], ['cancelada', 'canceladas']])}</label>
+      <label>Situação ${sel('fase', [['', 'todas'], ['em andamento', 'em andamento'], ['a enviar', 'a enviar'], ['enviada', 'enviadas'], ['entregue', 'entregues'], ['cancelada', 'canceladas'], ['não pago', 'não pagos (cancelados pelo ML)']])}</label>
       <label>Custo ${sel('custo', [['', 'todos'], ['com', 'com custo'], ['sem', 'sem custo']])}</label>
       <label>Frete ${sel('frete', [['', 'todos'], ['pago', 'vendedor pagou'], ['zero', 'sem frete para o vendedor'], ['pendente', 'ainda sem dado']])}</label>
       <label>Tipo de anúncio ${sel('tipo', [['', 'todos'], ...tipos.map((t) => [t, t])])}</label>
@@ -1009,7 +1012,7 @@ const TELAS = {
       <button class="btn" data-acao="csv-pedidos">Baixar planilha (CSV)</button>
     </div>
     <div class="grade">
-      <div class="kpi" data-serie="${serieDiaria(l, diasBusca, 'qtd')}"><span>Vendas</span><strong>${n(s.pedidos)}</strong><small>${n(s.unidades)} unidades · ${n(s.cancelados)} canceladas (${dd(s.taxa_cancel)})</small></div>
+      <div class="kpi" data-serie="${serieDiaria(l, diasBusca, 'qtd')}"><span>Vendas</span><strong>${n(s.pedidos)}</strong><small>${n(s.unidades)} unidades · ${n(s.cancelados)} canceladas (${dd(s.taxa_cancel)})${s.nao_pagos ? ` · ${n(s.nao_pagos)} não pagos` : ''}</small></div>
       <div class="kpi" data-serie="${serieDiaria(l, diasBusca, 'total')}"><span>Faturamento</span><strong>${brl(s.fat)}</strong><small>ticket médio ${brl(s.ticket)}</small></div>
       <div class="kpi" data-pct="${s.fat ? Math.round((s.tar / s.fat) * 100) : ''}"><span>Tarifas do ML</span><strong>${brl(s.tar)}</strong><small>${dd(s.fat ? s.tar / s.fat : null)} do faturamento</small></div>
       <div class="kpi" data-pct="${s.fat ? Math.round((s.fre / s.fat) * 100) : ''}"><span>Frete pago</span><strong>${brl(s.fre)}</strong><small>${s.frete_pend ? n(s.frete_pend) + ' pedido(s) ainda sem dado' : dd(s.fat ? s.fre / s.fat : null) + ' do faturamento'}</small></div>
@@ -1106,7 +1109,7 @@ const TELAS = {
       }
       window.__AN_LINHAS = linhas;
       const cor = { cancelada: 'erro', entregue: 'ok', enviada: '', 'a enviar': 'alerta', 'em andamento': 'alerta' };
-      return `<div class="bloco"><h2>Todas as vendas</h2><div class="filtros"><label>Situação <select id="sel-stv">${[['', 'todas'], ['em andamento', 'em andamento'], ['a enviar', 'a enviar'], ['enviada', 'enviadas'], ['entregue', 'entregues'], ['cancelada', 'canceladas']].map(([v, t]) => `<option value="${v}" ${v === stVenda ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      return `<div class="bloco"><h2>Todas as vendas</h2><div class="filtros"><label>Situação <select id="sel-stv">${[['', 'todas'], ['em andamento', 'em andamento'], ['a enviar', 'a enviar'], ['enviada', 'enviadas'], ['entregue', 'entregues'], ['cancelada', 'canceladas'], ['não pago', 'não pagos (cancelados pelo ML)']].map(([v, t]) => `<option value="${v}" ${v === stVenda ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         <button class="btn" data-acao="csv-vendas">Baixar planilha (CSV)</button><small>${n(linhas.length)} linha(s) de venda</small></div>
         <div class="tabela"><table><thead><tr><th>Data</th><th>Pedido</th><th>Anúncio</th><th>Qtd</th><th>Valor</th><th>Tarifa</th><th>Frete</th><th>Custo</th><th>Lucro</th><th>Situação</th></tr></thead><tbody>
         ${linhas.slice(0, 500).map((l) => `<tr><td>${dt(l.data)}</td><td>${esc(l.pedido)}</td><td>${esc(l.titulo)}<br><small>${esc(l.anuncio)} · ${esc(l.sku || 'sem SKU')}</small></td><td>${n(l.qtd)}</td><td>${brl(l.valor)}</td><td>${brl(l.tarifa)}</td><td>${brl(l.frete)}</td><td${dv(l.custo)}>${l.custo == null ? '<span class="pill alerta">sem custo</span>' : brl(l.custo)}</td><td${dv(l.lucro)}><strong>${brl(l.lucro)}</strong></td><td><span class="pill ${cor[l.situacao]}">${l.situacao}</span></td></tr>`).join('') || '<tr><td colspan="10" class="vazio">Nenhuma venda.</td></tr>'}
