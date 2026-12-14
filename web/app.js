@@ -170,6 +170,14 @@ function faseEnvio(p) {
   if (p.status === 'paid') return 'em andamento'; // pago e ainda não entregue (o portal não acompanha cada envio)
   return p.status || '—';
 }
+// mensagens do comprador no cartão do pedido (só leitura nesta etapa)
+function msgsHtml(p) {
+  const m = (p.dados || {}).mensagens, it = (m && m.itens) || [];
+  const quando = (x) => (x ? dt(x) : '');
+  const lista = it.slice(-3).map((x) => `<div class="msg ${x.de === 'eu' ? 'eu' : 'comp'}"><small>${x.de === 'eu' ? 'Você' : 'Comprador'} · ${esc(quando(x.em))}</small><div>${esc(x.texto)}</div></div>`).join('');
+  return `<div class="op-msgs">${m && m.aguardando ? '<div class="op-nf falta">Comprador aguardando sua resposta</div>' : ''}${lista || (m ? '<small>Sem mensagens do comprador.</small>' : '<small>Mensagens ainda não lidas do Mercado Livre.</small>')}
+    <a class="btn" href="#despachar" data-acao="msg-atualizar" data-id="${esc(p.id)}">Atualizar mensagens</a>${m && m.lido_em ? ` <small>lidas em ${esc(dt(m.lido_em))}</small>` : ''}</div>`;
+}
 function linhaPedido(p) {
   const itens = p.itens || [], unid = itens.reduce((s, i) => s + Number(i.qtd || 1), 0);
   const tipos = [...new Set(itens.map((i) => TIPO_AN[i.tipo] || i.tipo).filter(Boolean))];
@@ -601,6 +609,7 @@ const TELAS = {
             <div class="op-itens">${itensTxt(p)}</div>
             <div class="op-quem"><b>${n(p.unid)} peça(s)</b> · ${esc(MODO[p.e.modo] || p.e.modo || 'envio a combinar')}${p.c.nome ? ` · ${esc(p.c.nome)}` : ''}${p.c.cidade ? ` · ${esc(p.c.cidade)}${p.c.uf ? '/' + esc(p.c.uf) : ''}` : ''}</div>
             ${p.velho && p.e.atualizado ? `<div class="op-prazo"><small>Dado lido do Mercado Livre em ${dt(p.e.atualizado)}</small></div>` : ''}
+            ${msgsHtml(p)}
             <div class="op-nf ${p.nf ? 'ok' : 'falta'}">${p.nf ? `&check; NF-e ${esc(p.nf.numero || '')} emitida${p.nf.ambiente === 2 ? ' (homologação — teste)' : ''}${(p.dados || {}).nf_ml ? ' · enviada ao Mercado Livre' : ''}` : 'Sem nota fiscal — etiqueta bloqueada'}</div>
           </div>
           <div class="op-pe">${acao(p)}</div>
@@ -2243,6 +2252,7 @@ document.addEventListener('click', async (ev) => {
   const a = b.dataset.acao;
   if (a === 'nf-item-mais') { document.querySelector('#nf-itens tbody').insertAdjacentHTML('beforeend', nfLinha()); nfTotal(); }
   if (a === 'nf-item-menos') { b.closest('tr').remove(); nfTotal(); }
+  if (a === 'msg-atualizar') { ev.preventDefault(); b.textContent = 'Buscando… volte em 1 minuto'; b.setAttribute('aria-disabled', 'true'); api('/api/pedidos/mensagens/atualizar', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id }) }).then((r) => { if (r && r.erro) alert(r.erro); }); return; }
   if (a === 'nf-do-pedido') { try { sessionStorage.setItem('pp_nf_pedido', b.dataset.id); sessionStorage.setItem('pp_nf_volta', b.dataset.id); } catch {} }
   if (a === 'nf-pedido') { const f = document.getElementById('fnota'); const id = f.pedido.value.replace(/\D/g, ''); if (!id) return msg('mnota', 'Informe o número do pedido.');
     const r = await api('/api/nfe/pedido?id=' + id); if (r.erro) return msg('mnota', r.erro);

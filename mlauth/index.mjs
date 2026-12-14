@@ -175,11 +175,16 @@ async function gravarPedidos(ml, lista) {
   await q(`insert into ml_pedidos(id,ml_user_id,criado,fechado,status,total,pago,tarifa,itens,envio_id,comprador_id,pack_id,tags,sincronizado_em,dados)
     select r.id,$2::bigint,r.criado,r.fechado,r.status,r.total,r.pago,r.tarifa,r.itens,r.envio_id,r.comprador_id,r.pack_id,r.tags,now(),r.dados
     from jsonb_to_recordset($1::jsonb) r(id bigint,criado timestamptz,fechado timestamptz,status text,total numeric,pago numeric,tarifa numeric,itens jsonb,envio_id bigint,comprador_id bigint,pack_id bigint,tags jsonb,dados jsonb)
-    on conflict(id) do update set fechado=excluded.fechado,status=excluded.status,total=excluded.total,pago=excluded.pago,tarifa=excluded.tarifa,itens=excluded.itens,envio_id=excluded.envio_id,pack_id=excluded.pack_id,tags=excluded.tags,sincronizado_em=now(),dados=excluded.dados || coalesce((select jsonb_object_agg(e.k, e.v) from jsonb_each(ml_pedidos.dados) e(k, v) where e.k in ('envio','faturamento')), '{}'::jsonb)`, [JSON.stringify(rows), String(ml)]);
+    on conflict(id) do update set fechado=excluded.fechado,status=excluded.status,total=excluded.total,pago=excluded.pago,tarifa=excluded.tarifa,itens=excluded.itens,envio_id=excluded.envio_id,pack_id=excluded.pack_id,tags=excluded.tags,sincronizado_em=now(),dados=excluded.dados || coalesce((select jsonb_object_agg(e.k, e.v) from jsonb_each(ml_pedidos.dados) e(k, v) where e.k in ('envio','faturamento','mensagens','nf_ml')), '{}'::jsonb)`, [JSON.stringify(rows), String(ml)]);
   // dados do comprador para a nota: pedido pago e recente, sem nota e ainda sem os dados, entra na fila (2 consultas de leitura); sem o usuário clicar em nada
   for (const r of rows) if (r.status === 'paid' && Date.now() - new Date(r.criado).getTime() < 15 * 864e5) {
     const [p] = await sql`select 1 ok from ml_pedidos where id=${r.id} and not (coalesce(dados,'{}'::jsonb) ? 'faturamento') and not exists (select 1 from nfe where pedido_id=${String(r.id)} and status in ('autorizada','enviando'))`;
     if (p) await enfileirar('sync_fat_pedido', ml, '/orders/' + r.id, String(r.id));
+  }
+  // mensagens do comprador (só leitura, sem marcar como lida): pedido pago e recente, sem leitura ou com leitura de mais de 1 hora
+  for (const r of rows) if (r.status === 'paid' && Date.now() - new Date(r.criado).getTime() < 15 * 864e5) {
+    const [p] = await sql`select 1 ok from ml_pedidos where id=${r.id} and (not (coalesce(dados,'{}'::jsonb) ? 'mensagens') or (dados->'mensagens'->>'lido_em')::timestamptz < now() - interval '1 hour') and coalesce(envio_status,'') <> 'delivered'`;
+    if (p) await enfileirar('sync_msgs', ml, `/messages/packs/${r.pack_id || r.id}/sellers/${ml}?tag=post_sale&mark_as_read=false&limit=50`, String(r.id));
   }
   // custo do frete pago pelo vendedor (1 GET por envio, só os que ainda não têm)
   for (const r of rows) if (r.envio_id) {
@@ -340,6 +345,17 @@ async function posSync(j, d) {
     if (!bid) return 'pedido sem billing_info';
     await enfileirar('sync_fat_comprador', ml, '/orders/billing-info/MLB/' + bid, j.referencia);
     return 'billing_info localizado';
+  }
+  if (j.tipo === 'sync_msgs') {
+    // conversa pós-venda: guarda só o necessário para mostrar no Despachar (quem escreveu, texto, quando)
+    if (!j.referencia) return 'sem pedido';
+    const eu = String(j.ml_user_id);
+    const itens = (d.messages || []).map((m) => ({ id: m.id, de: String((m.from || {}).user_id) === eu ? 'eu' : 'comprador', texto: String(m.text || '').slice(0, 3500), em: (m.message_date || {}).created || (m.message_date || {}).received || null, ok: !m.message_moderation || ['clean', null, undefined].includes(m.message_moderation.status) }))
+      .sort((x, y) => String(x.em).localeCompare(String(y.em)));
+    const ult = itens[itens.length - 1];
+    const msgs = { itens: itens.slice(-30), aguardando: !!ult && ult.de === 'comprador', max: d.seller_max_message_length || 350, bloqueio: (d.conversation_status || {}).substatus || null, lido_em: new Date().toISOString() };
+    await q(`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('mensagens', $1::jsonb) where id=$2::bigint`, [JSON.stringify(msgs), j.referencia]);
+    return itens.length + ' mensagem(ns)' + (msgs.aguardando ? ', comprador aguardando resposta' : '');
   }
   if (j.tipo === 'sync_fat_comprador') {
     const bi = (d && d.buyer && d.buyer.billing_info) || {}, id = bi.identification || {}, ad = bi.address || {}, tx = bi.taxes || {};

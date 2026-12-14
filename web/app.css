@@ -404,3 +404,7 @@ tr.fin-hist td{background:#FAFAFA}
 .forn-linha .forn-base{height:32px;border:1px solid #D1D5DB;border-radius:8px;padding:0 10px;font-size:13px;min-width:200px}
 .forn-ult{min-width:120px;line-height:1.35}
 .forn-ult .suave{color:var(--suave)}
+.op-msgs{margin-top:9px;font-size:13.5px}
+.op-msgs .msg{margin:5px 0;padding:6px 9px;border-radius:8px;background:#f1f5f9}
+.op-msgs .msg.eu{background:#e0f2fe}
+.op-msgs .msg small{display:block;color:#64748b}
