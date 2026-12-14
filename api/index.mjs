@@ -2537,6 +2537,7 @@ Responda só com o texto da resposta.`;
     const itens = await q(`select i.id, i.ml_user_id::text loja, i.titulo, i.preco, i.status, i.sub_status, i.estoque, i.vendidos, i.tipo_anuncio, i.sku, i.permalink, i.thumb, i.catalogo, i.saude, i.frete_gratis,
         i.atualizado, i.sincronizado_em, (i.dados->>'fotos')::int fotos, i.dados->'tags' tags, i.dados->>'logistica' logistica, l.dono_id,
         (i.dados->'raiox'->>'visitas')::int visitas, i.dados->'raiox'->>'visitas_em' visitas_em,
+        (i.dados->'raiox'->>'descricao_tam')::int descricao_tam, i.dados->'raiox'->>'descricao_em' descricao_em, (i.dados->'raiox'->>'desc_brinde')::boolean desc_brinde, (i.dados->'raiox'->>'desc_codfab')::boolean desc_codfab,
         (select count(*)::int from ml_perguntas g where g.item_id=i.id and g.status='UNANSWERED') perguntas_abertas, coalesce(i.dados->'attributes' @> '[{"id":"HAS_COMPATIBILITIES","v":"Sim"}]', false) compat
         from ml_itens i join lojas l on l.ml_user_id=i.ml_user_id where i.ml_user_id = any($1::bigint[]) order by i.status, i.titulo limit 5000`, [ids]);
     const info = await custoPorSku(itens.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })), true);
@@ -2742,6 +2743,19 @@ Responda só com o texto da resposta.`;
       if (c) return { pronto: true, dados: c.dados, cache: true };
       const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('consulta',$1,'POST',$2,$3::jsonb,'pendente',$4,$5) returning id`, [chave.slice(0, 900), v.cam, JSON.stringify(v.corpo), loja, u.uid]);
       return { job: j.id };
+    }
+    // auditoria de descrições (só leitura): enfileira a leitura da descrição de até 100 anúncios; o resultado é gravado no Raio-X de cada um
+    if (b.tipo === 'descricao_fila') {
+      const ids = [...new Set((Array.isArray(b.itens) ? b.itens : []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)))].slice(0, 100);
+      if (!ids.length) return { erro: 'Nenhum anúncio para consultar.' };
+      let n = 0;
+      for (const id of ids) {
+        const r = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, status, ml_user_id, usuario_id)
+          select 'consulta','descricao','GET',$1,'pendente',$2,$3 where exists (select 1 from ml_itens where id=$4 and ml_user_id=$2::bigint)
+          and not exists (select 1 from ml_jobs where caminho=$1 and ml_user_id=$2::bigint and status in ('pendente','executando')) returning id`, ['/items/' + id + '/description', loja, u.uid, id]);
+        n += r.length;
+      }
+      return { ok: true, enfileirados: n };
     }
     const f = caminhos[b.tipo];
     const cam = f && f();
