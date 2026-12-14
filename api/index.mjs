@@ -1459,11 +1459,10 @@ const ROTAS = {
       itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: pr?.cfop || regrasV.venda.dentro, csosn: pr?.csosn || '', cest: pr?.cest || '', qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm, falta_cfop: !pr?.cfop });
     }
     const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
-    // dados do comprador para a nota (billing_info do ML): a fila busca e grava em dados.faturamento; aqui lemos uma vez e apagamos do banco
+    // dados do comprador para a nota (billing_info do ML): a fila busca sozinha quando a venda entra e grava em dados.faturamento; saem do banco quando a nota é autorizada. Se faltar, pedimos agora.
     const [fat] = await q(`select dados->'faturamento' f from ml_pedidos where id=$1::bigint`, [p.id]);
     let dest = fat?.f || null, aguardando = false;
-    if (dest) await q(`update ml_pedidos set dados = dados - 'faturamento' where id=$1::bigint`, [p.id]);
-    else {
+    if (!dest) {
       aguardando = true;
       await q(`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, referencia, status) select 'sync_fat_pedido','GET',$1,$2::bigint,$3,'pendente'
         where not exists (select 1 from ml_jobs where tipo in ('sync_fat_pedido','sync_fat_comprador') and referencia=$3 and status in ('pendente','executando'))`, ['/orders/' + p.id, p.loja, p.id]);
@@ -1877,6 +1876,7 @@ const ROTAS = {
         } else estoque = 'já baixado pelo pedido';
       } else estoque = 'loja sem estoque vinculado';
     }
+    if (status === 'autorizada' && b.pedido) await q(`update ml_pedidos set dados = dados - 'faturamento' where id::text=$1`, [String(b.pedido)]).catch(() => {});
     return { id: String(reg.id), status, numero, serie, chave, cStat, xMotivo, protocolo: nProt, ambiente: amb, estoque };
   },
   async 'POST /api/nfe/cancelar'(u, url, req) {
