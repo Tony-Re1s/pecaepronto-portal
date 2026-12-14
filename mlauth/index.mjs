@@ -350,10 +350,11 @@ async function posSync(j, d) {
     // conversa pós-venda: guarda só o necessário para mostrar no Despachar (quem escreveu, texto, quando)
     if (!j.referencia) return 'sem pedido';
     const eu = String(j.ml_user_id);
-    const itens = (d.messages || []).map((m) => ({ id: m.id, de: String((m.from || {}).user_id) === eu ? 'eu' : 'comprador', texto: String(m.text || '').slice(0, 3500), em: (m.message_date || {}).created || (m.message_date || {}).received || null, ok: !m.message_moderation || ['clean', null, undefined].includes(m.message_moderation.status) }))
+    const itens = (d.messages || []).map((m) => ({ id: m.id, de: String((m.from || {}).user_id) === eu ? 'eu' : 'comprador', de_id: String((m.from || {}).user_id || ''), texto: String(m.text || '').slice(0, 3500), em: (m.message_date || {}).created || (m.message_date || {}).received || null, ok: !m.message_moderation || ['clean', null, undefined].includes(m.message_moderation.status) }))
       .sort((x, y) => String(x.em).localeCompare(String(y.em)));
     const ult = itens[itens.length - 1];
-    const msgs = { itens: itens.slice(-30), aguardando: !!ult && ult.de === 'comprador', max: d.seller_max_message_length || 350, bloqueio: (d.conversation_status || {}).substatus || null, lido_em: new Date().toISOString() };
+    const ultComp = itens.filter((x) => x.de === 'comprador').pop();
+    const msgs = { itens: itens.slice(-30), aguardando: !!ult && ult.de === 'comprador', responder_para: ultComp ? ultComp.de_id : null, max: d.seller_max_message_length || 350, bloqueio: (d.conversation_status || {}).substatus || null, lido_em: new Date().toISOString() };
     await q(`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('mensagens', $1::jsonb) where id=$2::bigint`, [JSON.stringify(msgs), j.referencia]);
     return itens.length + ' mensagem(ns)' + (msgs.aguardando ? ', comprador aguardando resposta' : '');
   }
@@ -548,6 +549,7 @@ async function worker() {
     const r = await fetch('https://api.mercadolibre.com' + j.caminho, init);
     const txt = await r.text();
     if (r.ok && j.tipo === 'nf_ml' && j.referencia) await sql`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('nf_ml', jsonb_build_object('em', now(), 'nfe_id', ${String((j.corpo || {}).nfe_id)}::text)) where id=${j.referencia}::bigint`;
+    if (r.ok && j.tipo === 'msg_enviar' && j.referencia) { try { await enfileirar('sync_msgs', j.ml_user_id, j.caminho.split('?')[0] + '?tag=post_sale&mark_as_read=false&limit=50', j.referencia); } catch (e) { console.error('msg_enviar', e.message); } }
     if (r.status === 429) {
       const n = Number(j.tentativas || 0) + 1;
       await sql`update ml_jobs set status='pendente', tentativas=${n}, tentar_apos=now()+make_interval(secs=>${Math.min(3600, 30 * 2 ** n + Math.floor(Math.random() * 30))}), http_status=429 where id=${j.id}`;

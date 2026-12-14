@@ -2286,6 +2286,26 @@ const ROTAS = {
       where not exists (select 1 from ml_jobs where caminho=$1 and ml_user_id=$2::bigint and status in ('pendente','executando'))`, [caminho, p.loja, p.id]);
     return { ok: true };
   },
+  // responde ao comprador (cada envio é um clique seu, com o texto que você escreveu; nada automático). Só quando o comprador já escreveu.
+  async 'POST /api/pedidos/mensagens/responder'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const texto = String(b.texto || '').trim();
+    if (texto.length < 2) return { erro: 'Escreva a mensagem.' };
+    if (texto.length > 350) return { erro: 'O Mercado Livre aceita até 350 caracteres (você escreveu ' + texto.length + ').' };
+    if (/[^\u0000-\u00ff]/.test(texto)) return { erro: 'Use só letras e símbolos comuns (sem emojis ou caracteres especiais): o Mercado Livre bloqueia o resto.' };
+    if (/https?:|www\.|\.com\b|@|\d{8,}/i.test(texto)) return { erro: 'Mensagem com link, e-mail ou telefone é bloqueada pelo Mercado Livre. Tire isso e tente de novo.' };
+    const ids = await idsNivel(u, 3);
+    const [p] = await q(`select id::text id, ml_user_id::text loja, pack_id::text pack, dados->'mensagens'->>'responder_para' para from ml_pedidos where id::text=$1 and ml_user_id = any($2::bigint[])`, [String(b.pedido || '').replace(/\D/g, ''), ids]);
+    if (!p) return { erro: 'Pedido não encontrado nas suas lojas (ou você não tem permissão para responder).' };
+    if (!p.para) return { erro: 'O comprador ainda não escreveu neste pedido (ou as mensagens ainda não foram lidas). Clique em Atualizar mensagens.' };
+    const caminho = `/messages/packs/${p.pack || p.id}/sellers/${p.loja}?tag=post_sale`;
+    const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id)
+      select 'msg_enviar',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
+      where not exists (select 1 from ml_jobs where tipo='msg_enviar' and referencia=$1 and status in ('pendente','executando')) returning id`,
+      [p.id, caminho, JSON.stringify({ from: { user_id: p.loja }, to: { user_id: p.para }, text: texto }), p.loja, u.uid]);
+    if (!j) return { erro: 'Já existe uma resposta deste pedido esperando na fila.' };
+    return { ok: true, job: j.id, aviso: (await travasDesligadas([p.loja])) ? 'Guardada na fila, mas há trava de escrita desligada no Admin: não vai ao Mercado Livre até ser liberada.' : 'Na fila: sai em cerca de 1 minuto.' };
+  },
   async 'GET /api/vendas'(u, url) {
     const ids = await idsNivel(u, 1);
     const dias = Math.min(400, Math.max(1, Number(url.searchParams.get('dias')) || 30));
