@@ -371,7 +371,7 @@ const TELAS = {
     const entregues = peds.filter((p) => p.fase === 'entregue').length;
     const aCaminho = peds.filter((p) => p.fase === 'enviada').length;
     const probl = peds.filter((p) => p.fase === 'cancelada' || p.fase === 'não entregue').length;
-    const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
+    const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada' && x.fase !== 'entregue')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
     const prods = Object.keys(sep).length;
     const hora = new Date().getHours(), saud = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite';
     const linhas = [atras ? `<b class="ruim">${n(atras)} atrasado(s)</b>` : null, hoje24 ? `${n(hoje24)} vence(m) em 24 h` : null].filter(Boolean).join(' · ');
@@ -556,7 +556,7 @@ const TELAS = {
       const retirada = (p.tags || []).includes('no_shipping'), op = (p.dados || {}).operacao || {};
       return { ...p, e, c, pz, op, horas, atrasado, velho, naoLiberado, noPrazoML, retirada, semEnvio: !e.status && !retirada,
         impressa: !!(e.etiqueta_impressa || e.substatus === 'printed'), nf: p.nf || null }; });
-    const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento' || p.fase === 'pronto para retirada');
+    const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento' || p.fase === 'pronto para retirada' || (p.retirada && p.op.entregue_em && !p.op.avisado_em && p.status === 'paid'));
     const ordenados = pend.slice().sort((x, y) => (x.pz ? x.pz.getTime() : 9e15) - (y.pz ? y.pz.getTime() : 9e15));
     const lista = f.ped ? ordenados.filter((p) => String(p.id) === String(f.ped)) : ordenados;
     const resumo = (p) => { const it = p.itens || [], t = String((it[0] || {}).titulo || 'pedido');
@@ -588,12 +588,14 @@ const TELAS = {
       return `<div>${nomes} <small>e mais ${n(it.length - 3)}</small></div>`; };
     const acao = (p) => { const url = p.e && p.envio_id ? `https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe` : null;
       if (!p.nf) return `<a class="btn op-b-nf" href="#notas" data-acao="nf-do-pedido" data-id="${esc(p.id)}">Emitir nota fiscal</a>`;
-      if (p.retirada) return p.op.separado_em
-        ? `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="entregue">Entreguei ao comprador</a> <a class="btn" href="https://vendedores.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe" target="_blank" rel="noopener">Abrir no Mercado Livre ↗ (Avisar entrega)</a> <a class="btn" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="desfazer">Desfazer separado</a>`
+      if (p.retirada) return p.op.entregue_em
+        ? `<a class="btn primario" href="https://vendedores.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe" target="_blank" rel="noopener">Abrir no Mercado Livre ↗ e clicar em Avisar entrega</a> <a class="btn" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="avisado">Já avisei no Mercado Livre</a>`
+        : p.op.separado_em
+        ? `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="entregue">Entreguei ao comprador</a> <a class="btn" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="desfazer">Desfazer separado</a>`
         : `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="separado">Separei a peça — pronto para retirar</a>`;
       if (!p.impressa) return url ? `<a class="btn op-b-etq" href="${url}" target="_blank" rel="noopener">Imprimir etiqueta</a>` : `<span class="pill">etiqueta no Mercado Livre</span>`;
       return `<span class="pill ok">etiqueta impressa · aguardando o Mercado Livre</span>`; };
-    const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
+    const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada' && x.fase !== 'entregue')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
     const linhaTopo = pend.length ? `${n(pend.length)} ${pend.length === 1 ? 'pedido esperando' : 'pedidos esperando'}.${atras ? ` <b class="ruim">${n(atras)} atrasado(s).</b>` : ''}${semNf ? ` ${n(semNf)} sem nota.` : ''}` : 'Nada a despachar agora.';
     return `${semSync ? `<div class="aviso">${n(semSync)} pedido(s) com dado de envio desatualizado ou ausente. O prazo mostrado é o da última leitura do Mercado Livre — confira lá antes de tratar como atraso.</div>` : ''}
     <div class="op-cab">
