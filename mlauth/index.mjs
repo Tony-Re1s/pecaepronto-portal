@@ -132,7 +132,7 @@ async function gravarRaioX(j, d) {
     await gravarItens(j.ml_user_id, [d]);
     await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('item_em', now())) where id=$1 and ml_user_id=$2::bigint`, [d.id, String(j.ml_user_id)]);
   }
-  if (j.referencia === 'visitas' && d && typeof d === 'object') {
+  if ((j.referencia === 'visitas' || j.referencia === 'visitas_lote') && d && typeof d === 'object') {
     for (const [id, v] of Object.entries(d)) if (/^MLB\d+$/.test(id) && Number.isFinite(Number(v)))
       await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('visitas', $3::int, 'visitas_em', now())) where id=$1 and ml_user_id=$2::bigint`, [id, String(j.ml_user_id), Number(v)]);
   }
