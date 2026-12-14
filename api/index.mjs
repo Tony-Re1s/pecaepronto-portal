@@ -2295,9 +2295,18 @@ const ROTAS = {
     if (/[^\u0000-\u00ff]/.test(texto)) return { erro: 'Use só letras e símbolos comuns (sem emojis ou caracteres especiais): o Mercado Livre bloqueia o resto.' };
     if (/https?:|www\.|\.com\b|@|\d{8,}/i.test(texto)) return { erro: 'Mensagem com link, e-mail ou telefone é bloqueada pelo Mercado Livre. Tire isso e tente de novo.' };
     const ids = await idsNivel(u, 3);
-    const [p] = await q(`select id::text id, ml_user_id::text loja, pack_id::text pack, dados->'mensagens'->>'responder_para' para from ml_pedidos where id::text=$1 and ml_user_id = any($2::bigint[])`, [String(b.pedido || '').replace(/\D/g, ''), ids]);
+    const [p] = await q(`select id::text id, ml_user_id::text loja, pack_id::text pack, dados->'mensagens'->>'responder_para' para, dados->'mensagens'->>'lido_em' lido from ml_pedidos where id::text=$1 and ml_user_id = any($2::bigint[])`, [String(b.pedido || '').replace(/\D/g, ''), ids]);
     if (!p) return { erro: 'Pedido não encontrado nas suas lojas (ou você não tem permissão para responder).' };
-    if (!p.para) return { erro: 'O comprador ainda não escreveu neste pedido (ou as mensagens ainda não foram lidas). Clique em Atualizar mensagens.' };
+    // comprador ainda não escreveu: a primeira mensagem do vendedor só sai por um motivo de contato (action guide, opção OTHER, texto livre, 1 por pedido até o comprador responder)
+    if (!p.para && !p.lido) return { erro: 'As mensagens deste pedido ainda não foram lidas. Clique em Atualizar mensagens e tente de novo.' };
+    if (!p.para) {
+      const [j0] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id)
+        select 'msg_enviar',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
+        where not exists (select 1 from ml_jobs where tipo='msg_enviar' and referencia=$1 and status in ('pendente','executando')) returning id`,
+        [p.id, `/messages/action_guide/packs/${p.pack || p.id}/option?tag=post_sale`, JSON.stringify({ option_id: 'OTHER', text: texto }), p.loja, u.uid]);
+      if (!j0) return { erro: 'Já existe uma mensagem deste pedido esperando na fila.' };
+      return { ok: true, job: j0.id, aviso: (await travasDesligadas([p.loja])) ? 'Guardada na fila, mas há trava de escrita desligada no Admin: não vai ao Mercado Livre até ser liberada.' : 'Na fila: sai em cerca de 1 minuto. O Mercado Livre permite uma mensagem sua até o comprador responder.' };
+    }
     const caminho = `/messages/packs/${p.pack || p.id}/sellers/${p.loja}?tag=post_sale`;
     const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id)
       select 'msg_enviar',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5

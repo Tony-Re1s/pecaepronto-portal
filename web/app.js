@@ -181,7 +181,7 @@ function msgsHtml(p) {
   const nova = !!(m && m.aguardando);
   const resumo = `Conversa com o comprador${it.length ? ` (${n(it.length)})` : ''}${nova ? ' <b class="msg-nova">● nova mensagem</b>' : ''}`;
   return `<details class="op-msgs"${nova ? ' open' : ''}><summary>${resumo}</summary>${nova ? '<div class="op-nf falta">Comprador aguardando sua resposta</div>' : ''}${lista || (m ? '<small>Sem mensagens do comprador.</small>' : '<small>Mensagens ainda não lidas do Mercado Livre.</small>')}
-    ${m && m.responder_para ? `<div class="msg-resp"><textarea data-msg-txt="${esc(p.id)}" maxlength="350" rows="2" placeholder="Responder ao comprador (até 350 caracteres, sem link, e-mail ou telefone)"></textarea><a class="btn primario" href="#despachar" data-acao="msg-enviar" data-id="${esc(p.id)}">Enviar resposta</a></div>` : ''}
+    ${m && (m.responder_para || (m.lido_em && !m.bloqueio)) ? `<div class="msg-resp"><textarea data-msg-txt="${esc(p.id)}" maxlength="350" rows="2" placeholder="${m.responder_para ? 'Responder ao comprador' : 'Avisar o comprador (primeira mensagem: o ML permite só uma até ele responder)'} — até 350 caracteres, sem link, e-mail ou telefone"></textarea><a class="btn primario" href="#despachar" data-acao="msg-enviar" data-id="${esc(p.id)}">${m.responder_para ? 'Enviar resposta' : 'Avisar o comprador'}</a></div>` : ''}
     <a class="btn" href="#despachar" data-acao="msg-atualizar" data-id="${esc(p.id)}">Atualizar mensagens</a>${m && m.lido_em ? ` <small>lidas em ${esc(dt(m.lido_em))}</small>` : ''}</details>`;
 }
 function linhaPedido(p) {
