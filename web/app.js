@@ -15,12 +15,14 @@ const ASSUNTO_TELA = { painel: ['pedidos', 'itens'], opdia: ['pedidos', 'envios'
   opperguntas: ['perguntas'], perguntas: ['perguntas'], opdevolucoes: ['reclamacoes'], devolucoes: ['reclamacoes'], anuncios: ['itens'] };
 const hhmm = (s) => { const d = new Date(s), h = new Date(); const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   return d.toDateString() === h.toDateString() ? hora : d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + hora; };
+const dataHoraLonga = (s) => { const d = new Date(s), hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? `hoje às ${hora}` : `em ${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} às ${hora}`; };
 async function etiquetaHora(rota) {
   const a = ASSUNTO_TELA[rota]; if (!a) return;
   try {
     const r = await api('/api/atualizacao'); if (!r || r.erro) return;
     const NOME = { pedidos: 'vendas', envios: 'envios', perguntas: 'perguntas', reclamacoes: 'devoluções' };
-    const partes = a.map((k) => k === 'itens' ? (r.itens_de ? `anúncios lidos entre ${hhmm(r.itens_de)} e ${hhmm(r.itens_ate)}` : null) : (r[k] ? `${NOME[k]} lidas às ${hhmm(r[k])}` : null)).filter(Boolean);
+    const partes = a.map((k) => k === 'itens' ? (r.itens_de ? `anúncios: o mais antigo foi lido ${dataHoraLonga(r.itens_de)} · o mais recente ${dataHoraLonga(r.itens_ate)}` : null) : (r[k] ? `${NOME[k]} lidas às ${hhmm(r[k])}` : null)).filter(Boolean);
     const main = document.querySelector('main'); if (!main || !partes.length) return;
     main.insertAdjacentHTML('afterbegin', `<div class="atualizado-em">Atualizado: ${partes.join(' · ')}${a.includes('itens') ? '' : ' · mudanças novas chegam por aviso do ML em minutos'}</div>`);
   } catch {}
@@ -379,7 +381,8 @@ const diasDe = (x) => Math.floor((Date.now() - new Date(x)) / 864e5);
 const TELAS = {
   // ---------- Operação: telas do trabalho do dia (grupo novo, não substitui nada) ----------
   async opdia() {
-    const r = await api('/api/vendas?dias=30');
+    const [r, vdb] = await Promise.all([api('/api/vendas?dias=30'), api('/api/visitas-loja').catch(() => null)]);
+    visLojaMisturar(vdb);
     const peds = (r.pedidos || []).map(linhaPedido);
     const pend = peds.filter((p) => p.fase === 'a enviar' || p.fase === 'em andamento');
     const comPrazo = pend.map((p) => { const e = (p.dados || {}).envio || {}; const pz = e.prazo_despacho ? new Date(e.prazo_despacho) : null;
@@ -414,7 +417,7 @@ const TELAS = {
       <div class="acoes"><a class="btn" href="#despachar">Abrir o Despachar</a><a class="btn" href="#vendas">Relatório de vendas e lucro</a></div>
     </div>
     <div class="bloco"><h2>Visitas da loja</h2>
-      <div class="sub-titulo">Quantas vezes os anúncios foram abertos. A consulta ao Mercado Livre é só de leitura e leva até 1 minuto.</div>
+      <div class="sub-titulo">Quantas vezes os anúncios foram abertos. O portal lê sozinho todo dia de madrugada (03:30); o botão consulta agora, só leitura, e pode levar alguns minutos.</div>
       <div id="vis-loja">${visLojaHtml(visLojaLer(), false)}</div>
       <div class="acoes"><button class="btn" type="button" data-acao="visitas-loja">Ver visitas da loja</button></div>
     </div>`;
@@ -1416,7 +1419,7 @@ const TELAS = {
     return `<div><h1>Anúncios</h1><div class="sub-titulo">Dados da última sincronização (sem consultar o ML de novo). Cada linha mostra de onde sai o lucro: preço − tarifa − frete − embalagem = líquido; líquido − custo do produto = lucro.</div></div>
     ${blocoRegras(R)}
     ${blocoSync(sy)}
-    <div class="bloco"><div class="sub-titulo">Visitas ficam numa coluna, com a data da última consulta (total dos últimos 2 anos, como o ML informa). Só leitura; vem da consulta de visitas do ML, a mesma do Raio-X.</div>
+    <div class="bloco"><div class="sub-titulo">Visitas ficam numa coluna, com a data da última consulta (total dos últimos 2 anos, como o ML informa). Só leitura; vem da consulta de visitas do ML, a mesma do Raio-X. Atualizadas sozinhas todo dia de madrugada (03:30); o botão força agora.</div>
       <div id="vis-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="visitas-anuncios">Atualizar visitas dos anúncios ativos</button></div></div>
     <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div>${(() => { const rev = l.filter((i) => i.status === 'under_review' || (i.status === 'inactive' && !String(i.sub_status || '').includes('deleted'))).length, neg = l.filter((i) => i.margem != null && i.margem < 0).length;
       return `<div class="kpi ${rev ? 'ruim' : ''}"><span>Em revisão / inativos</span><strong>${n(rev)}</strong></div><div class="kpi ${neg ? 'ruim' : ''}"><span>Margem negativa</span><strong>${n(neg)}</strong></div>`; })()}</div>
@@ -2786,6 +2789,14 @@ const cvNome = (p) => { const a = {}; for (const x of p.attributes || []) a[x.id
 // visitas da loja: o último resultado fica guardado neste aparelho para não sumir ao recarregar
 const visLojaChave = () => 'pp_vis_loja_' + (lojaSel() || 'todas');
 function visLojaLer() { try { return JSON.parse(localStorage.getItem(visLojaChave()) || '{}') || {}; } catch { return {}; } }
+// o que a rotina diária gravou no banco entra no lugar do guardado no aparelho quando for mais novo
+function visLojaMisturar(db) {
+  if (!db || db.erro) return;
+  const loc = visLojaLer(), mais = (a, b) => !a || (b && new Date(b) > new Date(a));
+  let mudou = false;
+  for (const c of ['v7', 'v30']) if (db[c] != null && mais(loc['em_' + c], db['em_' + c])) { loc[c] = db[c]; loc['em_' + c] = db['em_' + c]; mudou = true; }
+  if (mudou) visLojaGuardar(loc);
+}
 function visLojaGuardar(est) { try { localStorage.setItem(visLojaChave(), JSON.stringify({ v7: est.v7 ?? null, v30: est.v30 ?? null, em_v7: est.em_v7 || null, em_v30: est.em_v30 || null })); } catch {} }
 function visLojaHtml(est, carregando) {
   if (!est || (est.v7 == null && est.v30 == null)) return carregando ? '<div class="carregando">Consultando o Mercado Livre pela fila (pode levar alguns minutos se a fila estiver ocupada)…</div>' : (est && est.falha ? '<div class="aviso">Não consegui ler as visitas agora. Tente de novo em alguns minutos.</div>' : '');
