@@ -2838,6 +2838,14 @@ Responda só com o texto da resposta.`;
         (select count(*)::int from ml_jobs j where j.ml_user_id=l.ml_user_id and j.status='pendente' and j.tipo like 'sync%') na_fila
         from lojas l where l.ml_user_id = any($1::bigint[])`, [ids, lista]);
   },
+  // hora da última leitura do ML por assunto, das lojas que o usuário vê (a mais antiga, para não prometer fresco demais)
+  async 'GET /api/atualizacao'(u) {
+    const ids = await idsNivel(u, 1);
+    const ult = async (tipo) => (await q(`select min(ult) em from (select max(concluido_em) ult from ml_jobs where tipo=$1 and status='ok' and ml_user_id = any($2::bigint[]) group by ml_user_id) x`, [tipo, ids]))[0]?.em || null;
+    const [pedidos, envios, perguntas, reclamacoes] = await Promise.all([ult('sync_pedidos'), ult('sync_envio_det'), ult('sync_perguntas'), ult('sync_reclamacoes')]);
+    const [it] = await q(`select min(sincronizado_em) de, max(sincronizado_em) ate from ml_itens where ml_user_id = any($1::bigint[]) and status in ('active','paused')`, [ids]);
+    return { pedidos, envios, perguntas, reclamacoes, itens_de: it?.de || null, itens_ate: it?.ate || null };
+  },
   async 'POST /api/sync'(u, url, req) {
     // pede uma sincronização completa (só GETs, só loja liberada)
     const b = await req.json().catch(() => ({}));

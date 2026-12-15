@@ -414,3 +414,5 @@ tr.fin-hist td{background:#FAFAFA}
 .msg-nova{color:#b91c1c}
 .op-passos{margin-top:8px;font-size:13px;display:flex;gap:12px;flex-wrap:wrap;color:#64748b}
 .op-passos .ok{color:#166534;font-weight:600}
+
+.atualizado-em{color:var(--suave);font-size:12px;margin:0 0 8px}
