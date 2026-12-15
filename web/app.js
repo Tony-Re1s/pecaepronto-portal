@@ -597,8 +597,11 @@ const TELAS = {
         : p.op.separado_em
         ? `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="entregue">Entreguei ao comprador</a> <a class="btn" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="desfazer">Desfazer separado</a>`
         : `<a class="btn primario" href="#despachar" data-acao="op-estado" data-id="${esc(p.id)}" data-ev="separado">Separei a peça — pronto para retirar</a>`;
-      if (!p.impressa) return url ? `<a class="btn op-b-etq" href="${url}" target="_blank" rel="noopener">Imprimir etiqueta</a>` : `<span class="pill">etiqueta no Mercado Livre</span>`;
-      return `<span class="pill ok">etiqueta impressa · aguardando o Mercado Livre</span>`; };
+      if (p.e.modo === 'self_service') return `<span class="pill">Flex não tem etiqueta</span>`;
+      if (p.etiqueta_salva) return `<a class="btn op-b-etq" href="#despachar" data-acao="etq-abrir" data-id="${esc(p.id)}">Reimprimir etiqueta</a>`;
+      if (!url) return `<span class="pill">sem envio no Mercado Livre</span>`;
+      if ((p.e.status || p.envio_status) !== 'ready_to_ship') return `<button class="btn op-b-etq" disabled style="opacity:.5" title="O Mercado Livre ainda não liberou a etiqueta">Imprimir etiqueta</button> <small>O Mercado Livre ainda não liberou a etiqueta</small>`;
+      return `<a class="btn op-b-etq" href="#despachar" data-acao="etq-abrir" data-id="${esc(p.id)}">Imprimir etiqueta</a>`; };
     const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada' && x.fase !== 'entregue')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
     const linhaTopo = pend.length ? `${n(pend.length)} ${pend.length === 1 ? 'pedido esperando' : 'pedidos esperando'}.${atras ? ` <b class="ruim">${n(atras)} atrasado(s).</b>` : ''}${semNf ? ` ${n(semNf)} sem nota.` : ''}` : 'Nada a despachar agora.';
     return `${semSync ? `<div class="aviso">${n(semSync)} pedido(s) com dado de envio desatualizado ou ausente. O prazo mostrado é o da última leitura do Mercado Livre — confira lá antes de tratar como atraso.</div>` : ''}
@@ -2289,6 +2292,28 @@ document.addEventListener('click', async (ev) => {
     if (!confirm('Enviar esta mensagem ao comprador do pedido ' + b.dataset.id + '?\n\n' + t + '\n\nDepois de enviada, não dá para apagar.')) return;
     const r = await api('/api/pedidos/mensagens/responder', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id, texto: t }) });
     if (r.erro) return alert(r.erro); if (ta) ta.value = ''; alert(r.aviso || 'Enviada para a fila.'); return; }
+  if (a === 'etq-abrir') {
+    ev.preventDefault();
+    const texto = b.textContent, win = window.open('', '_blank');
+    if (win) win.document.write('<p style="font-family:sans-serif">Buscando a etiqueta…</p>');
+    b.textContent = 'Buscando…';
+    const falha = (m) => { if (win) win.close(); b.textContent = texto; alert(m); };
+    const r = await api('/api/etiqueta/pedir', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id }) });
+    if (r.erro) return falha(r.erro);
+    for (let i = 0; i < 40; i++) {
+      const g = await api('/api/etiqueta?pedido=' + encodeURIComponent(b.dataset.id));
+      if (g.erro) return falha(g.erro);
+      if (g.pronto) {
+        const bin = atob(g.pdf), bytes = new Uint8Array(bin.length); for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        if (win) win.location = url; else window.open(url, '_blank');
+        b.textContent = 'Reimprimir etiqueta';
+        return;
+      }
+      await new Promise((res) => setTimeout(res, 3000));
+    }
+    return falha('A etiqueta ainda está sendo buscada. Tente de novo em instantes.');
+  }
   if (a === 'op-estado') { ev.preventDefault(); const r = await api('/api/pedidos/operacao', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id, evento: b.dataset.ev }) }); if (r.erro) return alert(r.erro); if (b.dataset.ev === 'entregue') { const w = window.open('https://vendedores.mercadolivre.com.br/vendas/' + encodeURIComponent(b.dataset.id) + '/detalhe', '_blank', 'noopener'); if (!w) alert('Entrega registrada no portal. Agora abra o pedido no Mercado Livre e clique em Avisar entrega (o navegador bloqueou a abertura automática).'); } rotear(); return; }
   if (a === 'msg-atualizar') { ev.preventDefault(); b.textContent = 'Buscando… volte em 1 minuto'; b.setAttribute('aria-disabled', 'true'); api('/api/pedidos/mensagens/atualizar', { method: 'POST', body: JSON.stringify({ pedido: b.dataset.id }) }).then((r) => { if (r && r.erro) alert(r.erro); }); return; }
   if (a === 'nf-do-pedido') { try { sessionStorage.setItem('pp_nf_pedido', b.dataset.id); sessionStorage.setItem('pp_nf_volta', b.dataset.id); } catch {} }
