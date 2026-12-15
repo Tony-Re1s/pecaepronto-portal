@@ -139,6 +139,10 @@ async function gravarRaioX(j, d) {
     await gravarItens(j.ml_user_id, [d]);
     await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('item_em', now())) where id=$1 and ml_user_id=$2::bigint`, [d.id, String(j.ml_user_id)]);
   }
+  if (j.referencia === 'visitas_loja' && d && typeof d === 'object') {
+    const m = /[?&]last=(\d+)/.exec(j.caminho || ''), tot = Array.isArray(d.results) ? d.results.reduce((t, x) => t + Number(x.total || 0), 0) : Number(d.total_visits);
+    if (m && Number.isFinite(tot)) await q(`insert into loja_visitas(ml_user_id, janela, total, lido_em) values ($1::bigint, $2::int, $3::int, now()) on conflict (ml_user_id, janela) do update set total=excluded.total, lido_em=now()`, [String(j.ml_user_id), Number(m[1]), Math.round(tot)]);
+  }
   if ((j.referencia === 'visitas' || j.referencia === 'visitas_lote') && d && typeof d === 'object') {
     for (const [id, v] of Object.entries(d)) if (/^MLB\d+$/.test(id) && Number.isFinite(Number(v)))
       await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('visitas', $3::int, 'visitas_em', now())) where id=$1 and ml_user_id=$2::bigint`, [id, String(j.ml_user_id), Number(v)]);
@@ -449,6 +453,20 @@ async function posSync(j, d) {
   }
   return '';
 }
+// Rotina diária das lojas rápidas (madrugada, 03:30 a 08:00, horário de São Paulo, uma vez por dia): relê todos os anúncios (rede de segurança para aviso perdido),
+// visitas dos anúncios ativos (de 20 em 20) e visitas da loja de 7 e 30 dias. Tudo só leitura, pela fila, e gravado no banco.
+async function rotinaDiaria(ml) {
+  const sp = new Date(Date.now() - 3 * 3600e3), min = sp.getUTCHours() * 60 + sp.getUTCMinutes(), hoje = sp.toISOString().slice(0, 10);
+  if (min < 3 * 60 + 30 || min >= 8 * 60) return;
+  const chave = 'rotina_diaria_' + ml;
+  if ((await cfg(chave)) === hoje) return;
+  await sql`insert into app_config(chave, valor) values (${chave}, ${hoje}) on conflict (chave) do update set valor=excluded.valor`;
+  const todos = (await sql`select id from ml_itens where ml_user_id=${ml} and status in ('active','paused') order by sincronizado_em nulls first, id`).map((x) => x.id);
+  for (let i = 0; i < todos.length; i += 20) await enfileirar('sync_itens_det', ml, '/items/bulk?ids=' + todos.slice(i, i + 20).join(',') + '&attributes=' + ITEM_ATTR_BULK);
+  const ativos = (await sql`select id from ml_itens where ml_user_id=${ml} and status='active' order by (dados->'raiox'->>'visitas_em') nulls first, id`).map((x) => x.id);
+  for (let i = 0; i < ativos.length; i += 20) await enfileirar('consulta', ml, '/visits/items?ids=' + ativos.slice(i, i + 20).join(','), 'visitas_lote');
+  for (const dias of [7, 30]) await enfileirar('consulta', ml, `/users/${ml}/items_visits/time_window?last=${dias}&unit=day`, 'visitas_loja');
+}
 // Notificações recebidas viram GETs na fila (só lojas liberadas para sincronizar) + rotina periódica.
 async function agendarSync() {
   const lojas = await lojasSync();
@@ -497,6 +515,7 @@ async function agendarSync() {
   // lojas da lista app_config.sync_rapido_lojas (padrão: Peça & Pronto) são varridas de hora em hora; as demais, a cada 6 h
   const rapidas = String((await cfg('sync_rapido_lojas')) || '3858226365').split(',').map((x) => x.trim()).filter(Boolean);
   for (const ml of lojas) {
+    if (rapidas.includes(String(ml))) { try { await rotinaDiaria(ml); } catch (e) { console.error('rotinaDiaria', e.message); } }
     const intervalo = rapidas.includes(String(ml)) ? '1 hour' : '6 hours';
     const [rec] = await sql`select 1 from ml_jobs where ml_user_id=${ml} and tipo='sync_pedidos' and criado_em > now() - ${intervalo}::interval limit 1`;
     if (rec) continue;

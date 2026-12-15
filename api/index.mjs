@@ -2846,6 +2846,13 @@ Responda só com o texto da resposta.`;
     const [it] = await q(`select min(sincronizado_em) de, max(sincronizado_em) ate from ml_itens where ml_user_id = any($1::bigint[]) and status in ('active','paused')`, [ids]);
     return { pedidos, envios, perguntas, reclamacoes, itens_de: it?.de || null, itens_ate: it?.ate || null };
   },
+  // visitas da loja (7 e 30 dias) gravadas pela rotina diária ou pela consulta manual; soma as lojas que o usuário vê
+  async 'GET /api/visitas-loja'(u) {
+    const ids = await idsNivel(u, 1);
+    const l = await q(`select janela, sum(total)::int total, min(lido_em) em from loja_visitas where ml_user_id = any($1::bigint[]) group by janela`, [ids]);
+    const g = (j) => l.find((x) => Number(x.janela) === j);
+    return { v7: g(7)?.total ?? null, em_v7: g(7)?.em ?? null, v30: g(30)?.total ?? null, em_v30: g(30)?.em ?? null };
+  },
   async 'POST /api/sync'(u, url, req) {
     // pede uma sincronização completa (só GETs, só loja liberada)
     const b = await req.json().catch(() => ({}));
