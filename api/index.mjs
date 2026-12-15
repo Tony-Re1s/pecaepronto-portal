@@ -2799,6 +2799,11 @@ Responda só com o texto da resposta.`;
           [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : null,
            peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null, tipo || null, composicao ?? null]);
       }
+      // estoque automático: tri-estado (true/false/null = segue o fornecedor); só mexe quando o campo veio no pedido
+      if (it.estoque_auto !== undefined) {
+        const v = it.estoque_auto === 'sim' || it.estoque_auto === true ? true : it.estoque_auto === 'nao' || it.estoque_auto === false ? false : null;
+        await q('update produtos set estoque_auto=$3 where dono_id = any($1::bigint[]) and codigo=$2', [donos, cod, v]);
+      }
       const pp = String(it.pp || '').trim().toUpperCase().slice(0, 40);
       if (pp) {
         await q(`insert into pp_codigo(dono_id, pp, codigo) values($1,$2,$3)
