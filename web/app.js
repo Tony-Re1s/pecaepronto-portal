@@ -1418,7 +1418,6 @@ const TELAS = {
     ${blocoSync(sy)}
     <div class="bloco"><div class="sub-titulo">Visitas aparecem embaixo do título de cada anúncio (total dos últimos 2 anos, como o ML informa). Só leitura.</div>
       <div id="vis-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="visitas-anuncios">Atualizar visitas dos anúncios ativos</button></div></div>
-    ${blocoDescricoes(l)}
     <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div>${(() => { const rev = l.filter((i) => i.status === 'under_review' || (i.status === 'inactive' && !String(i.sub_status || '').includes('deleted'))).length, neg = l.filter((i) => i.margem != null && i.margem < 0).length;
       return `<div class="kpi ${rev ? 'ruim' : ''}"><span>Em revisão / inativos</span><strong>${n(rev)}</strong></div><div class="kpi ${neg ? 'ruim' : ''}"><span>Margem negativa</span><strong>${n(neg)}</strong></div>`; })()}</div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
@@ -2784,15 +2783,6 @@ function cvMostrar() {
   el.innerHTML = ids.length ? `<div class="tabela"><table class="sem-ordem"><tbody>${ids.slice(0, 300).map((id) => `<tr><td>${esc(o[id])}<br><small>${esc(id)}</small></td><td><button class="btn" type="button" data-acao="cv-tirar" data-id="${esc(id)}">Tirar</button></td></tr>`).join('')}</tbody></table></div>${ids.length > 300 ? `<small>Mostrando 300 de ${ids.length}.</small>` : ''}` : '<p class="vazio">Nenhum veículo na lista.</p>';
 }
 const cvNome = (p) => { const a = {}; for (const x of p.attributes || []) a[x.id] = x.value_name; return [a.BRAND, a.MODEL, a.VEHICLE_YEAR, a.SHORT_VERSION || a.TRIM || a.VERSION, a.ENGINE, a.FUEL_TYPE].filter(Boolean).join(' · ') || p.name || p.id; };
-function blocoDescricoes(l) {
-  const ap = l.filter((i) => i.status === 'active' || i.status === 'paused'), ver = ap.filter((i) => i.descricao_em);
-  const sem = ver.filter((i) => i.descricao_tam === 0).length, com = ver.length - sem;
-  return `<div class="bloco"><div class="sub-titulo">Descrição dos anúncios (só leitura): confere se cada anúncio ativo ou pausado tem descrição, se traz o brinde e se ainda tem a linha “Código do fabricante”.</div>
-    <div class="grade"><div class="kpi"><span>Conferidos</span><strong>${n(ver.length)}</strong><small>de ${n(ap.length)}</small></div><div class="kpi"><span>Sem descrição</span><strong>${n(sem)}</strong></div><div class="kpi"><span>Com descrição</span><strong>${n(com)}</strong><small>${n(ver.filter((i) => i.desc_brinde).length)} com brinde · ${n(ver.filter((i) => i.desc_codfab).length)} com código do fabricante</small></div></div>
-    <div id="desc-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="descricoes-anuncios">Conferir descrições (100 por vez)</button>
-    <button class="btn" type="button" data-acao="descricoes-exemplos">Ver 5 exemplos de descrição</button>
-    <button class="btn" type="button" data-acao="descricoes-enviar">Enviar descrições (100 por vez)</button></div><div id="desc-ex"></div></div>`;
-}
 // visitas da loja: o último resultado fica guardado neste aparelho para não sumir ao recarregar
 const visLojaChave = () => 'pp_vis_loja_' + (lojaSel() || 'todas');
 function visLojaLer() { try { return JSON.parse(localStorage.getItem(visLojaChave()) || '{}') || {}; } catch { return {}; } }
