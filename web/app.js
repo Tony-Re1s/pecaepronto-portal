@@ -1386,7 +1386,7 @@ const TELAS = {
       </div>
       <button class="btn primario">Salvar produto</button><div id="mfprod"></div></form></div></div>
     <div class="bloco"><div class="acoes"><button class="btn primario" type="button" data-acao="novo-prod">+ Novo produto</button></div></div>
-    <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Planilha .xlsx com uma linha de cabeçalho (os nomes das colunas, em qualquer ordem) e uma linha por produto. Colunas aceitas: codigo, nome, custo, peso, estoque, ncm, ean, marca, linha, fornecedor, pp, cfop, csosn, cest, tipo, composicao, estoque_auto. A coluna pp é o código PP do anúncio, e vincula o código PP a este produto. tipo é "simples" ou "kit"; para kit, composicao lista os componentes assim: 8450515:2,8501223:2 (código:quantidade, separados por vírgula). estoque_auto é "sim" ou "nao" (deixe vazio para não mexer). Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
+    <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Planilha .xlsx com uma linha de cabeçalho (os nomes das colunas, em qualquer ordem) e uma linha por produto, na primeira aba. Colunas aceitas: codigo, nome, custo, peso, estoque, ncm, ean, marca, linha, fornecedor, pp, cfop, csosn, cest, tipo, estoque_auto. A coluna pp é o código PP do anúncio, e vincula o código PP a este produto. tipo é "simples" ou "kit"; para kit, a composição vai numa segunda aba chamada "composicao", com uma linha por componente e as colunas codigo (do kit), componente e qtd. estoque_auto é "sim" ou "nao" (deixe vazio para não mexer). Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
       <form id="fprodcsv" class="form-cert"><label>Arquivo (.xlsx)<input type="file" name="arq" accept=".xlsx" required></label><button class="btn primario">Conferir e cadastrar</button><div id="mprodcsv"></div></form></div>
     <div class="bloco"><h2>Fornecedores</h2><div class="sub-titulo">Consulta automática de estoque pela API do fornecedor: ligue por fornecedor; no produto dá para fazer exceção. Giro = vendas de 90 dias ÷ estoque do fornecedor.</div>
       <div class="tabela"><table class="sem-ordem"><thead><tr><th>Fornecedor</th><th>Produtos</th><th>Com estoque</th><th>Estoque baixo</th><th>Estoque total</th><th>Vendas 90 d</th><th>Giro</th><th>Estoque automático (API)</th><th>Fonte</th><th>Última consulta</th></tr></thead><tbody>
@@ -2950,16 +2950,31 @@ async function lerPlanilhaCarga(arq) {
   }
   return linhas;
 }
-// lê a planilha de cadastro de produtos: cabeçalho na primeira linha, com o nome das colunas (em qualquer ordem)
+// lê a planilha de cadastro de produtos: cabeçalho na primeira linha, com o nome das colunas (em qualquer ordem).
+// a composição dos kits fica numa aba à parte (ex.: "composicao"), uma linha por componente: codigo (do kit), componente, qtd.
 async function lerPlanilhaProdutos(arq) {
   await carregarXlsx();
   const wb = XLSX.read(await arq.arrayBuffer(), { type: 'array' });
-  const COL = ['codigo', 'nome', 'custo', 'peso', 'estoque', 'ncm', 'ean', 'marca', 'linha', 'fornecedor', 'pp', 'cfop', 'csosn', 'cest', 'tipo', 'composicao', 'estoque_auto'];
+  const COL = ['codigo', 'nome', 'custo', 'peso', 'estoque', 'ncm', 'ean', 'marca', 'linha', 'fornecedor', 'pp', 'cfop', 'csosn', 'cest', 'tipo', 'estoque_auto'];
   const linhas = [];
+  const composPorKit = {};
   for (const nome of wb.SheetNames) {
     const m = XLSX.utils.sheet_to_json(wb.Sheets[nome], { header: 1, defval: '' });
     if (!m.length) continue;
     const cab = (m[0] || []).map((c) => String(c).trim().toLowerCase());
+    // aba de composição: nome da aba começa com "composi" OU tem as colunas codigo + componente
+    if (/^composi/i.test(nome.trim()) || (cab.includes('codigo') && cab.includes('componente'))) {
+      const iCod = cab.indexOf('codigo'), iComp = cab.indexOf('componente'), iQtd = cab.indexOf('qtd');
+      if (iCod >= 0 && iComp >= 0) {
+        for (const row of m.slice(1)) {
+          const kit = String(row[iCod] ?? '').trim(), comp = String(row[iComp] ?? '').trim();
+          if (!kit || !comp) continue;
+          const qtd = Math.max(1, Number(iQtd >= 0 ? row[iQtd] : 1) || 1);
+          (composPorKit[kit] ||= []).push({ codigo: comp, qtd });
+        }
+        continue;
+      }
+    }
     const idx = Object.fromEntries(COL.map((c) => [c, cab.indexOf(c)]));
     if (idx.codigo < 0) continue;
     for (const row of m.slice(1)) {
@@ -2967,6 +2982,7 @@ async function lerPlanilhaProdutos(arq) {
       const o = {}; for (const c of COL) { const i = idx[c]; if (i >= 0 && row[i] !== '' && row[i] != null) o[c] = row[i]; } linhas.push(o);
     }
   }
+  for (const it of linhas) if (composPorKit[it.codigo]) it.composicao = composPorKit[it.codigo];
   return linhas;
 }
 
@@ -3055,10 +3071,7 @@ document.addEventListener('submit', async (ev) => {
   if (id === 'fprodcsv') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
     msg('mprodcsv', 'Lendo a planilha…', true);
     let linhas; try { linhas = await lerPlanilhaProdutos(arq); } catch { return msg('mprodcsv', 'Não consegui ler a planilha.'); }
-    const itens = linhas.map((it) => { it = { ...it, novo: true };
-      // composicao vem como "8450515:2,8501223:2" (código:quantidade); vira o array que a rota espera
-      if (it.composicao) it.composicao = String(it.composicao).split(',').map((s) => s.trim()).filter(Boolean).map((s) => { const [cod, qd] = s.split(':'); return { codigo: (cod || '').trim(), qtd: Math.max(1, Number(qd) || 1) }; }).filter((x) => x.codigo);
-      return it; });
+    const itens = linhas.map((it) => ({ ...it, novo: true }));
     if (!itens.length) return msg('mprodcsv', 'Nenhuma linha válida. A planilha precisa de uma coluna "codigo" com o cabeçalho na primeira linha.');
     const jah = (window.__PRODS || []).map((x) => String(x.codigo));
     const novos = itens.filter((i) => !jah.includes(String(i.codigo))).length;
