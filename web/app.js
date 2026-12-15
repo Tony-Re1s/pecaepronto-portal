@@ -2786,15 +2786,16 @@ function visLojaHtml(est, carregando) {
   const kpi = (tit, v, dias, em) => `<div class="kpi"><span>${tit}</span><strong>${v != null ? n(v) : (carregando ? '…' : '—')}</strong><small>${v != null ? n(Math.round(v / dias)) + ' por dia' : ''}${v != null && em ? ' · consulta de ' + hora(em) : ''}</small></div>`;
   return `<div class="grade">${kpi('Últimos 7 dias', est.v7, 7, est.em_v7)}${kpi('Últimos 30 dias', est.v30, 30, est.em_v30)}</div>${carregando ? '<small>Atualizando…</small>' : ''}`;
 }
+const apiSegura = (c, o) => api(c, o).catch((e) => { if (e && e.message === 'login') throw e; return { erro: 'O portal não respondeu agora. Tente de novo em instantes.' }; });
 async function consultar(tipo, extra, alvo) {
   const el = document.getElementById(alvo);
   if (el) el.innerHTML = '<div class="carregando">Consultando o Mercado Livre pela fila (até 1 minuto)…</div>';
-  const r = await api('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo, loja: (/^\d+$/.test(lojaSel()) ? lojaSel() : '') || (EU?.lojas || [])[0]?.id, ...extra }) });
+  const r = await apiSegura('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo, loja: (/^\d+$/.test(lojaSel()) ? lojaSel() : '') || (EU?.lojas || [])[0]?.id, ...extra }) });
   if (r.erro) { if (el) el.innerHTML = `<div class="aviso">${esc(r.erro)}</div>`; return null; }
   if (r.pronto) { if (el) el.innerHTML = ''; return r.dados; }
   for (let k = 0; k < 60; k++) {
     await new Promise((ok) => setTimeout(ok, 3000));
-    const s = await api('/api/consulta?id=' + r.job);
+    const s = await apiSegura('/api/consulta?id=' + r.job);
     if (s.erro) { if (el) el.innerHTML = `<div class="aviso">${esc(s.erro)}</div>`; return null; }
     if (s.pronto) {
       if (s.http !== 200) { if (el) el.innerHTML = `<div class="aviso">O ML respondeu ${esc(s.http)}: ${esc(s.dados?.message || 'sem detalhe')}</div>`; return null; }
@@ -3095,8 +3096,10 @@ document.addEventListener('click', async (ev) => {
     const r = await api('/api/fornecedores/fonte', { method: 'POST', body: JSON.stringify({ dono: b.dataset.dono, nome: b.dataset.nome, api_tipo: inp && inp.value.trim() ? 'vtex' : null, api_base: inp ? inp.value.trim() : '' }) });
     msg('mforn', r.erro || 'Fonte salva.', !r.erro); if (!r.erro) rotear(); return; }
   if (a === 'forn-ler') { b.disabled = true; msg('mforn', 'Consultando a loja do fornecedor, isso leva alguns segundos…', true);
-    const r = await api('/api/estoque/consultar', { method: 'POST', body: JSON.stringify({ fornecedor: b.dataset.nome }) });
+    // se a resposta demorar e a conexão cair, a leitura costuma ter terminado no servidor: em vez de ficar parado, recarrega a tela com o que foi gravado
+    const r = await api('/api/estoque/consultar', { method: 'POST', body: JSON.stringify({ fornecedor: b.dataset.nome }) }).catch((e) => { if (e && e.message === 'login') throw e; return null; });
     b.disabled = false;
+    if (!r) { msg('mforn', 'A resposta demorou; atualizando a tela com o que o portal já gravou…', true); setTimeout(rotear, 1500); return; }
     if (r.erro) { msg('mforn', r.erro, false); return; }
     const x = (r.resultado || [])[0] || {};
     msg('mforn', `${x.status || 'consulta feita'}${(x.sem_produto_na_loja || []).length ? ' · sem produto na loja do fornecedor: ' + x.sem_produto_na_loja.slice(0, 10).join(', ') : ''}`, true);
