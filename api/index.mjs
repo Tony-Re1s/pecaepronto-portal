@@ -770,13 +770,21 @@ async function lojasSyncPortal() { return String((await cfg('sync_lojas')) || ''
 async function lojasConsultaPortal() { const m = String((await cfg('consulta_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); return [...new Set([...(await lojasSyncPortal()), ...m])]; }
 // código do fornecedor por item (PP-BP-0245_Uno… → pp_codigo → produtos.fornecedor), só para exibição na expedição
 async function comCodigoFornecedor(peds) {
-  const pares = new Set();
-  for (const p of peds) for (const i of p.itens || []) if (i.sku) pares.add(p.dono_id + '|' + limpaSku(i.sku).split('_')[0]);
-  if (!pares.size) return peds;
-  const donos = [...new Set([...pares].map((k) => k.split('|')[0]))];
-  const rows = await q(`select pc.dono_id::text dono, upper(pc.pp) pp, pc.codigo, (select max(pr.fornecedor) from produtos pr where pr.dono_id=pc.dono_id and pr.codigo=pc.codigo) fornecedor from pp_codigo pc where pc.dono_id = any($1::bigint[])`, [donos]);
-  const m = {}; for (const r of rows) m[r.dono + '|' + r.pp] = r;
-  return peds.map((p) => ({ ...p, dono_id: undefined, itens: (p.itens || []).map((i) => { const r = i.sku ? m[p.dono_id + '|' + limpaSku(i.sku).split('_')[0]] : null; return r ? { ...i, codigo_fornecedor: r.codigo, fornecedor: r.fornecedor || null } : i; }) }));
+  const donos = [...new Set(peds.map((p) => String(p.dono_id)))];
+  if (!donos.length) return peds;
+  // o código do fornecedor vem de: pp_codigo (PP-BP-xxxx) → sku_mapa (de-para) → o próprio SKU quando já é um código do cadastro de produtos
+  const pp = await q(`select dono_id::text dono, upper(pp) k, codigo from pp_codigo where dono_id = any($1::bigint[])`, [donos]);
+  const mapa = await q(`select dono_id::text dono, upper(sku) k, codigo from sku_mapa where dono_id = any($1::bigint[])`, [donos]);
+  const prods = await q(`select dono_id::text dono, codigo, fornecedor from produtos where dono_id = any($1::bigint[])`, [donos]);
+  const ppc = {}; for (const r of pp) ppc[r.dono + '|' + r.k] = r.codigo;
+  const mc = {}; for (const r of mapa) mc[r.dono + '|' + r.k] = r.codigo;
+  const pf = {}; for (const r of prods) pf[r.dono + '|' + r.codigo] = r.fornecedor || null;
+  return peds.map((p) => ({ ...p, dono_id: undefined, itens: (p.itens || []).map((i) => {
+    if (!i.sku) return i;
+    const d = String(p.dono_id), sku = limpaSku(i.sku), up = String(i.sku).toUpperCase();
+    const cod = ppc[d + '|' + sku.split('_')[0]] || ppc[d + '|' + sku] || mc[d + '|' + up] || mc[d + '|' + sku] || ((d + '|' + i.sku) in pf ? i.sku : null);
+    return cod ? { ...i, codigo_fornecedor: cod, fornecedor: pf[d + '|' + cod] || null } : i;
+  }) }));
 }
 // custo unitário por SKU: PP-BP-0051_Gol… → PP-BP-0051 → código do fornecedor → custo; também SKU = código, de-para (sku_mapa) e kits
 async function custoPorSku(lista, detalhe = false) {
