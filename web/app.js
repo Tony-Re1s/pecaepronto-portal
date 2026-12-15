@@ -8,6 +8,7 @@ let TOKEN = guardar.get('pp_token');
 let EU = null;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fornTxt = (i) => i.codigo_fornecedor ? ` - ${esc(String(i.fornecedor || "Fornecedor").replace(/([a-z])([A-Z])/g, "$1 $2"))}: COD FABR ${esc(i.codigo_fornecedor)}` : "";
 const dt = (s) => (s ? new Date(s).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const n = (x) => (x ?? 0).toLocaleString('pt-BR');
 const $app = () => document.getElementById('app');
@@ -586,7 +587,7 @@ const TELAS = {
       const d = Math.floor(p.horas / 24); return ['#334155', d === 1 ? 'VENCE AMANHÃ' : `VENCE EM ${d} DIAS`]; };
     // pedido com muitos itens vem recolhido, como no mock
     const itensTxt = (p) => { const it = p.itens || [];
-      if (it.length <= 2) return it.map((i) => `<div><b>${n(i.qtd || 1)}&times;</b> ${esc(i.titulo || '')} <small>· ${esc(i.sku || i.id || '')}</small></div>`).join('');
+      if (it.length <= 2) return it.map((i) => `<div><b>${n(i.qtd || 1)}&times;</b> ${esc(i.titulo || '')} <small>· ${esc(i.sku || i.id || '')}${fornTxt(i)}</small></div>`).join('');
       const nomes = it.slice(0, 3).map((i) => esc(String(i.titulo || '').split(' ').slice(-2).join(' '))).join(', ');
       return `<div>${nomes} <small>e mais ${n(it.length - 3)}</small></div>`; };
     const acao = (p) => { const url = p.e && p.envio_id ? `https://www.mercadolivre.com.br/vendas/${esc(p.id)}/detalhe` : null;
@@ -1209,7 +1210,7 @@ const TELAS = {
     <div class="bloco"><h2>Pedidos</h2><div class="sub-titulo">${n(lista.length)} pedido(s), os de prazo mais curto primeiro.</div><div class="tabela"><table><thead><tr><th>Venda em</th><th>Despachar até</th><th>Pedido</th><th>Itens</th><th>Modo de envio</th><th>Etiqueta</th><th>Frete vendedor</th><th>Frete comprador</th><th>Rastreio</th><th>Situação</th><th></th></tr></thead><tbody>
       ${lista.slice(0, 500).map((p) => `<tr><td${dv(new Date(p.criado).getTime())}>${dt(p.criado)}<br><small>há ${n(diasDe(p.criado))} dia(s)</small></td><td${dv(p.prazo ? p.prazo.getTime() : '')}>${prazoTxt(p)}</td>
         <td>${esc(p.id)}${p.pack_id ? `<br><small>pacote ${esc(p.pack_id)}</small>` : ''}</td>
-        <td>${(p.itens || []).map((i) => `<strong>${n(i.qtd)}×</strong> ${esc(i.titulo)}<br><small>${esc(i.sku || i.id)}</small>`).join('<br>')}</td>
+        <td>${(p.itens || []).map((i) => `<strong>${n(i.qtd)}×</strong> ${esc(i.titulo)}<br><small>${esc(i.sku || i.id)}${fornTxt(i)}</small>`).join('<br>')}</td>
         <td>${esc(MODO[p.e.modo] || p.e.modo || '—')}${p.e.metodo ? `<br><small>${esc(p.e.metodo)}</small>` : ''}</td>
         <td>${p.etiqueta ? `<span class="pill ${p.etiqueta === 'impressa' ? 'ok' : 'alerta'}">${p.etiqueta}</span>` : '—'}</td>
         <td${dv(p.frete_vendedor)}>${p.frete_vendedor == null ? '—' : brl(p.frete_vendedor)}</td><td${dv(p.e.custo_cliente)}>${p.e.custo_cliente == null ? '—' : brl(p.e.custo_cliente)}</td>

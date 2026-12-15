@@ -768,6 +768,16 @@ async function travasDesligadas(lojas) {
 async function lojasSyncPortal() { return String((await cfg('sync_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); }
 // consultas manuais (uma por clique, pela fila): lojas com a sincronização ligada ou com a consulta manual ligada
 async function lojasConsultaPortal() { const m = String((await cfg('consulta_lojas')) || '').split(',').map((x) => x.trim()).filter(Boolean); return [...new Set([...(await lojasSyncPortal()), ...m])]; }
+// código do fornecedor por item (PP-BP-0245_Uno… → pp_codigo → produtos.fornecedor), só para exibição na expedição
+async function comCodigoFornecedor(peds) {
+  const pares = new Set();
+  for (const p of peds) for (const i of p.itens || []) if (i.sku) pares.add(p.dono_id + '|' + limpaSku(i.sku).split('_')[0]);
+  if (!pares.size) return peds;
+  const donos = [...new Set([...pares].map((k) => k.split('|')[0]))];
+  const rows = await q(`select pc.dono_id::text dono, upper(pc.pp) pp, pc.codigo, (select max(pr.fornecedor) from produtos pr where pr.dono_id=pc.dono_id and pr.codigo=pc.codigo) fornecedor from pp_codigo pc where pc.dono_id = any($1::bigint[])`, [donos]);
+  const m = {}; for (const r of rows) m[r.dono + '|' + r.pp] = r;
+  return peds.map((p) => ({ ...p, dono_id: undefined, itens: (p.itens || []).map((i) => { const r = i.sku ? m[p.dono_id + '|' + limpaSku(i.sku).split('_')[0]] : null; return r ? { ...i, codigo_fornecedor: r.codigo, fornecedor: r.fornecedor || null } : i; }) }));
+}
 // custo unitário por SKU: PP-BP-0051_Gol… → PP-BP-0051 → código do fornecedor → custo; também SKU = código, de-para (sku_mapa) e kits
 async function custoPorSku(lista, detalhe = false) {
   const pares = new Set();
@@ -2425,9 +2435,10 @@ const ROTAS = {
   },
   async 'GET /api/expedicao'(u) {
     const ids = await idsNivel(u, 2);
-    return q(`select p.id::text id, p.criado, p.status, p.itens, p.envio_id::text envio_id, p.envio_status, p.pack_id::text pack_id, p.tags
-        from ml_pedidos p where p.ml_user_id = any($1::bigint[]) and p.status='paid' and not (p.tags ? 'delivered') and p.envio_id is not null
+    const peds = await q(`select p.id::text id, p.criado, p.status, p.itens, p.envio_id::text envio_id, p.envio_status, p.pack_id::text pack_id, p.tags, l.dono_id
+        from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id where p.ml_user_id = any($1::bigint[]) and p.status='paid' and not (p.tags ? 'delivered') and p.envio_id is not null
         and p.criado > now() - interval '30 days' order by p.criado limit 300`, [ids]);
+    return comCodigoFornecedor(peds);
   },
   async 'GET /api/devolucoes'(u) {
     const ids = await idsNivel(u, 2);
