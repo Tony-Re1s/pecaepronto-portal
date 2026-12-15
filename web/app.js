@@ -10,6 +10,21 @@ let EU = null;
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fornTxt = (i) => i.codigo_fornecedor ? ` - ${esc(String(i.fornecedor || "Fornecedor").replace(/([a-z])([A-Z])/g, "$1 $2"))}: COD FABR ${esc(i.codigo_fornecedor)}` : "";
 const dt = (s) => (s ? new Date(s).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+// etiqueta "atualizado às" por página: hora da última leitura completa do ML (as mudanças chegam por aviso do ML em minutos)
+const ASSUNTO_TELA = { painel: ['pedidos', 'itens'], opdia: ['pedidos', 'envios'], despachar: ['pedidos', 'envios'], opvendas: ['pedidos', 'envios'], vendas: ['pedidos', 'envios'],
+  opperguntas: ['perguntas'], perguntas: ['perguntas'], opdevolucoes: ['reclamacoes'], devolucoes: ['reclamacoes'], anuncios: ['itens'] };
+const hhmm = (s) => { const d = new Date(s), h = new Date(); const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === h.toDateString() ? hora : d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + hora; };
+async function etiquetaHora(rota) {
+  const a = ASSUNTO_TELA[rota]; if (!a) return;
+  try {
+    const r = await api('/api/atualizacao'); if (!r || r.erro) return;
+    const NOME = { pedidos: 'vendas', envios: 'envios', perguntas: 'perguntas', reclamacoes: 'devoluções' };
+    const partes = a.map((k) => k === 'itens' ? (r.itens_de ? `anúncios lidos entre ${hhmm(r.itens_de)} e ${hhmm(r.itens_ate)}` : null) : (r[k] ? `${NOME[k]} lidas às ${hhmm(r[k])}` : null)).filter(Boolean);
+    const main = document.querySelector('main'); if (!main || !partes.length) return;
+    main.insertAdjacentHTML('afterbegin', `<div class="atualizado-em">Atualizado: ${partes.join(' · ')}${a.includes('itens') ? '' : ' · mudanças novas chegam por aviso do ML em minutos'}</div>`);
+  } catch {}
+}
 const n = (x) => (x ?? 0).toLocaleString('pt-BR');
 const $app = () => document.getElementById('app');
 
@@ -1404,7 +1419,8 @@ const TELAS = {
     <div class="bloco"><div class="sub-titulo">Visitas aparecem embaixo do título de cada anúncio (total dos últimos 2 anos, como o ML informa). Só leitura.</div>
       <div id="vis-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="visitas-anuncios">Atualizar visitas dos anúncios ativos</button></div></div>
     ${blocoDescricoes(l)}
-    <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div><div class="kpi"><span>Em revisão / inativos</span><strong>${n(st('under_review') + st('inactive'))}</strong></div><div class="kpi"><span>Margem negativa</span><strong>${n(l.filter((i) => i.margem != null && i.margem < 0).length)}</strong></div></div>
+    <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div>${(() => { const rev = l.filter((i) => i.status === 'under_review' || (i.status === 'inactive' && !String(i.sub_status || '').includes('deleted'))).length, neg = l.filter((i) => i.margem != null && i.margem < 0).length;
+      return `<div class="kpi ${rev ? 'ruim' : ''}"><span>Em revisão / inativos</span><strong>${n(rev)}</strong></div><div class="kpi ${neg ? 'ruim' : ''}"><span>Margem negativa</span><strong>${n(neg)}</strong></div>`; })()}</div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
       <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
     <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Status</th></tr></thead><tbody>
@@ -2666,7 +2682,8 @@ function enfeitarKpis() {
   document.querySelectorAll('main .kpi:not(.ok-ic)').forEach((k) => {
     k.classList.add('ok-ic');
     const tit = k.querySelector('span')?.textContent || '';
-    const [, ic, cor] = REGRAS_ICONE.find(([re]) => re.test(tit)) || [null, 'grafico', '#1E293B'];
+    const [, ic, cor0] = REGRAS_ICONE.find(([re]) => re.test(tit)) || [null, 'grafico', '#1E293B'];
+    const cor = k.classList.contains('ruim') ? '#B91C1C' : cor0; // cartão com problema fica vermelho, não verde
     k.style.borderTopColor = cor;
     k.insertAdjacentHTML('afterbegin', `<i class="kpi-ic" style="color:${cor};background:${cor}1A"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONES[ic]}</svg></i>`);
     if (k.dataset.serie) k.insertAdjacentHTML('beforeend', sparkline(k.dataset.serie.split(','), cor));
@@ -3270,6 +3287,7 @@ async function rotear() {
     prepararOrdenacao();
     enfeitarKpis();
     arrumarLayout();
+    etiquetaHora(rota);
     if (rota === 'compat') cvMostrar();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();

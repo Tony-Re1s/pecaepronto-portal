@@ -479,6 +479,13 @@ async function agendarSync() {
     if (e.topico === 'items' && (m = r.match(/^\/items\/(MLB\d+)$/))) await enfileirar('sync_itens_det', ml, '/items/' + m[1] + '?attributes=' + ITEM_ATTR);
     else if (e.topico === 'orders_v2' && (m = r.match(/^\/orders\/(\d+)$/))) await enfileirar('sync_pedido', ml, '/orders/' + m[1]);
     else if (e.topico === 'questions' && (m = r.match(/^\/questions\/(\d+)$/))) await enfileirar('sync_pergunta', ml, '/questions/' + m[1] + '?api_version=4');
+    // aviso de envio: relê o envio do pedido na hora (só leitura); sem pedido conhecido, a varredura do pedido pega depois
+    else if (e.topico === 'shipments' && (m = r.match(/shipments\/(\d+)/))) {
+      const [pd] = await sql`select id::text id from ml_pedidos where ml_user_id=${ml} and envio_id::text=${m[1]} limit 1`;
+      if (pd) await enfileirar('sync_envio_det', ml, '/shipments/' + m[1], pd.id);
+    }
+    // aviso de reclamação/devolução: relê a reclamação na hora (só leitura)
+    else if (/claims/.test(String(e.topico || '')) && (m = r.match(/claims\/(\d+)/))) await enfileirar('sync_reclamacao', ml, '/post-purchase/v1/claims/' + m[1]);
     await sql`update ml_eventos set processado=true where id=${e.id}`;
   }
   // ações do vendedor com prazo nas próximas 48 h (reclamações e devoluções): aviso no Telegram, um por ação e dia
@@ -487,8 +494,11 @@ async function agendarSync() {
   for (const p of prazos) await aviso(p.ml, 'reclamacao_prazo', 'recl_prazo:' + p.id + ':' + p.acao + ':' + new Date().toISOString().slice(0, 10),
     `⏰ <b>Prazo de ${p.tipo === 'returns' ? 'devolução' : 'reclamação'}</b>\nPedido ${escH(p.pedido)} · ação: ${escH(p.acao)}\nVence ${escH(new Date(p.prazo).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}. Resolva no Mercado Livre.`);
   // a cada 6 h: vendas dos últimos 3 dias, perguntas sem resposta e reclamações abertas (pega o que a notificação perdeu)
+  // lojas da lista app_config.sync_rapido_lojas (padrão: Peça & Pronto) são varridas de hora em hora; as demais, a cada 6 h
+  const rapidas = String((await cfg('sync_rapido_lojas')) || '3858226365').split(',').map((x) => x.trim()).filter(Boolean);
   for (const ml of lojas) {
-    const [rec] = await sql`select 1 from ml_jobs where ml_user_id=${ml} and tipo='sync_pedidos' and criado_em > now() - interval '6 hours' limit 1`;
+    const intervalo = rapidas.includes(String(ml)) ? '1 hour' : '6 hours';
+    const [rec] = await sql`select 1 from ml_jobs where ml_user_id=${ml} and tipo='sync_pedidos' and criado_em > now() - ${intervalo}::interval limit 1`;
     if (rec) continue;
     const de = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10) + 'T00:00:00.000-03:00';
     await enfileirar('sync_pedidos', ml, `/orders/search?seller=${ml}&order.date_created.from=${encodeURIComponent(de)}&sort=date_desc&limit=50&offset=0`);
@@ -510,7 +520,7 @@ async function agendarSync() {
           order by coalesce(v.n,0) desc, g.perf_em nulls first limit 200`, [ml]);
       for (const x of perf) await enfileirar('sync_performance', ml, '/item/' + x.id + '/performance', x.id);
     }
-    // a cada 6 h: atualiza o envio dos pedidos pagos ainda não entregues (últimos 45 dias)
+    // a cada varredura (1 h na loja rápida, 6 h nas demais): atualiza o envio dos pedidos pagos ainda não entregues (últimos 45 dias)
     const pend = await sql`select id::text id, envio_id::text envio_id from ml_pedidos where ml_user_id=${ml} and status='paid' and not (tags ? 'delivered') and envio_id is not null and coalesce(envio_status,'') not in ('delivered','not_delivered','cancelled') and criado > now() - interval '45 days' limit 300`;
     for (const x of pend) await enfileirar('sync_envio_det', ml, '/shipments/' + x.envio_id, x.id);
   }
