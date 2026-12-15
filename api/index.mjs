@@ -2416,13 +2416,14 @@ const ROTAS = {
         where p.ml_user_id = any($1::bigint[]) and p.criado > now() - make_interval(days => $2) order by p.criado desc limit 2000`, [ids, dias]);
     const custos = await custoPorSku(peds);
     const freteEst = await estimativaFrete(ids);
-    const lista = peds.map((p) => {
+    const comCod = await comCodigoFornecedor(peds);
+    const lista = peds.map((p, ix) => {
       let custo = 0, semCusto = false;
       for (const i of p.itens || []) { const c = custos[p.dono_id + '|' + limpaSku(i.sku)]; if (c == null) semCusto = true; else custo += c * Number(i.qtd || 1); }
       const frete = p.frete_vendedor != null ? Number(p.frete_vendedor) : null;
       const cancel = p.status === 'cancelled';
       const lucro = cancel ? 0 : Number(p.total || 0) - Number(p.tarifa || 0) - (frete ?? 0) - custo;
-      return { ...p, dono_id: undefined, custo: Math.round(custo * 100) / 100, sem_custo: semCusto, frete_vendedor: frete, lucro: Math.round(lucro * 100) / 100, frete_pendente: frete == null && !!p.envio_id };
+      return { ...p, itens: comCod[ix].itens, dono_id: undefined, custo: Math.round(custo * 100) / 100, sem_custo: semCusto, frete_vendedor: frete, lucro: Math.round(lucro * 100) / 100, frete_pendente: frete == null && !!p.envio_id };
     });
     const ok = lista.filter((p) => p.status !== 'cancelled');
     const soma = (k) => Math.round(ok.reduce((s, p) => s + Number(p[k] || 0), 0) * 100) / 100;
