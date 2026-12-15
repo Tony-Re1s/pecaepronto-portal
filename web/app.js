@@ -600,7 +600,7 @@ const TELAS = {
       if (p.e.modo === 'self_service') return `<span class="pill">Flex não tem etiqueta</span>`;
       if (p.etiqueta_salva) return `<a class="btn op-b-etq" href="#despachar" data-acao="etq-abrir" data-id="${esc(p.id)}">Reimprimir etiqueta</a>`;
       if (!url) return `<span class="pill">sem envio no Mercado Livre</span>`;
-      if ((p.e.status || p.envio_status) !== 'ready_to_ship') return `<button class="btn op-b-etq" disabled style="opacity:.5" title="O Mercado Livre ainda não liberou a etiqueta">Imprimir etiqueta</button> <small>O Mercado Livre ainda não liberou a etiqueta</small>`;
+      if (!((p.e.status || p.envio_status) === 'ready_to_ship' && ['ready_to_print', 'printed'].includes(p.e.substatus))) return `<button class="btn op-b-etq" disabled style="opacity:.5" title="O Mercado Livre ainda não liberou a etiqueta">Imprimir etiqueta</button> <small>O Mercado Livre ainda não liberou a etiqueta</small>`;
       return `<a class="btn op-b-etq" href="#despachar" data-acao="etq-abrir" data-id="${esc(p.id)}">Imprimir etiqueta</a>`; };
     const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada' && x.fase !== 'entregue')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
     const linhaTopo = pend.length ? `${n(pend.length)} ${pend.length === 1 ? 'pedido esperando' : 'pedidos esperando'}.${atras ? ` <b class="ruim">${n(atras)} atrasado(s).</b>` : ''}${semNf ? ` ${n(semNf)} sem nota.` : ''}` : 'Nada a despachar agora.';

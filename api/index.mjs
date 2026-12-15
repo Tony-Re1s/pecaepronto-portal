@@ -2413,7 +2413,7 @@ const ROTAS = {
   async 'POST /api/etiqueta/pedir'(u, url, req) {
     const b = await req.json().catch(() => ({}));
     const ids = await idsNivel(u, 2);
-    const [p] = await q(`select p.id::text id, p.envio_id::text envio_id, p.ml_user_id::text loja, p.tags, coalesce(p.dados->'envio'->>'status', p.envio_status) status, coalesce(p.dados->'envio'->>'modo', p.envio_modo) modo,
+    const [p] = await q(`select p.id::text id, p.envio_id::text envio_id, p.ml_user_id::text loja, p.tags, coalesce(p.dados->'envio'->>'status', p.envio_status) status, p.dados->'envio'->>'substatus' sub, coalesce(p.dados->'envio'->>'modo', p.envio_modo) modo,
         exists(select 1 from nfe n where n.pedido_id=p.id::text and n.tipo='venda' and n.status='autorizada') tem_nf, exists(select 1 from etiquetas_envio ee where ee.pedido_id=p.id) salva
         from ml_pedidos p where p.id::text=$1 and p.ml_user_id = any($2::bigint[])`, [String(b.pedido || '').replace(/\D/g, ''), ids]);
     if (!p) return { erro: 'Pedido não encontrado nas suas lojas (ou sem permissão de operador).' };
@@ -2422,7 +2422,9 @@ const ROTAS = {
     if (p.modo === 'self_service') return { erro: 'Flex não tem etiqueta.' };
     if (!p.envio_id) return { erro: 'Pedido sem envio no Mercado Livre.' };
     if (!p.tem_nf) return { erro: 'Emita a nota fiscal antes de imprimir a etiqueta.' };
-    if (p.status !== 'ready_to_ship') return { erro: 'O Mercado Livre ainda não liberou a etiqueta.' };
+    // ready_to_ship com invoice_pending = o ML ainda espera a nota; a etiqueta só existe em ready_to_print (ou printed, para baixar de novo)
+    if (p.status === 'shipped' || p.status === 'delivered') return { erro: 'Este envio já foi despachado.' };
+    if (p.status !== 'ready_to_ship' || !['ready_to_print', 'printed'].includes(p.sub)) return { erro: 'O Mercado Livre ainda não liberou a etiqueta.' };
     const falta = await travasDesligadas([p.loja]);
     if (falta) return { erro: 'Não dá para buscar a etiqueta agora: ' + falta + '.' };
     const [ja] = await q(`select 1 from ml_jobs where tipo='etiqueta_pdf' and referencia=$1 and status in ('pendente','executando') limit 1`, [p.id]);
