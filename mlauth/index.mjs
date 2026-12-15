@@ -534,7 +534,8 @@ async function worker() {
     if (j.tipo === 'revogar') { await revogar(j); continue; }
     // POST que só consulta o catálogo de veículos (não altera nada no ML) não conta como escrita
     const leituraPost = j.metodo === 'POST' && /^\/(catalog_domains\/[A-Z0-9_-]+\/attributes\/[A-Z_]+\/top_values|catalog_compatibilities\/products_search\/(chunks|count_family_products))(\?|$)/.test(j.caminho);
-    const escrita = j.metodo !== 'GET' && !leituraPost;
+    // a etiqueta é um GET, mas baixar marca o envio como impresso no ML: passa pelas travas de escrita
+    const escrita = (j.metodo !== 'GET' && !leituraPost) || j.tipo === 'etiqueta_pdf';
     if (escrita && (!escritaLiberada || !lojasLiberadas.has(String(j.ml_user_id)))) {
       await sql`update ml_jobs set status='bloqueado', resposta=${!escritaLiberada ? 'escrita geral desligada no Admin' : 'escrita desta loja desligada'}, concluido_em=now() where id=${j.id}`;
       continue;
@@ -566,7 +567,18 @@ async function worker() {
       init.headers = { authorization: 'Bearer ' + t.access_token }; init.body = fd;
     }
     const r = await fetch('https://api.mercadolibre.com' + j.caminho, init);
-    const txt = await r.text();
+    // etiqueta: a resposta é um PDF binário; guarda no banco para reimprimir sem chamar o ML de novo
+    let pdfBuf = null, txt;
+    if (j.tipo === 'etiqueta_pdf') {
+      const ab = Buffer.from(await r.arrayBuffer());
+      if (r.ok && ab.subarray(0, 4).toString() === '%PDF') { pdfBuf = ab; txt = 'pdf ' + ab.length + ' bytes'; } else txt = ab.toString('utf8').slice(0, 2000);
+    } else txt = await r.text();
+    if (pdfBuf && j.referencia) {
+      const envioId = (j.caminho.match(/shipment_ids=(\d+)/) || [])[1] || null;
+      await sql`insert into etiquetas_envio (pedido_id, ml_user_id, envio_id, pdf) values (${j.referencia}::bigint, ${j.ml_user_id}::bigint, ${envioId}::bigint, decode(${pdfBuf.toString('hex')}, 'hex'))
+        on conflict (pedido_id) do update set pdf=excluded.pdf, criado_em=now()`;
+      if (envioId) { try { await enfileirar('sync_envio_det', j.ml_user_id, '/shipments/' + envioId, j.referencia); } catch (e) { console.error('etiqueta', e.message); } }
+    }
     if (r.ok && j.tipo === 'nf_ml' && j.referencia) await sql`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('nf_ml', jsonb_build_object('em', now(), 'nfe_id', ${String((j.corpo || {}).nfe_id)}::text)) where id=${j.referencia}::bigint`;
     if (r.ok && j.tipo === 'msg_enviar' && j.referencia) { try { await enfileirar('sync_msgs', j.ml_user_id, j.caminho.split('?')[0] + '?tag=post_sale&mark_as_read=false&limit=50', j.referencia); } catch (e) { console.error('msg_enviar', e.message); } }
     if (r.status === 429) {

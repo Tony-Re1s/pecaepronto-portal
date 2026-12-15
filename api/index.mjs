@@ -2407,10 +2407,44 @@ const ROTAS = {
     else await q(`update ml_pedidos set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{operacao}', coalesce(dados->'operacao','{}'::jsonb) - 'separado_em' - 'separado_por' - 'entregue_em' - 'entregue_por' - 'avisado_em' - 'avisado_por') where id::text=$1`, [p.id]);
     return { ok: true };
   },
+  // ---------- etiqueta de envio dentro do portal ----------
+  // O PDF é pedido ao ML por um job do mlauth (GET /shipment_labels) e guardado no banco; a reimpressão sai da cópia guardada.
+  // Baixar do ML marca o envio como impresso lá, por isso passa pelas mesmas travas de escrita.
+  async 'POST /api/etiqueta/pedir'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 2);
+    const [p] = await q(`select p.id::text id, p.envio_id::text envio_id, p.ml_user_id::text loja, p.tags, coalesce(p.dados->'envio'->>'status', p.envio_status) status, coalesce(p.dados->'envio'->>'modo', p.envio_modo) modo,
+        exists(select 1 from nfe n where n.pedido_id=p.id::text and n.tipo='venda' and n.status='autorizada') tem_nf, exists(select 1 from etiquetas_envio ee where ee.pedido_id=p.id) salva
+        from ml_pedidos p where p.id::text=$1 and p.ml_user_id = any($2::bigint[])`, [String(b.pedido || '').replace(/\D/g, ''), ids]);
+    if (!p) return { erro: 'Pedido não encontrado nas suas lojas (ou sem permissão de operador).' };
+    if (p.salva) return { ok: true, pronto: true };
+    if ((p.tags || []).includes('no_shipping')) return { erro: 'Pedido de retirada em pessoa não tem etiqueta.' };
+    if (p.modo === 'self_service') return { erro: 'Flex não tem etiqueta.' };
+    if (!p.envio_id) return { erro: 'Pedido sem envio no Mercado Livre.' };
+    if (!p.tem_nf) return { erro: 'Emita a nota fiscal antes de imprimir a etiqueta.' };
+    if (p.status !== 'ready_to_ship') return { erro: 'O Mercado Livre ainda não liberou a etiqueta.' };
+    const falta = await travasDesligadas([p.loja]);
+    if (falta) return { erro: 'Não dá para buscar a etiqueta agora: ' + falta + '.' };
+    const [ja] = await q(`select 1 from ml_jobs where tipo='etiqueta_pdf' and referencia=$1 and status in ('pendente','executando') limit 1`, [p.id]);
+    if (!ja) await q(`insert into ml_jobs (tipo, referencia, metodo, caminho, status, ml_user_id, usuario_id) values ('etiqueta_pdf', $1, 'GET', $2, 'pendente', $3::bigint, $4)`,
+      [p.id, '/shipment_labels?shipment_ids=' + p.envio_id + '&response_type=pdf', p.loja, u.uid]);
+    return { ok: true, pronto: false };
+  },
+  async 'GET /api/etiqueta'(u, url) {
+    const ids = await idsNivel(u, 2);
+    const pid = String(url.searchParams.get('pedido') || '').replace(/\D/g, '');
+    const [p] = await q(`select p.id::text id from ml_pedidos p where p.id::text=$1 and p.ml_user_id = any($2::bigint[])`, [pid, ids]);
+    if (!p) return { erro: 'Pedido não encontrado nas suas lojas.' };
+    const [e] = await q(`select encode(pdf,'base64') pdf from etiquetas_envio where pedido_id=$1::bigint`, [pid]);
+    if (e) return { pronto: true, pdf: e.pdf };
+    const [j] = await q(`select status, resposta from ml_jobs where tipo='etiqueta_pdf' and referencia=$1 order by id desc limit 1`, [pid]);
+    if (j && (j.status === 'erro' || j.status === 'bloqueado')) return { erro: 'O Mercado Livre não entregou a etiqueta (' + String(j.resposta || j.status).slice(0, 160) + ').' };
+    return { pronto: false };
+  },
   async 'GET /api/vendas'(u, url) {
     const ids = await idsNivel(u, 1);
     const dias = Math.min(400, Math.max(1, Number(url.searchParams.get('dias')) || 30));
-    const peds = await q(`select p.id::text id, p.criado, p.status, p.total, p.pago, p.tarifa, p.frete_vendedor, p.itens, p.envio_id::text envio_id, p.envio_status, p.pack_id::text pack_id, p.tags, p.dados, l.dono_id,
+    const peds = await q(`select p.id::text id, p.criado, p.status, p.total, p.pago, p.tarifa, p.frete_vendedor, p.itens, p.envio_id::text envio_id, p.envio_status, p.pack_id::text pack_id, p.tags, p.dados, l.dono_id, exists(select 1 from etiquetas_envio ee where ee.pedido_id=p.id) etiqueta_salva,
         (select jsonb_build_object('id', n.id::text, 'numero', n.numero, 'serie', n.serie, 'ambiente', n.ambiente, 'status', n.status) from nfe n where n.pedido_id=p.id::text and n.tipo='venda' and n.status in ('autorizada','enviando') order by n.id desc limit 1) nf
         from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id
         where p.ml_user_id = any($1::bigint[]) and p.criado > now() - make_interval(days => $2) order by p.criado desc limit 2000`, [ids, dias]);
