@@ -211,6 +211,28 @@ async function lancarEstoque(u, b) {
   const r = await recalcularItem(eid, sku);
   return { ok: true, saldo: r.saldo, negativo: r.saldo < 0 };
 }
+// Baixa de estoque de uma nota (venda/devolução): para item cujo código em produtos é um kit (tipo='kit'),
+// desce nos componentes da composição (ficha técnica), multiplicando qtd do componente pela qtd vendida — nunca no código do kit, que não existe fisicamente.
+// Para item comum, mantém o comportamento de sempre (1 lançamento por item). Mesmo "documento" (chave da nota) em todos os lançamentos, pra cancelamento estornar certo.
+async function baixarItensNota(u, eid, donoId, itens, tipoMov, origem, documento, referencia) {
+  const lista = (itens || []).filter((i) => i.sku || i.cProd);
+  const cods = [...new Set(lista.map((i) => String(i.cProd || i.sku)))];
+  const prods = cods.length && donoId ? await q('select codigo, tipo, composicao from produtos where dono_id=$1::bigint and codigo = any($2::text[])', [donoId, cods]) : [];
+  const porCodigo = Object.fromEntries(prods.map((p) => [p.codigo, p]));
+  const res = [];
+  for (const i of lista) {
+    const cod = String(i.cProd || i.sku), p = porCodigo[cod];
+    const linhas = (p?.tipo === 'kit' && Array.isArray(p.composicao) && p.composicao.length)
+      ? p.composicao.map((comp) => ({ sku: comp.codigo, qtd: Number(comp.qtd || 1) * Number(i.qtd || 0), descricao: `${i.xProd || cod} (componente do kit ${cod})` }))
+      : [{ sku: cod, qtd: Number(i.qtd || 0), descricao: i.xProd }];
+    for (const l of linhas) {
+      if (!(l.qtd > 0)) continue;
+      const rr = await lancarEstoque(u, { estoque: eid, tipo: tipoMov, origem, sku: l.sku, qtd: l.qtd, descricao: l.descricao, documento, referencia });
+      res.push(rr.erro ? `${l.sku}: ${rr.erro}` : null);
+    }
+  }
+  return res;
+}
 // Reserva: vendas pagas no ML, ainda não despachadas e sem baixa no estoque, das lojas que usam este estoque.
 // O SKU do anúncio casa com o SKU do estoque direto ou pelo de-para (pp_codigo) do dono do estoque.
 async function reservasEstoque(eid) {
@@ -1891,11 +1913,7 @@ const ROTAS = {
       if (eid) {
         const ja = b.pedido ? (await q(`select 1 from estoque_mov where estoque_id=$1 and origem='venda_ml' and documento=$2 and not cancelado limit 1`, [eid, String(b.pedido)])).length : 0;
         if (!(tipo !== 'devolucao' && ja)) {
-          const res = [];
-          for (const i of itens) if (i.sku || i.cProd) {
-            const rr = await lancarEstoque(u, { estoque: eid, tipo: tpNF === 1 ? 'saida' : 'entrada', origem: tipo === 'devolucao_fornecedor' ? 'devolucao_fornecedor' : tpNF === 1 ? 'nfe_saida' : 'devolucao_cliente', sku: i.sku || i.cProd, qtd: i.qtd, descricao: i.xProd, documento: chave, referencia: `NF ${numero}/${serie}` });
-            res.push(rr.erro ? `${i.sku || i.cProd}: ${rr.erro}` : null);
-          }
+          const res = await baixarItensNota(u, eid, emp.dono_id, itens, tpNF === 1 ? 'saida' : 'entrada', tipo === 'devolucao_fornecedor' ? 'devolucao_fornecedor' : tpNF === 1 ? 'nfe_saida' : 'devolucao_cliente', chave, `NF ${numero}/${serie}`);
           await q('update nfe set estoque_id=$1 where id=$2', [eid, reg.id]);
           estoque = res.filter(Boolean).length ? 'com avisos: ' + res.filter(Boolean).join('; ') : 'lançado';
         } else estoque = 'já baixado pelo pedido';
@@ -1921,7 +1939,7 @@ const ROTAS = {
   // Consulta a situação de uma nota pela chave (NFeConsultaProtocolo4). Só lê da SEFAZ; serve para nota que ficou em "erro" ou "enviando" quando a conexão caiu.
   async 'POST /api/nfe/consultar'(u, url, req) {
     const b = await req.json();
-    const [n] = await q('select id, empresa_id, ambiente, serie, numero, chave, status, tipo, pedido_id, ml_user_id_loja, itens, xmotivo envio_erro from nfe where id=$1', [b.id]);
+    const [n] = await q('select n.id, n.empresa_id, n.ambiente, n.serie, n.numero, n.chave, n.status, n.tipo, n.pedido_id, n.ml_user_id_loja, n.itens, n.xmotivo envio_erro, e.dono_id from nfe n join empresas e on e.id=n.empresa_id where n.id=$1', [b.id]);
     if (!n) return { erro: 'Nota não encontrada.' };
     const [perm] = await q(`select 1 ok from empresas e where e.id=$1 and (e.dono_id=$2 or exists (select 1 from lojas l join acessos a on a.ml_user_id=l.ml_user_id where l.empresa_id=e.id and a.usuario_id=$2 and a.papel in ('dono','socio','gerente')))`, [n.empresa_id, u.uid]);
     if (!perm) return { erro: 'Você não pode consultar nota desta empresa.' };
@@ -1947,11 +1965,7 @@ const ROTAS = {
           const ja = n.pedido_id ? (await q(`select 1 from estoque_mov where estoque_id=$1 and origem='venda_ml' and documento=$2 and not cancelado limit 1`, [eid, String(n.pedido_id)])).length : 0;
           const jaNota = (await q(`select 1 from estoque_mov where estoque_id=$1 and documento=$2 and not cancelado limit 1`, [eid, n.chave])).length;
           if (!ja && !jaNota) {
-            const res = [];
-            for (const i of n.itens || []) if (i.sku || i.cProd) {
-              const rr = await lancarEstoque(u, { estoque: eid, tipo: 'saida', origem: 'nfe_saida', sku: i.sku || i.cProd, qtd: i.qtd, descricao: i.xProd, documento: n.chave, referencia: `NF ${n.numero}/${n.serie}` });
-              res.push(rr.erro ? `${i.sku || i.cProd}: ${rr.erro}` : null);
-            }
+            const res = await baixarItensNota(u, eid, n.dono_id, n.itens, 'saida', 'nfe_saida', n.chave, `NF ${n.numero}/${n.serie}`);
             await q('update nfe set estoque_id=$1 where id=$2', [eid, n.id]);
             estoque = res.filter(Boolean).length ? 'com avisos: ' + res.filter(Boolean).join('; ') : 'lançado';
           } else estoque = 'já baixado';
@@ -1993,10 +2007,11 @@ const ROTAS = {
       const cStat = tagXml(ret, 'cStat'), xMotivo = tagXml(ret, 'xMotivo'), nProt = tagXml(ret, 'nProt');
       if (!['135', '155'].includes(cStat)) return { erro: `SEFAZ: ${cStat} — ${xMotivo}` };
       await q(`update nfe set status='cancelada', cancelada_em=now(), protocolo_canc=$1, motivo_canc=$2, xml_evento=$3 where id=$4`, [nProt, just, evento + ret, n.id]);
-      // estorna o estoque que a nota tinha movimentado
-      if (n.eid) { const movs = await q(`select id from estoque_mov where estoque_id=$1 and documento=$2 and not cancelado`, [n.eid, n.chave]);
+      // estorna o estoque que a nota tinha movimentado — recalcula pelos SKUs que o movimento realmente usou
+      // (com kit, pode ser o(s) componente(s) da composição, não o código do item vendido na nota)
+      if (n.eid) { const movs = await q(`select id, sku from estoque_mov where estoque_id=$1 and documento=$2 and not cancelado`, [n.eid, n.chave]);
         for (const m of movs) { await q('update estoque_mov set cancelado=true, editado_em=now(), editado_por=$2 where id=$1', [m.id, u.uid]); await q('insert into estoque_mov_hist (mov_id, acao, motivo, usuario_id) values ($1,$2,$3,$4)', [m.id, 'cancelar', 'nota cancelada: ' + just, u.uid]); }
-        for (const i of n.itens || []) await recalcularItem(n.eid, limpaSku(i.sku || i.cProd)); }
+        for (const sku of [...new Set(movs.map((m) => m.sku))]) await recalcularItem(n.eid, sku); }
       return { ok: true, cStat, xMotivo };
     } catch (err) { return { erro: 'Sem resposta da SEFAZ: ' + String(err.code || err.message).slice(0, 120) }; }
   },
@@ -2718,7 +2733,7 @@ Responda só com o texto da resposta.`;
     return q(`with vend as (select split_part(x->>'sku','_',1) base, sum((x->>'qtd')::numeric) filter (where p.criado > now() - interval '30 days') q30, sum((x->>'qtd')::numeric) q90
         from ml_pedidos p cross join lateral jsonb_array_elements(coalesce(p.itens,'[]'::jsonb)) x where p.ml_user_id = any($2::bigint[]) and p.status='paid' and p.criado > now() - interval '90 days' group by 1),
       proprio as (select i.sku, sum(i.qtd)::float qtd from estoque_itens i where i.estoque_id in (select l.estoque_id from lojas l where l.ml_user_id = any($2::bigint[])) group by 1)
-      select p.codigo, p.fornecedor, p.nome, p.linha, p.custo, p.estoque_fornecedor, p.estoque_fornecedor_em, p.estoque_auto, coalesce(p.estoque_auto, f.estoque_auto, false) auto_efetivo, p.multiplo, p.peso_kg, p.ean, p.ncm, p.cfop, p.origem, p.atualizado_em,
+      select p.codigo, p.fornecedor, p.nome, p.linha, p.custo, p.estoque_fornecedor, p.estoque_fornecedor_em, p.estoque_auto, coalesce(p.estoque_auto, f.estoque_auto, false) auto_efetivo, p.multiplo, p.peso_kg, p.ean, p.ncm, p.cfop, p.origem, p.atualizado_em, coalesce(p.tipo, 'simples') tipo, p.composicao,
         coalesce((select sum(v.q30) from vend v where v.base = p.codigo or v.base in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo)),0)::float vendas30,
         coalesce((select sum(v.q90) from vend v where v.base = p.codigo or v.base in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo)),0)::float vendas90,
         coalesce((select sum(o.qtd) from proprio o where o.sku = p.codigo or o.sku in (select c.pp from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo)),0)::float estoque_proprio,
@@ -2748,16 +2763,21 @@ Responda só com o texto da resposta.`;
       if (csosn && !/^(102|103|300|400|500|900)$/.test(csosn)) return { erro: 'CSOSN inválido (' + cod + '). Use 102, 103, 300, 400, 500 ou 900.' };
       const cest = it.cest === undefined ? undefined : String(it.cest).replace(/\D/g, '').slice(0, 7);
       if (cest && cest.length !== 7) return { erro: 'CEST tem 7 dígitos (' + cod + ').' };
+      // kit: produto sem fornecedor, com ficha técnica (composicao = [{codigo do componente, qtd}]) em vez de estoque sincronizado
+      const tipo = it.tipo === 'kit' ? 'kit' : it.tipo === 'simples' ? 'simples' : undefined;
+      if (tipo === 'kit' && !(Array.isArray(it.composicao) && it.composicao.length)) return { erro: 'Kit precisa de ao menos um componente na composição (' + cod + ').' };
+      const composicao = it.composicao === undefined ? undefined
+        : JSON.stringify((Array.isArray(it.composicao) ? it.composicao : []).slice(0, 30).map((x) => ({ codigo: String(x.codigo || '').trim().slice(0, 40), qtd: Math.max(1, Number(x.qtd) || 1) })).filter((x) => x.codigo));
       const r = await q(`update produtos set custo=coalesce($3::numeric, custo), ncm=coalesce($4, ncm), cfop=coalesce($5, cfop), origem=coalesce($6, origem), nome=coalesce($7, nome),
             peso_kg=coalesce($8::numeric, peso_kg), estoque_fornecedor=coalesce($9::int, estoque_fornecedor), estoque_fornecedor_em=case when $9::int is null then estoque_fornecedor_em else now() end,
-            ean=coalesce($10, ean), marca=coalesce($11, marca), linha=coalesce($12, linha), csosn=coalesce($13, csosn), cest=coalesce($14, cest), atualizado_em=now()
+            ean=coalesce($10, ean), marca=coalesce($11, marca), linha=coalesce($12, linha), csosn=coalesce($13, csosn), cest=coalesce($14, cest), tipo=coalesce($15, tipo), composicao=coalesce($16::jsonb, composicao), atualizado_em=now()
           where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null,
-          peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null, csosn || null, cest || null]);
+          peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null, csosn || null, cest || null, tipo || null, composicao ?? null]);
       if (!r.length && it.novo) {
-        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, peso_kg, estoque_fornecedor, estoque_fornecedor_em, ean, marca, linha, atualizado_em)
-            values($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::int,case when $9::int is null then null else now() end,$10,$11,$12,now()) on conflict do nothing`,
+        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, peso_kg, estoque_fornecedor, estoque_fornecedor_em, ean, marca, linha, tipo, composicao, atualizado_em)
+            values($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::int,case when $9::int is null then null else now() end,$10,$11,$12,coalesce($13,'simples'),$14::jsonb,now()) on conflict do nothing`,
           [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : null,
-           peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null]);
+           peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null, tipo || null, composicao ?? null]);
       }
       const pp = String(it.pp || '').trim().toUpperCase().slice(0, 40);
       if (pp) {
@@ -2789,13 +2809,29 @@ Responda só com o texto da resposta.`;
     const nome = String(b.nome || '').trim().slice(0, 120);
     const itens = String(b.itens || '').split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean).map((s) => { const [c, qd] = s.split(/\s*[x×*]\s*|\s+/); return { codigo: c, qtd: Math.max(1, Number(qd) || 1) }; }).slice(0, 30);
     if (!nome || !itens.length) return { erro: 'Dê um nome e pelo menos um código (ex.: 8450515 x2).' };
-    const exist = await q(`select codigo from produtos where dono_id = any($1::bigint[]) and codigo = any($2::text[])`, [donos, itens.map((i) => i.codigo)]);
+    const exist = await q(`select codigo, custo from produtos where dono_id = any($1::bigint[]) and codigo = any($2::text[])`, [donos, itens.map((i) => i.codigo)]);
     const falta = itens.filter((i) => !exist.some((e) => e.codigo === i.codigo)).map((i) => i.codigo);
     if (falta.length) return { erro: 'Código não cadastrado em Produtos: ' + falta.join(', ') };
     const preco = b.preco ? numQtd(b.preco) : null;
     if (b.id) await q(`update kits set nome=$1, itens=$2::jsonb, preco=$3, sku=$4, observacao=$5 where id=$6::bigint and dono_id = any($7::bigint[])`, [nome, JSON.stringify(itens), preco, limpaSku(b.sku) || null, String(b.observacao || '').slice(0, 500), b.id, donos]);
     else await q(`insert into kits(dono_id, nome, itens, preco, sku, observacao) values($1,$2,$3::jsonb,$4,$5,$6)`, [donos[0], nome, JSON.stringify(itens), preco, limpaSku(b.sku) || null, String(b.observacao || '').slice(0, 500)]);
-    return { ok: true };
+    // SKU do kit = o código PP dele (ex.: PP-BP-0051-K2): vira produto próprio (tipo='kit', composicao=itens) e pp_codigo,
+    // pra entrar nos mesmos trilhos que peça avulsa (nota automática, envio de estoque pro ML, ativação) sem código extra nessas rotas.
+    const kitCodigo = limpaSku(b.sku);
+    let registrado = false;
+    if (kitCodigo) {
+      // a chave primária de produtos é (dono_id, fornecedor, codigo) — "kit" como fornecedor evita colidir com código de peça avulsa de verdade
+      const [ja] = await q(`select tipo from produtos where dono_id=$1::bigint and codigo=$2 and fornecedor<>'kit'`, [donos[0], kitCodigo]);
+      if (ja) return { erro: `O SKU do kit (${kitCodigo}) já é usado por um produto que não é kit. Escolha outro código.` };
+      const custoSoma = itens.reduce((s, i) => s + Number((exist.find((e) => e.codigo === i.codigo) || {}).custo || 0) * Number(i.qtd || 1), 0);
+      await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, tipo, composicao, atualizado_em)
+          values($1,$2,'kit',$3,$4::numeric,'kit',$5::jsonb,now())
+          on conflict (dono_id, fornecedor, codigo) do update set nome=excluded.nome, custo=excluded.custo, tipo='kit', composicao=excluded.composicao, atualizado_em=now()`,
+        [donos[0], kitCodigo, nome, Math.round(custoSoma * 100) / 100, JSON.stringify(itens)]);
+      await q(`insert into pp_codigo(dono_id, pp, codigo) values($1,$2,$2) on conflict (dono_id, pp) do update set codigo=excluded.codigo`, [donos[0], kitCodigo]);
+      registrado = true;
+    }
+    return { ok: true, registrado };
   },
   async 'GET /api/capas'(u) {
     const donos = await donosDo(u.uid, 2);
