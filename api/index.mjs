@@ -825,7 +825,11 @@ function decomporPreco(preco, tipo, info, R) {
   const pct = tipo === 'gold_pro' ? R.premium_pct : R.classico_pct;
   const tarifa = r2(preco * pct / 100);
   let frete, regra;
-  if (preco < 79) { frete = R.frete_ate_79; regra = 'fixo abaixo de R$ 79'; }
+  if (preco < 79) {
+    // com pedidos reais deste anúncio, vale o frete que o ML de fato cobrou do vendedor; sem pedido, a regra fixa do Admin
+    if (info && info.frete_real != null) { frete = info.frete_real; regra = `média real dos pedidos (${info.frete_n})`; }
+    else { frete = R.frete_ate_79; regra = 'fixo abaixo de R$ 79'; }
+  }
   else if (info && info.peso != null) {
     const faixa = R.tabela_peso.filter(([kg]) => info.peso >= kg).pop();
     frete = faixa[1]; regra = `tabela por peso (${String(info.peso).replace('.', ',')} kg)`;
@@ -2817,7 +2821,13 @@ Responda só com o texto da resposta.`;
         from ml_itens i join lojas l on l.ml_user_id=i.ml_user_id where i.ml_user_id = any($1::bigint[]) order by i.status, i.titulo limit 5000`, [ids]);
     const info = await custoPorSku(itens.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })), true);
     const R = await regrasPreco();
-    return { regras: R, itens: itens.map((i) => ({ ...i, dono_id: undefined, ...decomporPreco(i.preco, i.tipo_anuncio, info[i.dono_id + '|' + limpaSku(i.sku)], R) })) };
+    // frete real pago pelo vendedor por anúncio (pedidos sem cancelamento, últimos 120 dias, com envio)
+    const fr = await q(`select x->>'id' item, round(avg(p.frete_vendedor),2) m, count(*)::int n from ml_pedidos p, jsonb_array_elements(p.itens) x
+        where p.ml_user_id = any($1::bigint[]) and p.status<>'cancelled' and p.frete_vendedor is not null and p.criado > now() - interval '120 days' group by 1`, [ids]);
+    const freteReal = {}; for (const f of fr) freteReal[f.item] = f;
+    return { regras: R, itens: itens.map((i) => { const base = info[i.dono_id + '|' + limpaSku(i.sku)], f = freteReal[i.id];
+      const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
+      return { ...i, dono_id: undefined, ...decomporPreco(i.preco, i.tipo_anuncio, inf, R) }; }) };
   },
   async 'GET /api/sync'(u) {
     const ids = await idsNivel(u, 1);
