@@ -1350,15 +1350,20 @@ const TELAS = {
       <div class="kpi"><span>Vendidos (90 dias)</span><strong>${n(l.reduce((s, p) => s + Number(p.vendas90 || 0), 0))}</strong><small>${n(l.filter((p) => p.vendas90 > 0).length)} produtos venderam</small></div>
       <div class="kpi"><span>Sem anúncio ativo</span><strong>${n(l.filter((p) => !p.ativos).length)}</strong><small>com estoque: ${n(l.filter((p) => !p.ativos && sitF(p) === 'firme').length)}</small></div>
     </div>
-    <div class="bloco"><h2>Editar produto</h2><div class="sub-titulo">Clique em "Editar" numa linha da tabela mais abaixo pra carregar aqui. Campo vazio não apaga o que já está cadastrado.</div>
-      <form id="fprod" class="form-cert"><label>Código<input name="codigo" readonly required placeholder="clique em Editar numa linha"></label>
+    <div id="modal-prod" hidden style="position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px" data-acao="prod-modal-fundo">
+      <div role="dialog" aria-modal="true" style="background:#fff;border-radius:14px;max-width:640px;width:100%;max-height:90vh;overflow:auto;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.3)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h2 id="fprod-titulo" style="margin:0">Produto</h2><button type="button" class="btn peq" data-acao="prod-modal-fechar">Fechar</button></div>
+      <div class="sub-titulo">Campo vazio não apaga o que já está cadastrado.</div>
+      <form id="fprod" class="form-cert"><label>Código<input name="codigo" required placeholder="ex.: 8450515"></label>
+      <label id="fprod-forn-wrap">Fornecedor<input name="fornecedor" maxlength="60" placeholder="CenterParts"></label>
       <label>Nome<input name="nome" maxlength="200"></label><label>Custo<input name="custo" inputmode="decimal"></label><label>Peso (kg)<input name="peso" inputmode="decimal"></label>
       <label>EAN<input name="ean" maxlength="14"></label><label>NCM<input name="ncm" maxlength="8"></label><label>CFOP<input name="cfop" maxlength="4"></label>
       <label>Origem (0 a 8)<input name="origem" maxlength="1"></label><label>CSOSN<input name="csosn" maxlength="3"></label><label>CEST<input name="cest" maxlength="7"></label>
       <label>Marca<input name="marca" maxlength="60"></label><label>Linha<input name="linha" maxlength="60"></label>
       <label>Tipo<select name="tipo"><option value="simples">Produto simples</option><option value="kit">Kit (composição)</option></select></label>
       <label class="largo" id="fprod-comp-wrap" hidden>Composição do kit (um por linha: código x quantidade)<textarea name="composicao_txt" rows="3" placeholder="8450515 x2&#10;8501223 x2"></textarea></label>
-      <button class="btn primario">Salvar produto</button> <button class="btn" type="button" data-acao="fprod-limpar">Limpar</button><div id="mfprod"></div></form></div>
+      <button class="btn primario">Salvar produto</button><div id="mfprod"></div></form></div></div>
+    <div class="bloco"><div class="acoes"><button class="btn primario" type="button" data-acao="novo-prod">+ Novo produto</button></div></div>
     <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Arquivo .csv com ponto e vírgula, uma linha por produto e esta ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor;pp;cfop;csosn;cest;tipo;composicao. A coluna pp é o código PP do anúncio, e vincula o código PP a este produto. tipo é "simples" ou "kit"; para kit, composicao lista os componentes assim: 8450515:2,8501223:2 (código:quantidade, separados por vírgula). Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
       <form id="fprodcsv" class="form-cert"><label>Arquivo (.csv)<input type="file" name="arq" accept=".csv,.txt" required></label><button class="btn primario">Conferir e cadastrar</button><div id="mprodcsv"></div></form></div>
     <div class="bloco"><h2>Fornecedores</h2><div class="sub-titulo">Consulta automática de estoque pela API do fornecedor: ligue por fornecedor; no produto dá para fazer exceção. Giro = vendas de 90 dias ÷ estoque do fornecedor.</div>
@@ -2057,6 +2062,18 @@ function confirmarTela(texto, rotulo = 'Confirmar') {
   });
 }
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
+// popup de produto: null = novo produto (em branco, código editável); objeto = edição (carrega os dados, código travado)
+function abrirModalProduto(dados) {
+  const f = document.getElementById('fprod'); f.reset(); document.getElementById('mfprod').innerHTML = '';
+  window.__PROD_NOVO = !dados;
+  document.getElementById('fprod-titulo').textContent = dados ? 'Editar produto' : 'Novo produto';
+  f.elements.codigo.readOnly = !!dados;
+  document.getElementById('fprod-forn-wrap').hidden = !!dados;
+  document.getElementById('fprod-comp-wrap').hidden = !(dados && dados.tipo === 'kit');
+  if (dados) for (const [k, v] of Object.entries(dados)) if (f.elements[k]) f.elements[k].value = v ?? '';
+  document.getElementById('modal-prod').hidden = false;
+  (dados ? f.elements.nome : f.elements.codigo).focus();
+}
 // ---------- financeiro: filtros, formulário, baixa, edição, exclusão, histórico e conciliação ----------
 function finFiltro(p) { window.__FINF = { ...(window.__FINF || {}), ...p }; rotear(); }
 function finAjustarForm() {
@@ -2916,8 +2933,9 @@ document.addEventListener('submit', async (ev) => {
   if (id === 'fresp') { ev.preventDefault(); await enviar('/api/respostas', corpo(), 'mresp'); }
   if (id === 'fkit') { ev.preventDefault(); await enviar('/api/kits', corpo(), 'mkit'); }
   if (id === 'fprod') { ev.preventDefault(); const d = corpo();
-    if (!d.codigo) return msg('mfprod', 'Clique em "Editar" numa linha da tabela pra carregar o produto.');
-    const body = { codigo: d.codigo };
+    if (!d.codigo.trim()) return msg('mfprod', 'Informe o código do produto.');
+    const body = { codigo: d.codigo.trim() };
+    if (window.__PROD_NOVO) { body.novo = true; body.fornecedor = d.fornecedor || 'CenterParts'; }
     for (const c of ['nome', 'custo', 'peso', 'ean', 'ncm', 'cfop', 'origem', 'csosn', 'cest', 'marca', 'linha']) if (d[c] !== '') body[c] = d[c];
     if (d.tipo) body.tipo = d.tipo;
     if (d.tipo === 'kit') {
@@ -3152,11 +3170,10 @@ document.addEventListener('click', async (ev) => {
   if (a === 'responder') { const t = document.getElementById('resp-' + b.dataset.id).value.trim(); if (!t) return;
     if (!confirm('Enviar esta resposta ao comprador?\n\n' + t)) return;
     const r = await api('/api/perguntas/responder', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, texto: t }) }); msg('mresp-' + b.dataset.id, r.erro || r.aviso, !r.erro); }
-  if (a === 'editar-resp' || a === 'editar-kit' || a === 'editar-prod') { const d = JSON.parse(b.dataset.j); const f = document.getElementById(a === 'editar-resp' ? 'fresp' : a === 'editar-kit' ? 'fkit' : 'fprod');
-    for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? '';
-    if (a === 'editar-prod') document.getElementById('fprod-comp-wrap').hidden = d.tipo !== 'kit';
-    f.scrollIntoView({ behavior: 'smooth' }); }
-  if (a === 'fprod-limpar') document.getElementById('fprod').reset();
+  if (a === 'editar-resp' || a === 'editar-kit') { const d = JSON.parse(b.dataset.j); const f = document.getElementById(a === 'editar-resp' ? 'fresp' : 'fkit');
+    for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.scrollIntoView({ behavior: 'smooth' }); }
+  if (a === 'editar-prod' || a === 'novo-prod') abrirModalProduto(a === 'editar-prod' ? JSON.parse(b.dataset.j) : null);
+  if (a === 'prod-modal-fechar' || (a === 'prod-modal-fundo' && ev.target === b)) document.getElementById('modal-prod').hidden = true;
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'apagar-kit' && confirm('Apagar este kit?')) { await api('/api/kits', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'cv-marcas') { const d = await consultar('veic_marcas', {}, 'cv-res'); if (!d) return; const sel = document.getElementById('cv-marca');
