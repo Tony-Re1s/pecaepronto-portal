@@ -1499,8 +1499,28 @@ const ROTAS = {
       const sku = limpaSku(i.sku), base = sku.split('_')[0];
       const [pc] = await q('select codigo from pp_codigo where dono_id=$1 and upper(pp)=$2', [p.dono, base]);
       const cod = pc?.codigo || sku.replace(/\D/g, '');
-      const [pr] = cod ? await q('select codigo, nome, ncm, ean, origem, cfop from produtos where dono_id=$1 and codigo=$2', [p.dono, cod]) : [];
-      itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: pr?.cfop || regrasV.venda.dentro, csosn: pr?.csosn || '', cest: pr?.cest || '', qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm, falta_cfop: !pr?.cfop });
+      const [pr] = cod ? await q('select codigo, nome, ncm, ean, origem, cfop, csosn, cest, tipo, composicao from produtos where dono_id=$1 and codigo=$2', [p.dono, cod]) : [];
+      if (pr?.tipo === 'kit' && Array.isArray(pr.composicao) && pr.composicao.length) {
+        // kit não é produto fiscal: cada componente tem seu próprio NCM e sai em linha própria na nota, quantidade da
+        // composição (receita) vezes quantidade de kits vendidos (ex.: combo do McDonald's — uma linha por item, cada um com seu NCM).
+        // Valor do kit é rateado entre as linhas proporcional ao custo de cada componente, última linha pega o resto (sem sobra de centavos).
+        const compCods = [...new Set(pr.composicao.map((c) => c.codigo))];
+        const comps = compCods.length ? await q('select codigo, nome, ncm, ean, origem, cfop, csosn, cest, custo from produtos where dono_id=$1 and codigo = any($2::text[])', [p.dono, compCods]) : [];
+        const porCodigo = Object.fromEntries(comps.map((c) => [c.codigo, c]));
+        const custoTotal = pr.composicao.reduce((s, c) => s + Number(porCodigo[c.codigo]?.custo || 0) * Number(c.qtd || 1), 0);
+        const vTotalKit = Math.round(Number(i.unit) * Number(i.qtd) * 100) / 100;
+        let vRestante = vTotalKit;
+        pr.composicao.forEach((c, idx) => {
+          const cp = porCodigo[c.codigo], qtdLinha = Number(c.qtd || 1) * Number(i.qtd);
+          const peso = custoTotal > 0 ? (Number(cp?.custo || 0) * Number(c.qtd || 1)) / custoTotal : 1 / pr.composicao.length;
+          const isUltima = idx === pr.composicao.length - 1;
+          const vLinha = isUltima ? vRestante : Math.round(vTotalKit * peso * 100) / 100;
+          vRestante = Math.round((vRestante - vLinha) * 100) / 100;
+          itens.push({ sku, cProd: cp?.codigo || c.codigo, xProd: `${cp?.nome || c.codigo} (componente do kit ${i.titulo})`, ncm: cp?.ncm || '', ean: cp?.ean || '', orig: cp?.origem ?? 0, cfop: cp?.cfop || regrasV.venda.dentro, csosn: cp?.csosn || '', cest: cp?.cest || '', qtd: qtdLinha, vUn: qtdLinha > 0 ? vLinha / qtdLinha : 0, falta_ncm: !cp?.ncm, falta_cfop: !cp?.cfop });
+        });
+      } else {
+        itens.push({ sku, cProd: pr?.codigo || sku, xProd: i.titulo, ncm: pr?.ncm || '', ean: pr?.ean || '', orig: pr?.origem ?? 0, cfop: pr?.cfop || regrasV.venda.dentro, csosn: pr?.csosn || '', cest: pr?.cest || '', qtd: Number(i.qtd), vUn: Number(i.unit), falta_ncm: !pr?.ncm, falta_cfop: !pr?.cfop });
+      }
     }
     const [nota] = await q(`select id::text id, status, numero from nfe where pedido_id=$1 and tipo='venda' and status in ('autorizada','enviando') order by id desc limit 1`, [p.id]);
     // dados do comprador para a nota (billing_info do ML): a fila busca sozinha quando a venda entra e grava em dados.faturamento; saem do banco quando a nota é autorizada. Se faltar, pedimos agora.
