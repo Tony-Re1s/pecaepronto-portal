@@ -1351,21 +1351,43 @@ const TELAS = {
       <div class="kpi"><span>Sem anúncio ativo</span><strong>${n(l.filter((p) => !p.ativos).length)}</strong><small>com estoque: ${n(l.filter((p) => !p.ativos && sitF(p) === 'firme').length)}</small></div>
     </div>
     <div id="modal-prod" hidden style="position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px" data-acao="prod-modal-fundo">
-      <div role="dialog" aria-modal="true" style="background:#fff;border-radius:14px;max-width:640px;width:100%;max-height:90vh;overflow:auto;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.3)">
+      <div role="dialog" aria-modal="true" style="background:#fff;border-radius:14px;max-width:820px;width:100%;max-height:90vh;overflow:auto;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.3)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h2 id="fprod-titulo" style="margin:0">Produto</h2><button type="button" class="btn peq" data-acao="prod-modal-fechar">Fechar</button></div>
       <div class="sub-titulo">Campo vazio não apaga o que já está cadastrado.</div>
-      <form id="fprod" class="form-cert"><label>Código<input name="codigo" required placeholder="ex.: 8450515"></label>
-      <label id="fprod-forn-wrap">Fornecedor<input name="fornecedor" maxlength="60" placeholder="CenterParts"></label>
-      <label>Nome<input name="nome" maxlength="200"></label><label>Custo<input name="custo" inputmode="decimal"></label><label>Peso (kg)<input name="peso" inputmode="decimal"></label>
-      <label>EAN<input name="ean" maxlength="14"></label><label>NCM<input name="ncm" maxlength="8"></label><label>CFOP<input name="cfop" maxlength="4"></label>
-      <label>Origem (0 a 8)<input name="origem" maxlength="1"></label><label>CSOSN<input name="csosn" maxlength="3"></label><label>CEST<input name="cest" maxlength="7"></label>
-      <label>Marca<input name="marca" maxlength="60"></label><label>Linha<input name="linha" maxlength="60"></label>
-      <label>Tipo<select name="tipo"><option value="simples">Produto simples</option><option value="kit">Kit (composição)</option></select></label>
-      <label class="largo" id="fprod-comp-wrap" hidden>Composição do kit (um por linha: código x quantidade)<textarea name="composicao_txt" rows="3" placeholder="8450515 x2&#10;8501223 x2"></textarea></label>
+      <form id="fprod" class="form-cert">
+      <h3>Identificação</h3>
+      <div class="grade-form">
+        <label>Código<input name="codigo" required placeholder="ex.: 8450515"></label>
+        <label id="fprod-forn-wrap">Fornecedor<input name="fornecedor" maxlength="60" placeholder="CenterParts"></label>
+        <label class="largo">Nome<input name="nome" maxlength="200"></label>
+        <label>Marca<input name="marca" maxlength="60"></label>
+        <label>Linha<input name="linha" maxlength="60"></label>
+        <label>Código PP (SKU do anúncio)<input name="pp" maxlength="40" placeholder="ex.: PP1234"></label>
+      </div>
+      <h3>Preço e estoque</h3>
+      <div class="grade-form">
+        <label>Custo<input name="custo" inputmode="decimal"></label>
+        <label>Peso (kg)<input name="peso" inputmode="decimal"></label>
+        <label>EAN<input name="ean" maxlength="14"></label>
+        <label>Estoque automático<select name="estoque_auto"><option value="">segue o fornecedor</option><option value="sim">ligado só neste</option><option value="nao">desligado só neste</option></select></label>
+      </div>
+      <h3>Dados fiscais</h3>
+      <div class="grade-form">
+        <label>NCM<input name="ncm" maxlength="8"></label>
+        <label>CFOP<input name="cfop" maxlength="4"></label>
+        <label>Origem (0 a 8)<input name="origem" maxlength="1"></label>
+        <label>CSOSN<input name="csosn" maxlength="3"></label>
+        <label>CEST<input name="cest" maxlength="7"></label>
+      </div>
+      <h3>Tipo</h3>
+      <div class="grade-form">
+        <label>Tipo<select name="tipo"><option value="simples">Produto simples</option><option value="kit">Kit (composição)</option></select></label>
+        <label class="largo" id="fprod-comp-wrap" hidden>Composição do kit (um por linha: código x quantidade)<textarea name="composicao_txt" rows="3" placeholder="8450515 x2&#10;8501223 x2"></textarea></label>
+      </div>
       <button class="btn primario">Salvar produto</button><div id="mfprod"></div></form></div></div>
     <div class="bloco"><div class="acoes"><button class="btn primario" type="button" data-acao="novo-prod">+ Novo produto</button></div></div>
-    <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Arquivo .csv com ponto e vírgula, uma linha por produto e esta ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor;pp;cfop;csosn;cest;tipo;composicao. A coluna pp é o código PP do anúncio, e vincula o código PP a este produto. tipo é "simples" ou "kit"; para kit, composicao lista os componentes assim: 8450515:2,8501223:2 (código:quantidade, separados por vírgula). Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
-      <form id="fprodcsv" class="form-cert"><label>Arquivo (.csv)<input type="file" name="arq" accept=".csv,.txt" required></label><button class="btn primario">Conferir e cadastrar</button><div id="mprodcsv"></div></form></div>
+    <div class="bloco"><h2>Cadastrar produtos por arquivo</h2><div class="sub-titulo">Planilha .xlsx com uma linha de cabeçalho (os nomes das colunas, em qualquer ordem) e uma linha por produto. Colunas aceitas: codigo, nome, custo, peso, estoque, ncm, ean, marca, linha, fornecedor, pp, cfop, csosn, cest, tipo, composicao, estoque_auto. A coluna pp é o código PP do anúncio, e vincula o código PP a este produto. tipo é "simples" ou "kit"; para kit, composicao lista os componentes assim: 8450515:2,8501223:2 (código:quantidade, separados por vírgula). estoque_auto é "sim" ou "nao" (deixe vazio para não mexer). Campo vazio não apaga o que já está cadastrado. Produto que ainda não existe é criado.</div>
+      <form id="fprodcsv" class="form-cert"><label>Arquivo (.xlsx)<input type="file" name="arq" accept=".xlsx" required></label><button class="btn primario">Conferir e cadastrar</button><div id="mprodcsv"></div></form></div>
     <div class="bloco"><h2>Fornecedores</h2><div class="sub-titulo">Consulta automática de estoque pela API do fornecedor: ligue por fornecedor; no produto dá para fazer exceção. Giro = vendas de 90 dias ÷ estoque do fornecedor.</div>
       <div class="tabela"><table class="sem-ordem"><thead><tr><th>Fornecedor</th><th>Produtos</th><th>Com estoque</th><th>Estoque baixo</th><th>Estoque total</th><th>Vendas 90 d</th><th>Giro</th><th>Estoque automático (API)</th><th>Fonte</th><th>Última consulta</th></tr></thead><tbody>
       ${fornOrd.map((f, k) => `<tr><td>${esc(f.nome)}${F.length > 1 && k === 0 ? ' <span class="pill ok">maior giro</span>' : ''}${F.length > 1 && k === fornOrd.length - 1 ? ' <span class="pill alerta">menor giro</span>' : ''}</td><td>${n(f.produtos)}</td><td>${n(f.com_estoque)}</td><td>${n(f.estoque_baixo)}</td><td>${n(f.estoque_total)}</td><td>${n(f.vendas90)}</td><td>${giroF(f).toFixed(3)}</td>
@@ -1391,7 +1413,12 @@ const TELAS = {
       <label>Anúncio <select id="pf-anun"><option value="">todos</option><option value="sim">com anúncio ativo</option><option value="nao">sem anúncio ativo</option></select></label>
       <label>Cadastro <select id="pf-cad"><option value="">todos</option><option value="sem_ncm">sem NCM</option><option value="sem_custo">sem custo</option><option value="sem_ean">sem EAN</option><option value="kit">em kit</option><option value="tipo_kit">é kit</option></select></label>
       <label>Vendas <select id="pf-vend"><option value="">todas</option><option value="vendeu">vendeu em 90 dias</option><option value="parado">sem venda em 90 dias</option></select></label></div></div>
-    <div class="bloco"><div class="tabela"><table id="tab-prod"><thead><tr><th>Código</th><th>Tipo</th><th>Nome</th><th>Fornecedor</th><th>Custo (R$)</th><th>Est. forn.</th><th>Est. próprio</th><th>Vendas 30/90 d</th><th>Cobertura</th><th>NCM</th><th>PP</th><th>Anúncios</th><th>Estoque automático</th><th></th></tr></thead><tbody>
+    <div class="bloco"><div class="filtros-linha"><label>Mostrar <select id="pf-tam"><option value="20">20 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="0">todos</option></select></label>
+      <span id="prod-pag-status" class="suave"></span>
+      <button class="btn peq" type="button" data-acao="prod-pag-ant">‹ Anterior</button>
+      <button class="btn peq" type="button" data-acao="prod-pag-prox">Próxima ›</button></div>
+      <div class="tabela-topo" id="prod-topo"><div></div></div>
+      <div class="tabela" id="prod-tabela-wrap"><table id="tab-prod"><thead><tr><th>Código</th><th>Tipo</th><th>Nome</th><th>Fornecedor</th><th>Custo (R$)</th><th>Est. forn.</th><th>Est. próprio</th><th>Vendas 30/90 d</th><th>Cobertura</th><th>NCM</th><th>PP</th><th>Anúncios</th><th>Estoque automático</th><th></th></tr></thead><tbody>
       ${l.map((p) => `<tr data-busca="${esc((p.codigo + ' ' + p.nome + ' ' + (p.pp || '') + ' ' + (p.ean || '')).toLowerCase())}" data-forn="${esc(p.fornecedor || '')}" data-sit="${sitF(p)}" data-prop="${p.estoque_proprio > 0 ? 'com' : 'sem'}" data-auto="${p.auto_efetivo ? 'sim' : 'nao'}" data-anun="${p.ativos ? 'sim' : 'nao'}" data-vend="${p.vendas90 > 0 ? 'vendeu' : 'parado'}" data-cad="${[!p.ncm && 'sem_ncm', p.custo == null && 'sem_custo', !p.ean && 'sem_ean', p.em_kit && 'kit', p.tipo === 'kit' && 'tipo_kit'].filter(Boolean).join(' ')}">
         <td>${esc(p.codigo)}</td>
         <td>${p.tipo === 'kit' ? `<span class="pill ok" title="${esc((p.composicao || []).map((c) => `${c.qtd}× ${c.codigo}`).join(', '))}">kit</span>` : '<small>simples</small>'}</td>
@@ -1401,7 +1428,7 @@ const TELAS = {
         <td data-v="${p.estoque_proprio}">${n(p.estoque_proprio)}</td><td data-v="${p.vendas90}">${n(p.vendas30)} / ${n(p.vendas90)}</td><td data-v="${cobertura(p) ?? ''}">${cobertura(p) != null ? cobertura(p) + ' d' : '—'}</td>
         <td>${p.ncm ? esc(p.ncm) : '<span class="pill alerta">sem</span>'}</td><td><small>${esc(p.pp || '')}</small></td><td data-v="${p.ativos}">${n(p.ativos)} / ${n(p.anuncios)}</td>
         <td><select class="prod-auto" data-cod="${esc(p.codigo)}"><option value="" ${p.estoque_auto == null ? 'selected' : ''}>segue o fornecedor (${p.auto_efetivo && p.estoque_auto == null ? 'ligado' : p.estoque_auto == null ? 'desligado' : '—'})</option><option value="sim" ${p.estoque_auto === true ? 'selected' : ''}>ligado só neste</option><option value="nao" ${p.estoque_auto === false ? 'selected' : ''}>desligado só neste</option></select></td>
-        <td><button class="btn peq" data-acao="editar-prod" data-j="${esc(JSON.stringify({ codigo: p.codigo, nome: p.nome, custo: p.custo ?? '', peso: p.peso_kg ?? '', ean: p.ean || '', ncm: p.ncm || '', cfop: p.cfop || '', origem: p.origem ?? '', csosn: p.csosn || '', cest: p.cest || '', marca: p.marca || '', linha: p.linha || '', tipo: p.tipo || 'simples', composicao_txt: (p.composicao || []).map((c) => `${c.codigo} x${c.qtd}`).join('\n') }))}">Editar</button></td></tr>`).join('') || '<tr><td colspan="14" class="vazio">Nenhum produto.</td></tr>'}
+        <td><button class="btn peq" data-acao="editar-prod" data-j="${esc(JSON.stringify({ codigo: p.codigo, nome: p.nome, custo: p.custo ?? '', peso: p.peso_kg ?? '', ean: p.ean || '', ncm: p.ncm || '', cfop: p.cfop || '', origem: p.origem ?? '', csosn: p.csosn || '', cest: p.cest || '', marca: p.marca || '', linha: p.linha || '', tipo: p.tipo || 'simples', composicao_txt: (p.composicao || []).map((c) => `${c.codigo} x${c.qtd}`).join('\n'), pp: p.pp || '', estoque_auto: p.estoque_auto === true ? 'sim' : p.estoque_auto === false ? 'nao' : '' }))}">Editar</button></td></tr>`).join('') || '<tr><td colspan="14" class="vazio">Nenhum produto.</td></tr>'}
     </tbody></table></div><div id="mprod"></div><small>O custo salva ao sair do campo. Cobertura = (estoque próprio + do fornecedor) ÷ venda média por dia dos últimos 90 dias.</small></div>`;
   },
   async kits() {
@@ -2073,6 +2100,40 @@ function abrirModalProduto(dados) {
   if (dados) for (const [k, v] of Object.entries(dados)) if (f.elements[k]) f.elements[k].value = v ?? '';
   document.getElementById('modal-prod').hidden = false;
   (dados ? f.elements.nome : f.elements.codigo).focus();
+}
+// ---------- produtos: paginação da tabela e barra de rolagem duplicada em cima ----------
+function sincronizarScrollTopo(idTopo, idTabela) {
+  const topo = document.getElementById(idTopo), wrap = document.getElementById(idTabela);
+  if (!topo || !wrap) return;
+  const tabela = wrap.querySelector('table'); if (!tabela) return;
+  const inner = topo.firstElementChild; if (inner) inner.style.width = tabela.scrollWidth + 'px';
+  let sincronizando = false;
+  topo.onscroll = () => { if (sincronizando) return; sincronizando = true; wrap.scrollLeft = topo.scrollLeft; sincronizando = false; };
+  wrap.onscroll = () => { if (sincronizando) return; sincronizando = true; topo.scrollLeft = wrap.scrollLeft; sincronizando = false; };
+}
+function paginarProdutos() {
+  const linhas = [...document.querySelectorAll('#tab-prod tbody tr[data-busca]')];
+  const visiveis = linhas.filter((tr) => tr.dataset.filtrado !== '1');
+  const tam = Number(window.__PROD_TAM ?? 20);
+  const total = visiveis.length;
+  const paginas = tam > 0 ? Math.max(1, Math.ceil(total / tam)) : 1;
+  if (!window.__PROD_PAG || window.__PROD_PAG > paginas) window.__PROD_PAG = 1;
+  const pag = window.__PROD_PAG;
+  const ini = tam > 0 ? (pag - 1) * tam : 0;
+  const fim = tam > 0 ? ini + tam : total;
+  visiveis.forEach((tr, i) => { tr.hidden = i < ini || i >= fim; });
+  linhas.filter((tr) => tr.dataset.filtrado === '1').forEach((tr) => (tr.hidden = true));
+  const st = document.getElementById('prod-pag-status');
+  if (st) st.textContent = total ? `${ini + 1}–${Math.min(fim, total)} de ${total}` : '0 de 0';
+  const ant = document.querySelector('[data-acao="prod-pag-ant"]'), prox = document.querySelector('[data-acao="prod-pag-prox"]');
+  if (ant) ant.disabled = pag <= 1;
+  if (prox) prox.disabled = tam <= 0 || pag >= paginas;
+}
+function iniciarProdutos() {
+  window.__PROD_PAG = 1;
+  const sel = document.getElementById('pf-tam'); if (sel) sel.value = String(window.__PROD_TAM ?? 20);
+  filtrarProdutos();
+  sincronizarScrollTopo('prod-topo', 'prod-tabela-wrap');
 }
 // ---------- financeiro: filtros, formulário, baixa, edição, exclusão, histórico e conciliação ----------
 function finFiltro(p) { window.__FINF = { ...(window.__FINF || {}), ...p }; rotear(); }
@@ -2889,18 +2950,40 @@ async function lerPlanilhaCarga(arq) {
   }
   return linhas;
 }
+// lê a planilha de cadastro de produtos: cabeçalho na primeira linha, com o nome das colunas (em qualquer ordem)
+async function lerPlanilhaProdutos(arq) {
+  await carregarXlsx();
+  const wb = XLSX.read(await arq.arrayBuffer(), { type: 'array' });
+  const COL = ['codigo', 'nome', 'custo', 'peso', 'estoque', 'ncm', 'ean', 'marca', 'linha', 'fornecedor', 'pp', 'cfop', 'csosn', 'cest', 'tipo', 'composicao', 'estoque_auto'];
+  const linhas = [];
+  for (const nome of wb.SheetNames) {
+    const m = XLSX.utils.sheet_to_json(wb.Sheets[nome], { header: 1, defval: '' });
+    if (!m.length) continue;
+    const cab = (m[0] || []).map((c) => String(c).trim().toLowerCase());
+    const idx = Object.fromEntries(COL.map((c) => [c, cab.indexOf(c)]));
+    if (idx.codigo < 0) continue;
+    for (const row of m.slice(1)) {
+      const cod = String(row[idx.codigo] ?? '').trim(); if (!cod) continue;
+      const o = {}; for (const c of COL) { const i = idx[c]; if (i >= 0 && row[i] !== '' && row[i] != null) o[c] = row[i]; } linhas.push(o);
+    }
+  }
+  return linhas;
+}
 
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun') filtrarTabela(); });
 function filtrarProdutos() {
   const g = (id) => document.getElementById(id)?.value || '';
   const t = g('filtro-prod').toLowerCase().trim(), fo = g('pf-forn'), si = g('pf-sit'), pr = g('pf-prop'), au = g('pf-auto'), an = g('pf-anun'), ca = g('pf-cad'), ve = g('pf-vend');
   document.querySelectorAll('#tab-prod tbody tr[data-busca]').forEach((tr) => { const d = tr.dataset;
-    tr.hidden = (t && !d.busca.includes(t)) || (fo && d.forn !== fo) || (si && d.sit !== si) || (pr && d.prop !== pr) || (au && d.auto !== au) || (an && d.anun !== an) || (ca && !d.cad.split(' ').includes(ca)) || (ve && d.vend !== ve); });
+    d.filtrado = ((t && !d.busca.includes(t)) || (fo && d.forn !== fo) || (si && d.sit !== si) || (pr && d.prop !== pr) || (au && d.auto !== au) || (an && d.anun !== an) || (ca && !d.cad.split(' ').includes(ca)) || (ve && d.vend !== ve)) ? '1' : '0'; });
+  window.__PROD_PAG = 1;
+  paginarProdutos();
 }
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-prod') filtrarProdutos(); });
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (['pf-forn', 'pf-sit', 'pf-prop', 'pf-auto', 'pf-anun', 'pf-cad', 'pf-vend'].includes(el.id)) filtrarProdutos();
+  if (el.id === 'pf-tam') { window.__PROD_TAM = Number(el.value); window.__PROD_PAG = 1; paginarProdutos(); }
   if (el.dataset.acao === 'forn-auto') {
     if (!confirm(`${el.checked ? 'Ligar' : 'Desligar'} a consulta automática de estoque pela API do fornecedor ${el.dataset.nome}?`)) { el.checked = !el.checked; return; }
     const r = await api('/api/fornecedores', { method: 'POST', body: JSON.stringify({ dono: el.dataset.dono, nome: el.dataset.nome, estoque_auto: el.checked }) });
@@ -2936,7 +3019,8 @@ document.addEventListener('submit', async (ev) => {
     if (!d.codigo.trim()) return msg('mfprod', 'Informe o código do produto.');
     const body = { codigo: d.codigo.trim() };
     if (window.__PROD_NOVO) { body.novo = true; body.fornecedor = d.fornecedor || 'CenterParts'; }
-    for (const c of ['nome', 'custo', 'peso', 'ean', 'ncm', 'cfop', 'origem', 'csosn', 'cest', 'marca', 'linha']) if (d[c] !== '') body[c] = d[c];
+    for (const c of ['nome', 'custo', 'peso', 'ean', 'ncm', 'cfop', 'origem', 'csosn', 'cest', 'marca', 'linha', 'pp']) if (d[c] !== '') body[c] = d[c];
+    body.estoque_auto = d.estoque_auto || '';
     if (d.tipo) body.tipo = d.tipo;
     if (d.tipo === 'kit') {
       const itens = String(d.composicao_txt || '').split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean).map((s) => { const [c, qd] = s.split(/\s*[x×*]\s*|\s+/); return { codigo: c, qtd: Math.max(1, Number(qd) || 1) }; }).slice(0, 30);
@@ -2969,16 +3053,13 @@ document.addEventListener('submit', async (ev) => {
     if (!(await confirmarTela(`Colocar ${itens.length} alteração(ões) na fila?`))) return;
     await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
   if (id === 'fprodcsv') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
-    const COL = ['codigo', 'nome', 'custo', 'peso', 'estoque', 'ncm', 'ean', 'marca', 'linha', 'fornecedor', 'pp', 'cfop', 'csosn', 'cest', 'tipo', 'composicao'];
-    const itens = [];
-    for (const ln of (await arq.text()).split(/\r?\n/)) {
-      const p = ln.split(';').map((x) => x.trim()); if (!p[0] || /^c[oó]digo$/i.test(p[0])) continue;
-      const it = { novo: true }; COL.forEach((c, k) => { if (p[k] !== undefined && p[k] !== '') it[c] = p[k]; });
+    msg('mprodcsv', 'Lendo a planilha…', true);
+    let linhas; try { linhas = await lerPlanilhaProdutos(arq); } catch { return msg('mprodcsv', 'Não consegui ler a planilha.'); }
+    const itens = linhas.map((it) => { it = { ...it, novo: true };
       // composicao vem como "8450515:2,8501223:2" (código:quantidade); vira o array que a rota espera
       if (it.composicao) it.composicao = String(it.composicao).split(',').map((s) => s.trim()).filter(Boolean).map((s) => { const [cod, qd] = s.split(':'); return { codigo: (cod || '').trim(), qtd: Math.max(1, Number(qd) || 1) }; }).filter((x) => x.codigo);
-      itens.push(it);
-    }
-    if (!itens.length) return msg('mprodcsv', 'Nenhuma linha válida. Ordem: codigo;nome;custo;peso;estoque;ncm;ean;marca;linha;fornecedor;pp;cfop;csosn;cest;tipo;composicao');
+      return it; });
+    if (!itens.length) return msg('mprodcsv', 'Nenhuma linha válida. A planilha precisa de uma coluna "codigo" com o cabeçalho na primeira linha.');
     const jah = (window.__PRODS || []).map((x) => String(x.codigo));
     const novos = itens.filter((i) => !jah.includes(String(i.codigo))).length;
     if (!(await confirmarTela(`${itens.length} produto(s) no arquivo: ${novos} novo(s) e ${itens.length - novos} já cadastrado(s) para atualizar.${itens.filter((i) => i.pp).length ? ' ' + itens.filter((i) => i.pp).length + ' com código PP para vincular.' : ''} Cadastrar agora?`, 'Cadastrar'))) return msg('mprodcsv', 'Nada foi feito.', true);
@@ -3174,6 +3255,8 @@ document.addEventListener('click', async (ev) => {
     for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.scrollIntoView({ behavior: 'smooth' }); }
   if (a === 'editar-prod' || a === 'novo-prod') abrirModalProduto(a === 'editar-prod' ? JSON.parse(b.dataset.j) : null);
   if (a === 'prod-modal-fechar' || (a === 'prod-modal-fundo' && ev.target === b)) document.getElementById('modal-prod').hidden = true;
+  if (a === 'prod-pag-ant') { window.__PROD_PAG = Math.max(1, (window.__PROD_PAG || 1) - 1); paginarProdutos(); }
+  if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'apagar-kit' && confirm('Apagar este kit?')) { await api('/api/kits', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'cv-marcas') { const d = await consultar('veic_marcas', {}, 'cv-res'); if (!d) return; const sel = document.getElementById('cv-marca');
@@ -3336,6 +3419,7 @@ async function rotear() {
     enfeitarKpis();
     arrumarLayout();
     etiquetaHora(rota);
+    if (rota === 'produtos') iniciarProdutos();
     if (rota === 'compat') cvMostrar();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();
