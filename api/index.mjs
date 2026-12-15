@@ -2794,10 +2794,11 @@ Responda só com o texto da resposta.`;
           where dono_id = any($1::bigint[]) and codigo=$2 returning 1`, [donos, cod, custo, ncm || null, it.cfop ? String(it.cfop).replace(/\D/g, '').slice(0, 4) : null, it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, it.nome ? String(it.nome).slice(0, 200) : null,
           peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null, csosn || null, cest || null, tipo || null, composicao ?? null]);
       if (!r.length && it.novo) {
-        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, peso_kg, estoque_fornecedor, estoque_fornecedor_em, ean, marca, linha, tipo, composicao, atualizado_em)
-            values($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::int,case when $9::int is null then null else now() end,$10,$11,$12,coalesce($13,'simples'),$14::jsonb,now()) on conflict do nothing`,
+        await q(`insert into produtos(dono_id, codigo, fornecedor, nome, custo, ncm, cfop, origem, peso_kg, estoque_fornecedor, estoque_fornecedor_em, ean, marca, linha, csosn, cest, tipo, composicao, atualizado_em)
+            values($1,$2,$3,$4,$5,$6,$7,$8,$9::numeric,$10::int,case when $10::int is null then null else now() end,$11,$12,$13,$14,$15,coalesce($16,'simples'),$17::jsonb,now()) on conflict do nothing`,
           [donos[0], cod, String(it.fornecedor || 'CenterParts').slice(0, 60), String(it.nome || cod).slice(0, 200), custo, ncm || null, it.cfop ? soDig(it.cfop, 4) : null,
-           peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null, tipo || null, composicao ?? null]);
+           it.origem !== undefined && it.origem !== '' ? String(it.origem).slice(0, 1) : null, peso, estoque, ean, it.marca ? String(it.marca).slice(0, 60) : null, it.linha ? String(it.linha).slice(0, 60) : null,
+           csosn || null, cest || null, tipo || null, composicao ?? null]);
       }
       // estoque automático: tri-estado (true/false/null = segue o fornecedor); só mexe quando o campo veio no pedido
       if (it.estoque_auto !== undefined) {
