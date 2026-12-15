@@ -1368,16 +1368,17 @@ const TELAS = {
       <div class="grade-form">
         <label>Custo<input name="custo" inputmode="decimal"></label>
         <label>Peso (kg)<input name="peso" inputmode="decimal"></label>
-        <label>EAN<input name="ean" maxlength="14"></label>
+        <label>EAN<input name="ean" maxlength="14" class="campo-kit-bloqueado"></label>
         <label>Estoque automático<select name="estoque_auto"><option value="">segue o fornecedor</option><option value="sim">ligado só neste</option><option value="nao">desligado só neste</option></select></label>
       </div>
       <h3>Dados fiscais</h3>
+      <div class="sub-titulo" id="fprod-fiscal-aviso" hidden>Kit não tem dados fiscais próprios — essa informação é buscada dos produtos que compõem o kit na hora da nota fiscal.</div>
       <div class="grade-form">
-        <label>NCM<input name="ncm" maxlength="8"></label>
-        <label>CFOP<input name="cfop" maxlength="4"></label>
-        <label>Origem (0 a 8)<input name="origem" maxlength="1"></label>
-        <label>CSOSN<input name="csosn" maxlength="3"></label>
-        <label>CEST<input name="cest" maxlength="7"></label>
+        <label>NCM<input name="ncm" maxlength="8" class="campo-kit-bloqueado"></label>
+        <label>CFOP<input name="cfop" maxlength="4" class="campo-kit-bloqueado"></label>
+        <label>Origem (0 a 8)<input name="origem" maxlength="1" class="campo-kit-bloqueado"></label>
+        <label>CSOSN<input name="csosn" maxlength="3" class="campo-kit-bloqueado"></label>
+        <label>CEST<input name="cest" maxlength="7" class="campo-kit-bloqueado"></label>
       </div>
       <h3>Tipo</h3>
       <div class="grade-form">
@@ -2098,8 +2099,14 @@ function abrirModalProduto(dados) {
   document.getElementById('fprod-forn-wrap').hidden = !!dados;
   document.getElementById('fprod-comp-wrap').hidden = !(dados && dados.tipo === 'kit');
   if (dados) for (const [k, v] of Object.entries(dados)) if (f.elements[k]) f.elements[k].value = v ?? '';
+  atualizarCamposFiscaisKit(dados && dados.tipo === 'kit');
   document.getElementById('modal-prod').hidden = false;
   (dados ? f.elements.nome : f.elements.codigo).focus();
+}
+// kit não tem dados fiscais próprios (NCM/CFOP/origem/CSOSN/CEST/EAN vêm dos componentes na nota fiscal) — bloqueia e avisa no popup
+function atualizarCamposFiscaisKit(ehKit) {
+  document.getElementById('fprod-fiscal-aviso').hidden = !ehKit;
+  document.querySelectorAll('#fprod .campo-kit-bloqueado').forEach((i) => { i.disabled = !!ehKit; if (ehKit) i.value = ''; });
 }
 // ---------- produtos: paginação da tabela e barra de rolagem duplicada em cima ----------
 function sincronizarScrollTopo(idTopo, idTabela) {
@@ -3017,7 +3024,7 @@ document.addEventListener('change', async (ev) => {
   if (el.id === 'sel-ordem') { window.__ORDEM = el.value; rotear(); }
   if (el.id === 'busca-an') { window.__BUSCA = el.value; rotear(); }
   if (el.id === 'sel-mes') { window.__MES = el.value; rotear(); }
-  if (el.name === 'tipo' && el.form && el.form.id === 'fprod') document.getElementById('fprod-comp-wrap').hidden = el.value !== 'kit';
+  if (el.name === 'tipo' && el.form && el.form.id === 'fprod') { document.getElementById('fprod-comp-wrap').hidden = el.value !== 'kit'; atualizarCamposFiscaisKit(el.value === 'kit'); }
   if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
   if (el.id === 'massa-todos') document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked));
   if (el.id === 'rasc-todos') document.querySelectorAll('.rasc-sel').forEach((c) => (c.checked = el.checked));
