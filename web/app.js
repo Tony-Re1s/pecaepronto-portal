@@ -400,7 +400,7 @@ const TELAS = {
     </div>
     <div class="bloco"><h2>Visitas da loja</h2>
       <div class="sub-titulo">Quantas vezes os anúncios foram abertos. A consulta ao Mercado Livre é só de leitura e leva até 1 minuto.</div>
-      <div id="vis-loja"></div>
+      <div id="vis-loja">${visLojaHtml(visLojaLer(), false)}</div>
       <div class="acoes"><button class="btn" type="button" data-acao="visitas-loja">Ver visitas da loja</button></div>
     </div>`;
   },
@@ -2776,6 +2776,16 @@ function blocoDescricoes(l) {
     <button class="btn" type="button" data-acao="descricoes-exemplos">Ver 5 exemplos de descrição</button>
     <button class="btn" type="button" data-acao="descricoes-enviar">Enviar descrições (100 por vez)</button></div><div id="desc-ex"></div></div>`;
 }
+// visitas da loja: o último resultado fica guardado neste aparelho para não sumir ao recarregar
+const visLojaChave = () => 'pp_vis_loja_' + (lojaSel() || 'todas');
+function visLojaLer() { try { return JSON.parse(localStorage.getItem(visLojaChave()) || '{}') || {}; } catch { return {}; } }
+function visLojaGuardar(est) { try { localStorage.setItem(visLojaChave(), JSON.stringify({ v7: est.v7 ?? null, v30: est.v30 ?? null, em_v7: est.em_v7 || null, em_v30: est.em_v30 || null })); } catch {} }
+function visLojaHtml(est, carregando) {
+  if (!est || (est.v7 == null && est.v30 == null)) return carregando ? '<div class="carregando">Consultando o Mercado Livre pela fila (pode levar alguns minutos se a fila estiver ocupada)…</div>' : (est && est.falha ? '<div class="aviso">Não consegui ler as visitas agora. Tente de novo em alguns minutos.</div>' : '');
+  const hora = (iso) => { try { return new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
+  const kpi = (tit, v, dias, em) => `<div class="kpi"><span>${tit}</span><strong>${v != null ? n(v) : (carregando ? '…' : '—')}</strong><small>${v != null ? n(Math.round(v / dias)) + ' por dia' : ''}${v != null && em ? ' · consulta de ' + hora(em) : ''}</small></div>`;
+  return `<div class="grade">${kpi('Últimos 7 dias', est.v7, 7, est.em_v7)}${kpi('Últimos 30 dias', est.v30, 30, est.em_v30)}</div>${carregando ? '<small>Atualizando…</small>' : ''}`;
+}
 async function consultar(tipo, extra, alvo) {
   const el = document.getElementById(alvo);
   if (el) el.innerHTML = '<div class="carregando">Consultando o Mercado Livre pela fila (até 1 minuto)…</div>';
@@ -3113,11 +3123,20 @@ document.addEventListener('click', async (ev) => {
     const el = document.getElementById('vis-loja'); if (!el) return;
     b.disabled = true;
     const soma = (d) => (Array.isArray(d?.results) ? d.results.reduce((t, x) => t + Number(x.total || 0), 0) : Number(d?.total_visits ?? NaN));
+    // cada janela aparece assim que chega (a fila do ML pode demorar e uma não deve esperar a outra); o último resultado fica guardado neste aparelho
+    const est = visLojaLer();
+    const pinta = (carregando) => { el.innerHTML = visLojaHtml(est, carregando); };
+    est.falha = false; pinta(true);
+    const um = async (dias, campo) => {
+      const d = await consultar('visitas_loja', { dias }, null);
+      const v = d ? soma(d) : NaN;
+      if (Number.isFinite(v)) { est[campo] = v; est['em_' + campo] = new Date().toISOString(); visLojaGuardar(est); } else est.falha = true;
+      pinta(!(est.fim7 && est.fim30));
+    };
     try {
-      const [d7, d30] = await Promise.all([consultar('visitas_loja', { dias: 7 }, 'vis-loja'), consultar('visitas_loja', { dias: 30 }, null)]);
-      const v7 = d7 ? soma(d7) : NaN, v30 = d30 ? soma(d30) : NaN;
-      if (Number.isFinite(v7) || Number.isFinite(v30)) el.innerHTML = `<div class="grade"><div class="kpi"><span>Últimos 7 dias</span><strong>${Number.isFinite(v7) ? n(v7) : '—'}</strong><small>${Number.isFinite(v7) ? n(Math.round(v7 / 7)) + ' por dia' : ''}</small></div><div class="kpi"><span>Últimos 30 dias</span><strong>${Number.isFinite(v30) ? n(v30) : '—'}</strong><small>${Number.isFinite(v30) ? n(Math.round(v30 / 30)) + ' por dia' : ''}</small></div></div>`;
-      else if (!el.innerHTML) el.innerHTML = '<div class="aviso">Não consegui ler as visitas agora. Tente de novo em alguns minutos.</div>';
+      est.fim7 = false; est.fim30 = false;
+      await Promise.all([um(7, 'v7').finally(() => { est.fim7 = true; pinta(!est.fim30); }), um(30, 'v30').finally(() => { est.fim30 = true; pinta(!est.fim7); })]);
+      pinta(false);
     } finally { b.disabled = false; }
   }
   if (a === 'visitas-anuncios') {
