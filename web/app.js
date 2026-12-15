@@ -375,7 +375,7 @@ const TELAS = {
     const entregues = peds.filter((p) => p.fase === 'entregue').length;
     const aCaminho = peds.filter((p) => p.fase === 'enviada').length;
     const probl = peds.filter((p) => p.fase === 'cancelada' || p.fase === 'não entregue').length;
-    const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada' && x.fase !== 'entregue')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0 }).q += Number(i.qtd || 1); }
+    const sep = {}; for (const p of pend.filter((x) => x.fase !== 'pronto para retirada' && x.fase !== 'entregue')) for (const i of p.itens || []) { const k = i.sku || i.id; (sep[k] = sep[k] || { t: i.titulo, q: 0, i }).q += Number(i.qtd || 1); }
     const prods = Object.keys(sep).length;
     const hora = new Date().getHours(), saud = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite';
     const linhas = [atras ? `<b class="ruim">${n(atras)} atrasado(s)</b>` : null, hoje24 ? `${n(hoje24)} vence(m) em 24 h` : null].filter(Boolean).join(' · ');
@@ -394,7 +394,7 @@ const TELAS = {
     <div class="bloco"><h2>O que separar no estoque</h2>
       <div class="sub-titulo">Somado por produto, considerando todos os pedidos a despachar.</div>
       <div class="tabela"><table class="sem-ordem compacta"><thead><tr><th>Produto</th><th>Peças</th></tr></thead><tbody>
-      ${Object.entries(sep).sort((a, b) => b[1].q - a[1].q).slice(0, 10).map(([k, v]) => `<tr><td>${esc(v.t || '')}<br><small>${esc(k)}</small></td><td><b>${n(v.q)}</b></td></tr>`).join('') || '<tr><td colspan="2" class="vazio">Nada a separar agora.</td></tr>'}
+      ${Object.entries(sep).sort((a, b) => b[1].q - a[1].q).slice(0, 10).map(([k, v]) => `<tr><td>${esc(v.t || '')}<br><small>${esc(k)}${fornTxt(v.i || {})}</small></td><td><b>${n(v.q)}</b></td></tr>`).join('') || '<tr><td colspan="2" class="vazio">Nada a separar agora.</td></tr>'}
       </tbody></table></div>
       <div class="acoes"><a class="btn" href="#despachar">Abrir o Despachar</a><a class="btn" href="#vendas">Relatório de vendas e lucro</a></div>
     </div>
