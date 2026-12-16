@@ -1465,17 +1465,23 @@ const TELAS = {
     ${modalAnuncio()}
     <div class="bloco"><div class="acoes"><button class="btn primario" type="button" data-acao="novo-anun">+ Novo anúncio</button></div>
       <div class="sub-titulo">Cria um rascunho, igual ao da planilha de carga. O envio ao Mercado Livre continua sendo o botão “Enviar selecionados” em Cadastro via API, sob as duas travas de escrita.</div></div>
-    ${blocoRegras(R)}
-    ${blocoSync(sy)}
-    <div class="bloco"><div class="sub-titulo">Visitas ficam numa coluna, com a data da última consulta (total dos últimos 2 anos, como o ML informa). Só leitura; vem da consulta de visitas do ML, a mesma do Raio-X. Atualizadas sozinhas todo dia de madrugada (03:30); o botão força agora.</div>
-      <div id="vis-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="visitas-anuncios">Atualizar visitas dos anúncios ativos</button></div></div>
     <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div>${(() => { const rev = l.filter((i) => i.status === 'under_review' || (i.status === 'inactive' && !String(i.sub_status || '').includes('deleted'))).length, neg = l.filter((i) => i.margem != null && i.margem < 0).length;
       return `<div class="kpi ${rev ? 'ruim' : ''}"><span>Em revisão / inativos</span><strong>${n(rev)}</strong></div><div class="kpi ${neg ? 'ruim' : ''}"><span>Margem negativa</span><strong>${n(neg)}</strong></div>`; })()}</div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
       <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
-    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>atualizado em</small></th><th>Status</th></tr></thead><tbody>
+    <div class="bloco"><div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="0">todos</option></select></label>
+      <span id="anun-pag-status" class="suave"></span>
+      <button class="btn peq" type="button" data-acao="anun-pag-ant">‹ Anterior</button>
+      <button class="btn peq" type="button" data-acao="anun-pag-prox">Próxima ›</button></div>
+      <div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>30 dias · atualizado em</small></th><th>Status</th></tr></thead><tbody>
       ${l.map((i) => linhaAnuncio(i)).join('') || `<tr><td colspan="13" class="vazio">Nenhum anúncio sincronizado. ${semDados()}</td></tr>`}
-    </tbody></table></div></div>`;
+    </tbody></table></div></div>
+    <details class="bloco regras"><summary><strong>Sincronização, visitas e regras de cálculo</strong> (abre quando precisar)</summary>
+      ${blocoSync(sy)}
+      <div class="sub-titulo">Visitas dos últimos 30 dias, com a data da última consulta. Só leitura; vem da consulta de visitas do ML, a mesma do Raio-X. Atualizadas sozinhas todo dia de madrugada (03:30); o botão força agora.</div>
+      <div id="vis-anun"></div><div class="acoes"><button class="btn" type="button" data-acao="visitas-anuncios">Atualizar visitas dos anúncios ativos</button></div>
+      ${blocoRegras(R)}
+    </details>`;
   },
   async cadastro() {
     const l = await api('/api/rascunhos');
@@ -1514,7 +1520,7 @@ const TELAS = {
     <div class="bloco"><form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
       <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label><button class="btn primario">Colocar na fila</button><div id="mmassa"></div></form></div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar…" autocomplete="off"><select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option></select> <label><input type="checkbox" id="massa-todos"> marcar os visíveis</label></div>
-    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>atualizado em</small></th><th>Status</th></tr></thead><tbody>
+    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>30 dias · atualizado em</small></th><th>Status</th></tr></thead><tbody>
       ${l.map((i) => linhaAnuncio(i, true)).join('') || `<tr><td colspan="13" class="vazio">Nenhum anúncio. ${semDados()}</td></tr>`}
     </tbody></table></div></div>`;
   },
@@ -3073,8 +3079,30 @@ function filtrarTabela() {
   const t = (document.getElementById('filtro-anun')?.value || document.getElementById('filtro-prod')?.value || '').toLowerCase().trim();
   const st = document.getElementById('filtro-st')?.value || '';
   document.querySelectorAll('#tab-anun tbody tr[data-busca], #tab-prod tbody tr[data-busca]').forEach((tr) => {
-    tr.hidden = (t && !tr.dataset.busca.includes(t)) || (st && tr.dataset.st !== st);
+    const fora = (t && !tr.dataset.busca.includes(t)) || (st && tr.dataset.st !== st);
+    tr.dataset.filtrado = fora ? '1' : '';
+    tr.hidden = !!fora;
   });
+  paginarAnuncios(); // a paginação decide quais linhas filtradas aparecem nesta página
+}
+// Paginação da tabela de anúncios, igual à de produtos: só mostra a página escolhida do que passou no filtro.
+function paginarAnuncios() {
+  const linhas = [...document.querySelectorAll('#tab-anun tbody tr[data-busca]')];
+  if (!linhas.length || !document.getElementById('anun-pag-status')) return;
+  const visiveis = linhas.filter((tr) => tr.dataset.filtrado !== '1');
+  const tam = Number(window.__ANUN_TAM ?? 20);
+  const total = visiveis.length;
+  const paginas = tam > 0 ? Math.max(1, Math.ceil(total / tam)) : 1;
+  if (!window.__ANUN_PAG || window.__ANUN_PAG > paginas) window.__ANUN_PAG = 1;
+  const pag = window.__ANUN_PAG;
+  const ini = tam > 0 ? (pag - 1) * tam : 0, fim = tam > 0 ? ini + tam : total;
+  visiveis.forEach((tr, i) => { tr.hidden = i < ini || i >= fim; });
+  linhas.filter((tr) => tr.dataset.filtrado === '1').forEach((tr) => (tr.hidden = true));
+  const st = document.getElementById('anun-pag-status');
+  if (st) st.textContent = total ? `${ini + 1}–${Math.min(fim, total)} de ${total}` : '0 de 0';
+  const ant = document.querySelector('[data-acao="anun-pag-ant"]'), prox = document.querySelector('[data-acao="anun-pag-prox"]');
+  if (ant) ant.disabled = pag <= 1;
+  if (prox) prox.disabled = tam <= 0 || pag >= paginas;
 }
 function baixarCsv(nome, linhas) {
   const cel = (v) => { const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -3157,6 +3185,7 @@ document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (['pf-forn', 'pf-sit', 'pf-prop', 'pf-auto', 'pf-anun', 'pf-cad', 'pf-vend'].includes(el.id)) filtrarProdutos();
   if (el.id === 'pf-tam') { window.__PROD_TAM = Number(el.value); window.__PROD_PAG = 1; paginarProdutos(); }
+  if (el.id === 'af-tam') { window.__ANUN_TAM = Number(el.value); window.__ANUN_PAG = 1; paginarAnuncios(); }
   if (el.dataset.acao === 'forn-auto') {
     if (!confirm(`${el.checked ? 'Ligar' : 'Desligar'} a consulta automática de estoque pela API do fornecedor ${el.dataset.nome}?`)) { el.checked = !el.checked; return; }
     const r = await api('/api/fornecedores', { method: 'POST', body: JSON.stringify({ dono: el.dataset.dono, nome: el.dataset.nome, estoque_auto: el.checked }) });
@@ -3474,6 +3503,8 @@ document.addEventListener('click', async (ev) => {
   if (a === 'anun-modal-fechar' || (a === 'anun-modal-fundo' && ev.target === b)) document.getElementById('modal-anun').hidden = true;
   if (a === 'prod-pag-ant') { window.__PROD_PAG = Math.max(1, (window.__PROD_PAG || 1) - 1); paginarProdutos(); }
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
+  if (a === 'anun-pag-ant') { window.__ANUN_PAG = Math.max(1, (window.__ANUN_PAG || 1) - 1); paginarAnuncios(); }
+  if (a === 'anun-pag-prox') { window.__ANUN_PAG = (window.__ANUN_PAG || 1) + 1; paginarAnuncios(); }
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'apagar-kit' && confirm('Apagar este kit?')) { await api('/api/kits', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
   if (a === 'cv-marcas') { const d = await consultar('veic_marcas', {}, 'cv-res'); if (!d) return; const sel = document.getElementById('cv-marca');
@@ -3637,6 +3668,7 @@ async function rotear() {
     arrumarLayout();
     etiquetaHora(rota);
     if (rota === 'produtos') iniciarProdutos();
+    if (rota === 'anuncios') { window.__ANUN_PAG = 1; const s = document.getElementById('af-tam'); if (s) s.value = String(window.__ANUN_TAM ?? 20); paginarAnuncios(); }
     if (rota === 'compat') cvMostrar();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();

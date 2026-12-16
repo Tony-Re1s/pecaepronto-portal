@@ -953,6 +953,12 @@ async function planoEstoque(ids) {
 // Monta o corpo do anúncio que vai para o Mercado Livre (POST /items), a partir de uma linha da planilha de carga
 // ou do formulário "+ Novo anúncio". Fonte única: importação e cadastro individual montam exatamente o mesmo corpo.
 // Campos exigidos pelo ML na criação (vistos nas recusas reais da fila): family_name, currency_id e available_quantity.
+// Janela de 30 dias para a consulta de visitas por item (o caminho em lote exige date_from/date_to).
+const DIAS_VISITAS = 30;
+function janelaVisitas(dias = DIAS_VISITAS) {
+  const ate = new Date(), de = new Date(Date.now() - dias * 864e5);
+  return `date_from=${de.toISOString().slice(0, 19)}.000-00:00&date_to=${ate.toISOString().slice(0, 19)}.000-00:00`;
+}
 function montarCorpoAnuncio(l, cat) {
   const sku = String(l.sku || '').trim().slice(0, 60); // SKU fica como está (maiúsculas e minúsculas)
   const titulo = String(l.titulo || '').trim().slice(0, 200);
@@ -3168,9 +3174,11 @@ Responda só com o texto da resposta.`;
     const lote = (Array.isArray(b.itens) ? b.itens : []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)).slice(0, 20);
     const caminhos = {
       visitas_loja: () => [7, 30].includes(Number(b.dias)) && `/users/${loja}/items_visits/time_window?last=${Number(b.dias)}&unit=day`,
-      visitas_lote: () => lote.length > 0 && `/visits/items?ids=${lote.join(',')}`,
+      // /visits/items?ids= passou a aceitar 1 item por chamada ("maximum amount of items to query is 1"). O caminho com
+      // intervalo de datas continua aceitando vários, então as visitas da tabela são as dos últimos 30 dias.
+      visitas_lote: () => lote.length > 0 && `/items/visits?ids=${lote.join(',')}&${janelaVisitas()}`,
       item: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}?include_attributes=all`,
-      visitas: () => /^MLB\d{6,14}$/.test(item) && `/visits/items?ids=${item}`,
+      visitas: () => /^MLB\d{6,14}$/.test(item) && `/items/visits?ids=${item}&${janelaVisitas()}`,
       compat: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/compatibilities`,
       descricao: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/description`,
       promocoes: () => `/seller-promotions/users/${loja}?app_version=v2`,

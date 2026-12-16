@@ -156,8 +156,13 @@ async function gravarRaioX(j, d) {
     if (m && Number.isFinite(tot)) await q(`insert into loja_visitas(ml_user_id, janela, total, lido_em) values ($1::bigint, $2::int, $3::int, now()) on conflict (ml_user_id, janela) do update set total=excluded.total, lido_em=now()`, [String(j.ml_user_id), Number(m[1]), Math.round(tot)]);
   }
   if ((j.referencia === 'visitas' || j.referencia === 'visitas_lote') && d && typeof d === 'object') {
-    for (const [id, v] of Object.entries(d)) if (/^MLB\d+$/.test(id) && Number.isFinite(Number(v)))
-      await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('visitas', $3::int, 'visitas_em', now())) where id=$1 and ml_user_id=$2::bigint`, [id, String(j.ml_user_id), Number(v)]);
+    // O caminho com intervalo de datas responde uma lista ([{item_id, total_visits}]); o antigo respondia um mapa
+    // ({MLB123: 45}). Lê as duas formas para não depender do formato exato da resposta.
+    const pares = Array.isArray(d)
+      ? d.map((x) => [x && (x.item_id || x.id), x && (x.total_visits ?? x.total ?? x.visits)])
+      : Object.entries(d).map(([id, v]) => [id, v && typeof v === 'object' ? (v.total_visits ?? v.total ?? v.visits) : v]);
+    for (const [id, v] of pares) if (/^MLB\d+$/.test(String(id || '')) && Number.isFinite(Number(v)))
+      await q(`update ml_itens set dados = jsonb_set(coalesce(dados,'{}'::jsonb), '{raiox}', coalesce(dados->'raiox','{}'::jsonb) || jsonb_build_object('visitas', $3::int, 'visitas_em', now(), 'visitas_dias', 30)) where id=$1 and ml_user_id=$2::bigint`, [id, String(j.ml_user_id), Number(v)]);
   }
 }
 
@@ -479,7 +484,11 @@ async function rotinaDiaria(ml) {
   const todos = (await sql`select id from ml_itens where ml_user_id=${ml} and status in ('active','paused') order by sincronizado_em nulls first, id`).map((x) => x.id);
   for (let i = 0; i < todos.length; i += 20) await enfileirar('sync_itens_det', ml, '/items/bulk?ids=' + todos.slice(i, i + 20).join(',') + '&attributes=' + ITEM_ATTR_BULK);
   const ativos = (await sql`select id from ml_itens where ml_user_id=${ml} and status='active' order by (dados->'raiox'->>'visitas_em') nulls first, id`).map((x) => x.id);
-  for (let i = 0; i < ativos.length; i += 20) await enfileirar('consulta', ml, '/visits/items?ids=' + ativos.slice(i, i + 20).join(','), 'visitas_lote');
+  // /visits/items?ids= passou a aceitar 1 item por chamada ("maximum amount of items to query is 1", 400), o que
+  // derrubava as 73 chamadas da rotina. O caminho com intervalo de datas aceita vários: visitas dos últimos 30 dias.
+  const ate = new Date(), de = new Date(Date.now() - 30 * 864e5);
+  const janela = `date_from=${de.toISOString().slice(0, 19)}.000-00:00&date_to=${ate.toISOString().slice(0, 19)}.000-00:00`;
+  for (let i = 0; i < ativos.length; i += 20) await enfileirar('consulta', ml, '/items/visits?ids=' + ativos.slice(i, i + 20).join(',') + '&' + janela, 'visitas_lote');
   for (const dias of [7, 30]) await enfileirar('consulta', ml, `/users/${ml}/items_visits/time_window?last=${dias}&unit=day`, 'visitas_loja');
 }
 // Notificações recebidas viram GETs na fila (só lojas liberadas para sincronizar) + rotina periódica.
