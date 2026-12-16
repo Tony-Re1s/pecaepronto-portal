@@ -2909,7 +2909,7 @@ Responda só com o texto da resposta.`;
   async 'GET /api/anuncios'(u) {
     const ids = await idsNivel(u, 1);
     const itens = await q(`select i.id, i.ml_user_id::text loja, i.titulo, i.preco, i.status, i.sub_status, i.estoque, i.vendidos, i.tipo_anuncio, i.sku, i.permalink, i.thumb, i.catalogo, i.saude, i.frete_gratis,
-        i.atualizado, i.sincronizado_em, (i.dados->>'fotos')::int fotos, i.dados->'tags' tags, i.dados->>'logistica' logistica, l.dono_id,
+        i.atualizado, i.sincronizado_em, (i.dados->>'fotos')::int fotos, i.dados->'fotos_urls' fotos_urls, i.dados->'tags' tags, i.dados->>'logistica' logistica, l.dono_id,
         (i.dados->'raiox'->>'visitas')::int visitas, i.dados->'raiox'->>'visitas_em' visitas_em,
         (i.dados->'raiox'->>'descricao_tam')::int descricao_tam, i.dados->'raiox'->>'descricao_em' descricao_em, (i.dados->'raiox'->>'desc_brinde')::boolean desc_brinde, (i.dados->'raiox'->>'desc_codfab')::boolean desc_codfab,
         (select count(*)::int from ml_perguntas g where g.item_id=i.id and g.status='UNANSWERED') perguntas_abertas, coalesce(i.dados->'attributes' @> '[{"id":"HAS_COMPATIBILITIES","v":"Sim"}]', false) compat
@@ -3039,7 +3039,7 @@ Responda só com o texto da resposta.`;
     const ids = await idsNivel(u, 5);
     const id = String(b.id || '');
     if (!/^MLB\d{6,14}$/.test(id)) return { erro: 'Anúncio inválido.' };
-    const [i] = await q(`select id, ml_user_id, titulo, preco, estoque, status, user_product_id, dados->>'family_id' family_id
+    const [i] = await q(`select id, ml_user_id, titulo, preco, estoque, status, vendidos, user_product_id, dados->>'family_id' family_id
         from ml_itens where id=$1 and ml_user_id = any($2::bigint[])`, [id, ids]);
     if (!i) return { erro: 'Anúncio não encontrado nesta conta.' };
     const jobs = [], mudou = [];
@@ -3065,6 +3065,9 @@ Responda só com o texto da resposta.`;
     // título: PUT na família. Sem family_id guardado, o worker descobre a família antes de gravar (2 chamadas).
     const titulo = String(b.titulo || '').trim().slice(0, 200);
     if (titulo && titulo !== String(i.titulo || '')) {
+      // Regra do ML (documentação de sincronização de publicações): anúncio com venda não troca de título.
+      // Travar aqui evita gastar as chamadas e receber a recusa depois, na fila.
+      if (Number(i.vendidos) > 0) return { erro: `O Mercado Livre não permite trocar o título de anúncio que já teve venda (este tem ${i.vendidos}). Os outros campos podem ser alterados normalmente.` };
       if (i.family_id) enfileirar('titulo', 'PUT', '/user-products-families/' + i.family_id, { family_name: titulo });
       else if (i.user_product_id) enfileirar('titulo_familia', 'PUT', '/user-products/' + i.user_product_id, { family_name: titulo, user_product_id: i.user_product_id });
       else return { erro: 'Este anúncio não tem user product guardado, então o título não pode ser alterado por aqui. Sincronize o anúncio e tente de novo.' };

@@ -167,7 +167,9 @@ async function gravarItens(ml, lista) {
     vendidos: it.sold_quantity, tipo_anuncio: it.listing_type_id, sku: skuDe(it), permalink: it.permalink, thumb: it.thumbnail, categoria: it.category_id,
     catalogo: !!it.catalog_listing, saude: it.health ?? null, frete_gratis: !!(it.shipping && it.shipping.free_shipping), user_product_id: it.user_product_id || null,
     criado: it.date_created, atualizado: it.last_updated,
-    dados: { attributes: (it.attributes || []).map((a) => ({ id: a.id, v: a.value_name })), fotos: (it.pictures || []).length, variacoes: (it.variations || []).length, tags: it.tags || [], logistica: it.shipping && it.shipping.logistic_type },
+    // fotos_urls: as fotos já vêm nesta mesma resposta (ITEM_ATTR pede pictures) e eram descartadas. Guardar não custa
+    // chamada nenhuma e é o que permite editar a lista de fotos sem apagar as que já estão no ar.
+    dados: { attributes: (it.attributes || []).map((a) => ({ id: a.id, v: a.value_name })), fotos: (it.pictures || []).length, fotos_urls: (it.pictures || []).map((p) => p.secure_url || p.url).filter(Boolean).slice(0, 12), variacoes: (it.variations || []).length, tags: it.tags || [], logistica: it.shipping && it.shipping.logistic_type },
   }));
   if (!rows.length) return 0;
   await q(`insert into ml_itens(id,ml_user_id,titulo,preco,status,sub_status,estoque,vendidos,tipo_anuncio,sku,permalink,thumb,categoria,catalogo,saude,frete_gratis,user_product_id,criado,atualizado,sincronizado_em,dados)
