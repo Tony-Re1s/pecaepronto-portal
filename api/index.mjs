@@ -995,6 +995,14 @@ function montarDescricao(titulo, marca) {
   return L.join('\n');
 }
 
+// Envio do ML (coleta/drop_off/cross_docking...) não aceita o anexo por pack: a nota entra pelo próprio envio quando ele estiver ready_to_ship + invoice_pending.
+// Aqui só pede a leitura do envio; o mlauth envia o XML assim que o ML liberar (e já havendo nota autorizada).
+async function aguardarEnvioNf(pd, pedidoId, modo) {
+  if (!pd.envio) return 'não enviada: pedido sem envio no Mercado Livre (' + modo + ')';
+  await q(`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, referencia, status) select 'sync_envio_det','GET',$1,$2::bigint,$3,'pendente'
+    where not exists (select 1 from ml_jobs where caminho=$1 and ml_user_id=$2::bigint and status in ('pendente','executando'))`, ['/shipments/' + pd.envio, pd.loja, String(pedidoId)]);
+  return 'aguardando o envio (' + modo + ') liberar a nota no Mercado Livre; o portal envia o XML sozinho';
+}
 async function enfileirarEstoqueMl(ids, soLoja) {
   const p = await planoEstoque(ids);
   const alvo = soLoja ? p.mudar.filter((m) => m.loja === soLoja) : p.mudar;
@@ -1943,10 +1951,10 @@ const ROTAS = {
     // nota de venda autorizada em produção: anexa o XML ao pedido no Mercado Livre (só retirada/envio próprio; drop_off, cross_docking e Full não aceitam este envio)
     let enviadaML = null;
     if (status === 'autorizada' && b.pedido && amb === 1 && tipo === 'venda') {
-      const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_modo modo, p.dados->'envio'->>'modo' modo2 from ml_pedidos p where p.id::text=$1`, [String(b.pedido)]);
+      const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_id::text envio, p.envio_modo modo, p.dados->'envio'->>'modo' modo2 from ml_pedidos p where p.id::text=$1`, [String(b.pedido)]);
       if (pd) {
         const modo = String(pd.modo || pd.modo2 || '');
-        if (['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'].includes(modo)) enviadaML = 'não enviada: este tipo de envio (' + modo + ') não aceita anexo por este caminho';
+        if (['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'].includes(modo)) enviadaML = await aguardarEnvioNf(pd, b.pedido, modo);
         else {
           await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) select 'nf_ml',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
             where not exists (select 1 from ml_jobs where tipo='nf_ml' and referencia=$1 and status in ('pendente','executando','ok'))`, [String(b.pedido), `/packs/${pd.pack || b.pedido}/fiscal_documents`, JSON.stringify({ nfe_id: String(reg.id) }), pd.loja, u.uid]);
@@ -1991,10 +1999,10 @@ const ROTAS = {
           } else estoque = 'já baixado';
         } else estoque = 'loja sem estoque vinculado';
         if (n.pedido_id) {
-          const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_modo modo, p.dados->'envio'->>'modo' modo2 from ml_pedidos p where p.id::text=$1`, [String(n.pedido_id)]);
+          const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_id::text envio, p.envio_modo modo, p.dados->'envio'->>'modo' modo2 from ml_pedidos p where p.id::text=$1`, [String(n.pedido_id)]);
           if (pd) {
             const modo = String(pd.modo || pd.modo2 || '');
-            if (['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'].includes(modo)) enviadaML = 'não enviada: este tipo de envio (' + modo + ') não aceita anexo por este caminho';
+            if (['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'].includes(modo)) enviadaML = await aguardarEnvioNf(pd, n.pedido_id, modo);
             else {
               await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) select 'nf_ml',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
                 where not exists (select 1 from ml_jobs where tipo='nf_ml' and referencia=$1 and status in ('pendente','executando','ok'))`, [String(n.pedido_id), `/packs/${pd.pack || n.pedido_id}/fiscal_documents`, JSON.stringify({ nfe_id: String(n.id) }), pd.loja, u.uid]);
