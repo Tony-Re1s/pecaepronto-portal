@@ -126,6 +126,18 @@ async function enfileirar(tipo, ml, caminho, ref = null) {
     select ${tipo}, 'GET', ${caminho}, ${ml}, ${ref}, 'pendente'
     where not exists (select 1 from ml_jobs where caminho=${caminho} and ml_user_id=${ml} and status in ('pendente','executando'))`;
 }
+// Envio do ML (drop_off, xd_drop_off, cross_docking...) só libera a etiqueta quando o XML da nota entra pelo próprio envio (docs: /shipments/{id}/invoice_data).
+// Só enfileira quando o envio está ready_to_ship + invoice_pending e já existe nota de venda autorizada em produção para o pedido. Não emite nota nova.
+const MODOS_NF_ENVIO = ['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'];
+async function agendarNfEnvio(ml, pedidoId, envioId) {
+  const [nf] = await sql`select id from nfe where pedido_id=${String(pedidoId)} and ambiente=1 and status='autorizada' and tipo='venda' order by id desc limit 1`;
+  if (!nf) return false;
+  await sql`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id)
+    select 'nf_envio', ${String(pedidoId)}, 'POST', ${'/shipments/' + envioId + '/invoice_data/?siteId=MLB'}, ${JSON.stringify({ nfe_id: String(nf.id) })}::jsonb, 'pendente', ${ml}
+    where not exists (select 1 from ml_jobs where tipo='nf_envio' and referencia=${String(pedidoId)}
+      and (status in ('pendente','executando','ok') or (status='erro' and concluido_em > now() - interval '6 hours') or (status='bloqueado' and concluido_em > now() - interval '1 hour')))`;
+  return true;
+}
 const skuDe = (it) => it.seller_custom_field || ((it.attributes || []).find((a) => a.id === 'SELLER_SKU') || {}).value_name || null;
 async function gravarDescricao(j, texto) {
   const m = /^\/items\/(MLB\d+)\/description/.exec(j.caminho || ''); if (!m) return;
@@ -385,6 +397,7 @@ async function posSync(j, d) {
     if (j.referencia) await q(`update ml_pedidos set envio_status=$1, envio_modo=coalesce($2, envio_modo), dados=coalesce(dados,'{}'::jsonb) || jsonb_build_object('envio', $3::jsonb) where id=$4::bigint`, [envio.status, envio.modo, JSON.stringify(envio), j.referencia]);
     // ainda não despachado: prazo máximo de despacho (SLA) do ML
     if (j.referencia && ['pending', 'handling', 'ready_to_ship'].includes(envio.status)) await enfileirar('sync_envio_sla', ml, '/shipments/' + d.id + '/sla', j.referencia);
+    if (j.referencia && envio.status === 'ready_to_ship' && envio.substatus === 'invoice_pending' && MODOS_NF_ENVIO.includes(String(envio.modo || ''))) await agendarNfEnvio(ml, j.referencia, d.id);
     return 'envio ' + envio.status;
   }
   if (j.tipo === 'sync_envio_sla') {
@@ -586,14 +599,17 @@ async function worker() {
     const init = { method: j.metodo, headers: { authorization: 'Bearer ' + t.access_token, 'content-type': 'application/json' } };
     if (j.corpo && j.metodo !== 'GET') init.body = typeof j.corpo === 'string' ? j.corpo : JSON.stringify(j.corpo);
     // nota fiscal de venda: anexa o XML autorizado (nfeProc) ao pedido, em multipart (docs: /packs/{pack_id}/fiscal_documents)
-    if (j.tipo === 'nf_ml') {
+    if (j.tipo === 'nf_ml' || j.tipo === 'nf_envio') {
       const [nf] = await sql`select xml_enviado, xml_retorno, status from nfe where id=${(j.corpo || {}).nfe_id}::bigint`;
       const NSF = 'http://www.portalfiscal.inf.br/nfe';
       const prot = ((nf && nf.xml_retorno || '').match(/<protNFe[\s\S]*?<\/protNFe>/) || [])[0] || '';
       if (!nf || nf.status !== 'autorizada' || !prot) { await sql`update ml_jobs set status='erro', resposta='nota não autorizada ou sem protocolo', concluido_em=now() where id=${j.id}`; erro++; continue; }
       const proc = `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="${NSF}" versao="4.00">${nf.xml_enviado}${prot.replace(/^<protNFe(?![^>]*xmlns=)/, `<protNFe xmlns="${NSF}"`)}</nfeProc>`;
-      const fd = new FormData(); fd.append('fiscal_document', new Blob([proc], { type: 'application/xml' }), 'nota_fiscal.xml');
-      init.headers = { authorization: 'Bearer ' + t.access_token }; init.body = fd;
+      if (j.tipo === 'nf_envio') { init.headers = { authorization: 'Bearer ' + t.access_token, 'content-type': 'application/xml' }; init.body = proc; }
+      else {
+        const fd = new FormData(); fd.append('fiscal_document', new Blob([proc], { type: 'application/xml' }), 'nota_fiscal.xml');
+        init.headers = { authorization: 'Bearer ' + t.access_token }; init.body = fd;
+      }
     }
     const r = await fetch('https://api.mercadolibre.com' + j.caminho, init);
     // etiqueta: a resposta é um PDF binário; guarda no banco para reimprimir sem chamar o ML de novo
@@ -608,7 +624,8 @@ async function worker() {
         on conflict (pedido_id) do update set pdf=excluded.pdf, criado_em=now()`;
       if (envioId) { try { await enfileirar('sync_envio_det', j.ml_user_id, '/shipments/' + envioId, j.referencia); } catch (e) { console.error('etiqueta', e.message); } }
     }
-    if (r.ok && j.tipo === 'nf_ml' && j.referencia) await sql`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('nf_ml', jsonb_build_object('em', now(), 'nfe_id', ${String((j.corpo || {}).nfe_id)}::text)) where id=${j.referencia}::bigint`;
+    if (r.ok && j.tipo === 'nf_envio' && j.referencia) { try { await enfileirar('sync_envio_det', j.ml_user_id, j.caminho.split('?')[0].replace('/invoice_data/', '').replace(/\/$/, ''), j.referencia); } catch (e) { console.error('nf_envio', e.message); } }
+    if (r.ok && (j.tipo === 'nf_ml' || j.tipo === 'nf_envio') && j.referencia) await sql`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('nf_ml', jsonb_build_object('em', now(), 'nfe_id', ${String((j.corpo || {}).nfe_id)}::text)) where id=${j.referencia}::bigint`;
     if (r.ok && j.tipo === 'msg_enviar' && j.referencia) { try { await enfileirar('sync_msgs', j.ml_user_id, j.caminho.split('?')[0] + '?tag=post_sale&mark_as_read=false&limit=50', j.referencia); } catch (e) { console.error('msg_enviar', e.message); } }
     if (r.status === 429) {
       const n = Number(j.tentativas || 0) + 1;
