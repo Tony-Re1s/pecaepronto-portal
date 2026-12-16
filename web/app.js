@@ -2179,17 +2179,29 @@ function abrirModalAnuncio(dados) {
   mostrar('fanun-situacao-wrap', editando);
   mostrar('fanun-btn-enviar', !editando && !!lojas.length);
   mostrar('fanun-fotos-obrig', !editando);
-  document.getElementById('fanun-fotos-ajuda').textContent = editando
-    ? 'Deixe em branco para manter as fotos de hoje. Se preencher, a lista substitui todas — a primeira vira a capa.'
-    : 'URLs, uma por linha — a primeira é a capa (até 12, só https)';
+  // fotos na edição: vêm preenchidas com as que estão no ar (guardadas na sincronização), para você mexer vendo o que tem.
+  // Enquanto a sincronização não tiver passado depois desta versão, o anúncio ainda não tem as URLs guardadas: aí fica em branco.
+  const fotosAtuais = editando && Array.isArray(dados.fotos_urls) ? dados.fotos_urls : [];
+  document.getElementById('fanun-fotos-ajuda').textContent = !editando
+    ? 'URLs, uma por linha — a primeira é a capa (até 12, só https)'
+    : fotosAtuais.length
+      ? `São as ${fotosAtuais.length} foto(s) que estão no anúncio agora. Mexa à vontade: a lista que ficar aqui substitui todas, e a primeira é a capa. Apagar tudo mantém as de hoje.`
+      : 'Este anúncio ainda não tem as fotos guardadas no portal (elas passam a ser guardadas na próxima sincronização). Em branco mantém as de hoje; se preencher, a lista substitui TODAS.';
   document.getElementById('fanun-desc-ajuda').textContent = editando
     ? 'Deixe em branco para manter a descrição de hoje.' : 'Texto da descrição';
   f.querySelector('[data-envio="nao"]').textContent = editando ? 'Salvar no Mercado Livre' : 'Salvar rascunho';
   document.getElementById('fanun-sub').innerHTML = editando
     ? 'Salvar <b>grava no anúncio que está no ar</b>, só o que você mudar. Cada bloco alterado é uma chamada ao Mercado Livre.'
     : 'Salvar cria um <b>rascunho</b>. Nada vai para o Mercado Livre por esta tela.';
-  if (dados) for (const [k, v] of Object.entries(dados)) if (f.elements[k] && k !== 'id') f.elements[k].value = v ?? '';
+  if (dados) for (const [k, v] of Object.entries(dados)) if (f.elements[k] && k !== 'id' && k !== 'fotos') f.elements[k].value = v ?? '';
+  if (editando) f.elements.fotos.value = fotosAtuais.join('\n');
   for (const c of ['sku', 'categoria']) f.elements[c].readOnly = editando;
+  // Regra do ML: anúncio com venda não troca de título (documentação de sincronização de publicações).
+  const comVenda = editando && Number(dados.vendidos || 0) > 0;
+  f.elements.titulo.readOnly = comVenda;
+  document.getElementById('fanun-conta-titulo').textContent = comVenda
+    ? `Título travado: o Mercado Livre não permite trocar o título de anúncio com venda (este tem ${dados.vendidos}).`
+    : `${String((dados && dados.titulo) || '').length} de 200 caracteres`;
   // Na edição só vão para o ML os campos com caminho comprovado: título, preço, estoque, situação, fotos e descrição.
   // Ficha técnica, condição, tipo de anúncio, frete e garantia ficam desligados para ninguém digitar algo que não seria gravado.
   const semCaminho = ['condicao', 'tipo', 'marca', 'part_number', 'material', 'origem', 'comprimento', 'comprimento_unid', 'frete', 'garantia_tipo', 'garantia_tempo', 'garantia_unid'];
@@ -2206,7 +2218,8 @@ function atualizarPreviaAnuncio() {
   const f = document.getElementById('fanun'); if (!f) return;
   const d = Object.fromEntries(new FormData(f).entries());
   const conta = document.getElementById('fanun-conta-titulo');
-  if (conta) conta.textContent = `${(d.titulo || '').length} de 200 caracteres`;
+  const travado = f.elements.titulo.readOnly; // anúncio com venda: a mensagem da trava fica, não vira contador
+  if (conta && !travado) conta.textContent = `${(d.titulo || '').length} de 200 caracteres`;
   const fotos = String(d.fotos || '').split(/[\s,;]+/).filter((x) => /^https:\/\//.test(x)).slice(0, 12);
   const previa = document.getElementById('fanun-fotos-previa');
   if (previa) previa.innerHTML = fotos.map((u, k) => `<img src="${esc(u)}" alt="foto ${k + 1}" loading="lazy" title="${k === 0 ? 'capa' : 'foto ' + (k + 1)}" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:${k === 0 ? '2px solid #2563EB' : '1px solid #E2E8F0'}">`).join('');
@@ -2987,7 +3000,7 @@ function linhaAnuncio(i, sel) {
   return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id + ' ' + (i.codigo || '')).toLowerCase())}" data-st="${esc(i.status)}">
     <td>${sel ? `<input type="checkbox" class="massa-sel" value="${esc(i.id)}">` : i.thumb ? `<img src="${esc(https(i.thumb))}" alt="" width="44" height="44" loading="lazy">` : ''}</td>
     <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''}${i.descricao_em && i.descricao_tam === 0 ? ' · <b>sem descrição</b>' : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small>
-      ${sel ? '' : `<br><button class="btn peq" type="button" data-acao="editar-anun" data-j="${esc(JSON.stringify({ id: i.id, sku: i.sku, titulo: i.titulo, preco: i.preco ?? '', estoque: i.estoque ?? '', situacao: i.status === 'active' ? 'active' : 'paused' }))}">Editar</button>`}</td>
+      ${sel ? '' : `<br><button class="btn peq" type="button" data-acao="editar-anun" data-j="${esc(JSON.stringify({ id: i.id, sku: i.sku, titulo: i.titulo, preco: i.preco ?? '', estoque: i.estoque ?? '', situacao: i.status === 'active' ? 'active' : 'paused', vendidos: i.vendidos || 0, fotos_urls: i.fotos_urls || [] }))}">Editar</button>`}</td>
     <td><small>${esc(i.sku)}${i.codigo ? `<br>cód. ${esc(i.codigo)}${i.peso != null ? ` · ${String(i.peso).replace('.', ',')} kg` : ''}` : ''}</small></td>
     <td><strong>${brl(i.preco)}</strong></td>
     <td>${brl(i.tarifa)}<br><small>${String(i.tarifa_pct ?? '').replace('.', ',')}%</small></td>
@@ -3202,12 +3215,17 @@ document.addEventListener('submit', async (ev) => {
       if (Number(String(d.preco).replace(',', '.')) !== Number(edit.preco)) mudancas.push(`preço: ${edit.preco} → ${d.preco}`);
       if (Number(d.estoque) !== Number(edit.estoque)) mudancas.push(`estoque: ${edit.estoque} → ${d.estoque}`);
       if (d.situacao !== edit.situacao) mudancas.push(`situação: ${edit.situacao === 'active' ? 'ativo' : 'pausado'} → ${d.situacao === 'active' ? 'ativo' : 'pausado'}`);
-      const nFotos = String(d.fotos || '').split(/[\s,;]+/).filter((x) => /^https:\/\//.test(x)).length;
-      if (nFotos) mudancas.push(`fotos: as ${nFotos} informadas substituem todas as de hoje`);
+      // fotos só entram se a lista ficou diferente da que está no ar (ordem conta: a primeira é a capa)
+      const fotosNovas = String(d.fotos || '').split(/[\s,;]+/).filter((x) => /^https:\/\//.test(x));
+      const fotosAntigas = Array.isArray(edit.fotos_urls) ? edit.fotos_urls : [];
+      const fotosMudaram = fotosNovas.length && fotosNovas.join('\n') !== fotosAntigas.join('\n');
+      if (fotosMudaram) mudancas.push(`fotos: ${fotosAntigas.length || '?'} → ${fotosNovas.length}, e a capa passa a ser a primeira da lista`);
+      if (!fotosNovas.length && fotosAntigas.length) mudancas.push('(campo de fotos vazio: as fotos de hoje ficam como estão)');
       if (String(d.descricao || '').trim()) mudancas.push('descrição: substituída pelo texto digitado');
-      if (!mudancas.length) return msg('mfanun', 'Nada mudou — nenhuma chamada seria feita ao Mercado Livre.');
+      if (!mudancas.filter((x) => !x.startsWith('(')).length) return msg('mfanun', 'Nada mudou — nenhuma chamada seria feita ao Mercado Livre.');
       if (!(await confirmarTela(`Gravar no Mercado Livre, no anúncio ${edit.id}:\n\n• ${mudancas.join('\n• ')}\n\nIsso entra na fila e vale para o anúncio que está no ar.`, 'Gravar no ML'))) return msg('mfanun', 'Nada foi feito.', true);
-      const r = await api('/api/anuncios/editar', { method: 'POST', body: JSON.stringify({ ...d, id: edit.id }) });
+      // fotos iguais às de hoje não viajam: sem isso, salvar qualquer campo regravaria a lista inteira à toa
+      const r = await api('/api/anuncios/editar', { method: 'POST', body: JSON.stringify({ ...d, fotos: fotosMudaram ? d.fotos : '', id: edit.id }) });
       if (r.erro) return msg('mfanun', r.erro);
       document.getElementById('modal-anun').hidden = true; return rotear();
     }
