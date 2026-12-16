@@ -2170,6 +2170,7 @@ function modalAnuncio() {
     </div>
     <div id="fanun-aviso-ativo" class="aviso" hidden>Anúncio de autopeça nasce <b>sem compatibilidade</b> — ela só pode ser gravada depois de criado. Ativo e sem compatibilidade é o que o Mercado Livre modera, e com estoque ele pode vender antes de você conferir ficha e descrição.</div>
 
+    <div id="fanun-existe" class="aviso" hidden></div>
     <div id="fanun-falta" class="aviso" hidden></div>
     <div class="acoes">
       <button class="btn primario" data-envio="nao">Salvar rascunho</button>
@@ -2184,8 +2185,13 @@ async function carregarProdutosAnuncio() {
   if (!window.__PRODS || !window.__PRODS.length) { try { window.__PRODS = await api('/api/produtos'); } catch { window.__PRODS = []; } }
   const sel = document.querySelector('#fanun [name="produto"]'); if (!sel) return;
   const l = (window.__PRODS || []).filter((p) => p.pp); // só produto com código PP: é o que liga o anúncio ao cadastro
-  sel.innerHTML = '<option value="">— escolha o produto —</option>' + l.map((p) =>
-    `<option value="${esc(p.codigo)}">${esc(p.codigo)} · ${esc((p.nome || '').slice(0, 70))}${p.tipo === 'kit' ? ' (kit)' : ''} — ${esc(String(p.pp).split(',')[0].trim())}</option>`).join('');
+  // Um produto gera muitos anúncios (um por veículo e fase: a média é 33 e há produto com 128), então nada é escondido.
+  // Os que ainda não têm anúncio nenhum vêm primeiro, que é o caso de quem está criando um anúncio novo.
+  const op = (p) => `<option value="${esc(p.codigo)}">${esc(p.codigo)} · ${esc((p.nome || '').slice(0, 70))}${p.tipo === 'kit' ? ' (kit)' : ''} — ${esc(String(p.pp).split(',')[0].trim())}${p.anuncios ? ` · ${p.anuncios} anúncio(s)` : ''}</option>`;
+  const novos = l.filter((p) => !p.anuncios), usados = l.filter((p) => p.anuncios);
+  sel.innerHTML = '<option value="">— escolha o produto —</option>'
+    + (novos.length ? `<optgroup label="Sem anúncio ainda (${novos.length})">${novos.map(op).join('')}</optgroup>` : '')
+    + (usados.length ? `<optgroup label="Já com anúncios (${usados.length}) — para outro veículo ou fase">${usados.map(op).join('')}</optgroup>` : '');
 }
 // estoque do kit: o estoque é do componente, não do kit. Regra do Tony: menos de 5 no fornecedor conta como zero,
 // e o que sobra é dividido pelo número de peças do kit.
@@ -2303,7 +2309,20 @@ function atualizarPreviaAnuncio() {
   if (previa) previa.innerHTML = fotos.map((u, k) => `<img src="${esc(u)}" alt="foto ${k + 1}" loading="lazy" title="${k === 0 ? 'capa' : 'foto ' + (k + 1)}" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:${k === 0 ? '2px solid #2563EB' : '1px solid #E2E8F0'}">`).join('');
   const editando = !!window.__ANUN_EDIT;
   const avisoAtivo = document.getElementById('fanun-aviso-ativo');
-  if (avisoAtivo) avisoAtivo.style.display = !editando && d.nascer === 'ativo' ? '' : 'none';
+  if (avisoAtivo) { const mostra = !editando && d.nascer === 'ativo'; avisoAtivo.hidden = !mostra; avisoAtivo.style.display = mostra ? 'block' : 'none'; }
+  // O que distingue um anúncio do outro é o SKU (produto + veículo + fase), não o produto. Se esse SKU já está no ar,
+  // isto aqui não é um anúncio novo: é edição. Bloqueia a criação e oferece o atalho, em vez de deixar nascer duplicata.
+  const skuDigitado = String(d.sku || '').trim();
+  const jaNoAr = !editando && skuDigitado && !skuDigitado.endsWith('_')
+    ? (window.__ANUN || []).find((a) => String(a.sku || '').toLowerCase() === skuDigitado.toLowerCase()) : null;
+  const caixaExiste = document.getElementById('fanun-existe');
+  if (caixaExiste) {
+    // tem de mexer no atributo hidden e no display: só um dos dois não basta para a caixa aparecer
+    caixaExiste.hidden = !jaNoAr;
+    caixaExiste.style.display = jaNoAr ? 'block' : 'none';
+    caixaExiste.innerHTML = jaNoAr ? `Já existe anúncio com este SKU: <b>${esc(jaNoAr.id)}</b> — ${esc(String(jaNoAr.titulo || '').slice(0, 80))}.
+      <button type="button" class="btn peq" data-acao="editar-anun" data-j="${esc(JSON.stringify({ id: jaNoAr.id, sku: jaNoAr.sku, titulo: jaNoAr.titulo, preco: jaNoAr.preco ?? '', estoque: jaNoAr.estoque ?? '', situacao: jaNoAr.status === 'active' ? 'active' : 'paused', vendidos: jaNoAr.vendidos || 0, fotos_urls: jaNoAr.fotos_urls || [] }))}">Editar este anúncio</button>` : '';
+  }
   const falta = [];
   if (!editando && !String(d.produto || '').trim()) falta.push('produto do cadastro');
   if (!editando && String(d.sku || '').trim().endsWith('_')) falta.push('completar o SKU depois do _ (veículo e fase)');
@@ -2314,8 +2333,9 @@ function atualizarPreviaAnuncio() {
   if (!(Number(String(d.estoque || '').replace(',', '.')) >= 0) || d.estoque === '') falta.push('estoque');
   if (!editando && !fotos.length) falta.push('ao menos uma foto https'); // na edição, em branco = mantém as de hoje
   if (!/^MLB\d{3,9}$/.test(String(d.categoria || ''))) falta.push('categoria (ex.: MLB191717)');
+  if (jaNoAr) falta.push(`outro SKU — o ${jaNoAr.id} já usa este`);
   const aviso = document.getElementById('fanun-falta');
-  if (aviso) { aviso.style.display = falta.length ? '' : 'none'; aviso.innerHTML = falta.length ? `Falta preencher: <b>${falta.map(esc).join(', ')}</b>. O Mercado Livre recusa a criação sem isso.` : ''; }
+  if (aviso) { aviso.hidden = !falta.length; aviso.style.display = falta.length ? 'block' : 'none'; aviso.innerHTML = falta.length ? `Falta preencher: <b>${falta.map(esc).join(', ')}</b>. O Mercado Livre recusa a criação sem isso.` : ''; }
   f.querySelectorAll('[data-envio]').forEach((b) => (b.disabled = !!falta.length));
   return falta;
 }
