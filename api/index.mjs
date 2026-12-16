@@ -950,6 +950,31 @@ async function planoEstoque(ids) {
 }
 
 // Descrição de anúncio (texto simples, sem emoji) montada só com o que já está no título e na ficha do próprio anúncio.
+// Monta o corpo do anúncio que vai para o Mercado Livre (POST /items), a partir de uma linha da planilha de carga
+// ou do formulário "+ Novo anúncio". Fonte única: importação e cadastro individual montam exatamente o mesmo corpo.
+// Campos exigidos pelo ML na criação (vistos nas recusas reais da fila): family_name, currency_id e available_quantity.
+function montarCorpoAnuncio(l, cat) {
+  const sku = String(l.sku || '').trim().slice(0, 60); // SKU fica como está (maiúsculas e minúsculas)
+  const titulo = String(l.titulo || '').trim().slice(0, 200);
+  const preco = numQtd(l.preco);
+  if (!sku || !titulo || !(preco > 0)) return { erro: (sku || titulo || '?') + ': falta SKU, título ou preço' };
+  const fotos = String(l.fotos || '').split(/[,;\s]+/).filter((x) => /^https:\/\//.test(x)).slice(0, 12);
+  if (!fotos.length) return { erro: sku + ': sem foto' };
+  const at = (id, v) => (v === undefined || v === null || v === '' || v === 'Selecionar' ? null : { id, value_name: String(v).slice(0, 255) });
+  const comp = numQtd(l.comprimento);
+  const corpo = {
+    // conta no modelo User Products: o ML exige family_name (até 200) e monta o título a partir dele; "title" não é enviado
+    family_name: titulo, category_id: cat, price: preco, currency_id: 'BRL', available_quantity: Math.max(1, Math.floor(numQtd(l.estoque) || 0)),
+    buying_mode: 'buy_it_now', condition: /usad/i.test(l.condicao || '') ? 'used' : 'new', listing_type_id: /cl[aá]ssic/i.test(l.tipo || '') ? 'gold_special' : 'gold_pro',
+    pictures: fotos.map((source) => ({ source })),
+    description: { plain_text: String(l.descricao || '').slice(0, 50000) },
+    shipping: { mode: 'me2', local_pick_up: false, free_shipping: /gr[aá]tis/i.test(l.frete || '') },
+    sale_terms: [at('WARRANTY_TYPE', l.garantia_tipo), l.garantia_tempo ? at('WARRANTY_TIME', l.garantia_tempo + ' ' + (l.garantia_unid || 'dias')) : null].filter(Boolean),
+    attributes: [at('BRAND', l.marca), at('PART_NUMBER', l.part_number || sku), at('SELLER_SKU', sku), at('MATERIAL', l.material), at('ORIGIN', l.origem),
+      comp ? { id: 'LENGTH', value_name: comp + ' ' + (l.comprimento_unid && l.comprimento_unid !== 'Selecionar' ? l.comprimento_unid : 'm') } : null, at('ITEM_CONDITION', 'Novo')].filter(Boolean),
+  };
+  return { sku, titulo, preco, fotos, corpo };
+}
 function montarDescricao(titulo, marca) {
   const t = String(titulo || '').replace(/\s+/g, ' ').trim();
   const tipos = [
@@ -2978,29 +3003,32 @@ Responda só com o texto da resposta.`;
     const cat = /^MLB\d{3,9}$/.test(String(b.categoria || '')) ? b.categoria : 'MLB191717';
     let n = 0; const erros = [];
     for (const l of linhas) {
-      const sku = String(l.sku || '').trim().slice(0, 60), titulo = String(l.titulo || '').trim().slice(0, 200), preco = numQtd(l.preco); // SKU fica como está na planilha (maiúsculas e minúsculas)
-      if (!sku || !titulo || !(preco > 0)) { erros.push((sku || titulo || '?') + ': falta SKU, título ou preço'); continue; }
-      const fotos = String(l.fotos || '').split(/[,;\s]+/).filter((x) => /^https:\/\//.test(x)).slice(0, 12);
-      if (!fotos.length) { erros.push(sku + ': sem foto'); continue; }
-      const at = (id, v) => (v === undefined || v === null || v === '' || v === 'Selecionar' ? null : { id, value_name: String(v).slice(0, 255) });
-      const comp = numQtd(l.comprimento);
-      const corpo = {
-        // conta no modelo User Products: o ML exige family_name (até 200) e monta o título a partir dele; "title" não é enviado
-        family_name: titulo, category_id: cat, price: preco, currency_id: 'BRL', available_quantity: Math.max(1, Math.floor(numQtd(l.estoque) || 0)),
-        buying_mode: 'buy_it_now', condition: /usad/i.test(l.condicao || '') ? 'used' : 'new', listing_type_id: /cl[aá]ssic/i.test(l.tipo || '') ? 'gold_special' : 'gold_pro',
-        pictures: fotos.map((source) => ({ source })),
-        description: { plain_text: String(l.descricao || '').slice(0, 50000) },
-        shipping: { mode: 'me2', local_pick_up: false, free_shipping: /gr[aá]tis/i.test(l.frete || '') },
-        sale_terms: [at('WARRANTY_TYPE', l.garantia_tipo), l.garantia_tempo ? at('WARRANTY_TIME', l.garantia_tempo + ' ' + (l.garantia_unid || 'dias')) : null].filter(Boolean),
-        attributes: [at('BRAND', l.marca), at('PART_NUMBER', l.part_number || sku), at('SELLER_SKU', sku), at('MATERIAL', l.material), at('ORIGIN', l.origem),
-          comp ? { id: 'LENGTH', value_name: comp + ' ' + (l.comprimento_unid && l.comprimento_unid !== 'Selecionar' ? l.comprimento_unid : 'm') } : null, at('ITEM_CONDITION', 'Novo')].filter(Boolean),
-      };
+      const m = montarCorpoAnuncio(l, cat);
+      if (m.erro) { erros.push(m.erro); continue; }
+      const { sku, titulo, preco, fotos, corpo } = m;
       await q(`insert into rascunhos(dono_id, sku, titulo, preco, grupo, capa, situacao, dados, corpo) values($1,$2,$3,$4,$5,$6,'rascunho',$7::jsonb,$8::jsonb)
           on conflict (dono_id, sku) do update set titulo=excluded.titulo, preco=excluded.preco, grupo=excluded.grupo, capa=excluded.capa, dados=excluded.dados, corpo=excluded.corpo, situacao=case when rascunhos.job_id is null then 'rascunho' else rascunhos.situacao end`,
         [donos[0], sku, titulo, preco, String(b.arquivo || 'planilha').slice(0, 80), sku, JSON.stringify({ fotos: fotos.length, frete: l.frete || null }), JSON.stringify(corpo)]);
       n++;
     }
     return { ok: true, importados: n, erros: erros.slice(0, 50) };
+  },
+  // cadastro de um anúncio pelo formulário "+ Novo anúncio" (tela Anúncios): vira rascunho, igual ao que a importação cria.
+  // Nada é enviado ao Mercado Livre aqui: o envio continua sendo o botão "Enviar selecionados" em Cadastro via API, sob as travas.
+  async 'POST /api/rascunhos/novo'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const donos = await donosDo(u.uid, 5);
+    if (!donos.length) return { erro: 'Só dono/sócio cadastra anúncio.' };
+    const cat = /^MLB\d{3,9}$/.test(String(b.categoria || '')) ? b.categoria : 'MLB191717';
+    const m = montarCorpoAnuncio(b, cat);
+    if (m.erro) return { erro: m.erro };
+    const { sku, titulo, preco, fotos, corpo } = m;
+    const [ja] = await q('select job_id::text job_id from rascunhos where dono_id = any($1::bigint[]) and sku=$2', [donos, sku]);
+    if (ja && ja.job_id) return { erro: `Já existe rascunho enviado para o SKU ${sku}. Para refazer, apague o rascunho antigo em Cadastro via API.` };
+    await q(`insert into rascunhos(dono_id, sku, titulo, preco, grupo, capa, situacao, dados, corpo) values($1,$2,$3,$4,'formulário',$5,'rascunho',$6::jsonb,$7::jsonb)
+        on conflict (dono_id, sku) do update set titulo=excluded.titulo, preco=excluded.preco, grupo=excluded.grupo, capa=excluded.capa, dados=excluded.dados, corpo=excluded.corpo, situacao='rascunho'`,
+      [donos[0], sku, titulo, preco, sku, JSON.stringify({ fotos: fotos.length, frete: b.frete || null }), JSON.stringify(corpo)]);
+    return { ok: true, aviso: `Rascunho do SKU ${sku} ${ja ? 'atualizado' : 'criado'}. Nada foi enviado ao Mercado Livre: o envio é em Cadastro via API, no botão "Enviar selecionados".` };
   },
   async 'POST /api/rascunhos/apagar'(u, url, req) {
     const b = await req.json().catch(() => ({}));

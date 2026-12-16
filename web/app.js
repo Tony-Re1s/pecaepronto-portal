@@ -1462,6 +1462,9 @@ const TELAS = {
     window.__ANUN = l;
     const st = (s) => l.filter((i) => i.status === s).length;
     return `<div><h1>Anúncios</h1><div class="sub-titulo">Dados da última sincronização (sem consultar o ML de novo). Cada linha mostra de onde sai o lucro: preço − tarifa − frete − embalagem = líquido; líquido − custo do produto = lucro.</div></div>
+    ${modalAnuncio()}
+    <div class="bloco"><div class="acoes"><button class="btn primario" type="button" data-acao="novo-anun">+ Novo anúncio</button></div>
+      <div class="sub-titulo">Cria um rascunho, igual ao da planilha de carga. O envio ao Mercado Livre continua sendo o botão “Enviar selecionados” em Cadastro via API, sob as duas travas de escrita.</div></div>
     ${blocoRegras(R)}
     ${blocoSync(sy)}
     <div class="bloco"><div class="sub-titulo">Visitas ficam numa coluna, com a data da última consulta (total dos últimos 2 anos, como o ML informa). Só leitura; vem da consulta de visitas do ML, a mesma do Raio-X. Atualizadas sozinhas todo dia de madrugada (03:30); o botão força agora.</div>
@@ -2091,6 +2094,95 @@ function confirmarTela(texto, rotulo = 'Confirmar') {
 }
 const msg = (id, t, ok) => { const el = document.getElementById(id) || (typeof id === 'object' ? id : null); if (el) el.innerHTML = `<div class="aviso ${ok ? 'ok' : ''}">${esc(t)}</div>`; };
 // popup de produto: null = novo produto (em branco, código editável); objeto = edição (carrega os dados, código travado)
+// ---------- anúncio: formulário de cadastro (tela Anúncios) ----------
+// Os campos são exatamente os que a planilha de carga já usa, agrupados por seção. Obrigatórios (marcados com *) são
+// os que o Mercado Livre recusou de verdade na fila (family_name, available_quantity, currency_id) mais preço, categoria e foto.
+function modalAnuncio() {
+  return `<div id="modal-anun" hidden style="position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px" data-acao="anun-modal-fundo">
+    <div role="dialog" aria-modal="true" style="background:#fff;border-radius:14px;max-width:880px;width:100%;max-height:90vh;overflow:auto;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.3)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h2 id="fanun-titulo" style="margin:0">Novo anúncio</h2><button type="button" class="btn peq" data-acao="anun-modal-fechar">Fechar</button></div>
+    <div class="sub-titulo">Salvar cria um <b>rascunho</b>. Nada vai para o Mercado Livre por esta tela.</div>
+    <form id="fanun" class="form-cert">
+
+    <h3>1. Identificação</h3>
+    <div class="grade-form">
+      <label>SKU *<input name="sku" required maxlength="60" placeholder="ex.: PP-BP-0045_Fox-0409-10"></label>
+      <label>Categoria *<input name="categoria" value="MLB191717" maxlength="12"></label>
+      <label class="largo">Título *<input name="titulo" required maxlength="200" placeholder="Borracha (guarnição) Para Carroceria / Coluna Da Porta…"><small id="fanun-conta-titulo" class="suave">0 de 200 caracteres</small></label>
+      <label>Condição<select name="condicao"><option value="novo">Novo</option><option value="usado">Usado</option></select></label>
+    </div>
+
+    <h3>2. Preço e estoque</h3>
+    <div class="grade-form">
+      <label>Preço (R$) *<input name="preco" required inputmode="decimal" placeholder="92,90"></label>
+      <label>Estoque *<input name="estoque" required inputmode="numeric" placeholder="1"></label>
+      <label>Tipo de anúncio<select name="tipo"><option value="premium">Premium (gold_pro)</option><option value="classico">Clássico (gold_special)</option></select></label>
+    </div>
+
+    <h3>3. Ficha técnica</h3>
+    <div class="grade-form">
+      <label>Marca<input name="marca" maxlength="60" placeholder="Centerflex"></label>
+      <label>Número de peça<input name="part_number" maxlength="60" placeholder="vazio = usa o SKU"></label>
+      <label>Material<input name="material" maxlength="60" placeholder="Borracha"></label>
+      <label>Origem<input name="origem" maxlength="60" placeholder="Brasil"></label>
+      <label>Comprimento<input name="comprimento" inputmode="decimal" placeholder="4,1"></label>
+      <label>Unidade<select name="comprimento_unid"><option>m</option><option>cm</option><option>mm</option></select></label>
+    </div>
+    <div class="sub-titulo">Peso e medidas da embalagem e tipo de veículo o próprio Mercado Livre preenche, pelo modelo User Products (foi assim nos 1.545 anúncios já criados).</div>
+
+    <h3>4. Frete</h3>
+    <div class="grade-form">
+      <label>Frete<select name="frete"><option value="pago">Por conta do comprador</option><option value="gratis">Grátis (por conta da loja)</option></select></label>
+    </div>
+
+    <h3>5. Fotos *</h3>
+    <label class="largo">URLs, uma por linha — a primeira é a capa (até 12, só https)<textarea name="fotos" rows="4" placeholder="https://raw.githubusercontent.com/…/capa.jpg"></textarea></label>
+    <div id="fanun-fotos-previa" class="forn-linha" style="flex-wrap:wrap;gap:6px"></div>
+
+    <h3>6. Garantia</h3>
+    <div class="grade-form">
+      <label>Tipo<select name="garantia_tipo"><option value="">—</option><option>Garantia de fábrica</option><option>Garantia do vendedor</option><option>Sem garantia</option></select></label>
+      <label>Tempo<input name="garantia_tempo" inputmode="numeric" placeholder="90"></label>
+      <label>Unidade<select name="garantia_unid"><option>dias</option><option>meses</option><option>anos</option></select></label>
+    </div>
+
+    <h3>7. Descrição</h3>
+    <label class="largo">Texto da descrição<textarea name="descricao" rows="5" placeholder="Inclua o parágrafo do BRINDE, como nos demais anúncios da loja."></textarea></label>
+
+    <div id="fanun-falta" class="aviso" hidden></div>
+    <button class="btn primario">Salvar rascunho</button><div id="mfanun"></div></form></div></div>`;
+}
+function abrirModalAnuncio(dados) {
+  const f = document.getElementById('fanun'); f.reset(); document.getElementById('mfanun').innerHTML = '';
+  document.getElementById('fanun-titulo').textContent = dados ? 'Editar anúncio' : 'Novo anúncio';
+  if (dados) for (const [k, v] of Object.entries(dados)) if (f.elements[k]) f.elements[k].value = v ?? '';
+  atualizarPreviaAnuncio();
+  document.getElementById('modal-anun').hidden = false;
+  f.elements.sku.focus();
+}
+// conferência local, sem nenhuma chamada ao ML: trava o que o ML recusaria e mostra as miniaturas das fotos
+function atualizarPreviaAnuncio() {
+  const f = document.getElementById('fanun'); if (!f) return;
+  const d = Object.fromEntries(new FormData(f).entries());
+  const conta = document.getElementById('fanun-conta-titulo');
+  if (conta) conta.textContent = `${(d.titulo || '').length} de 200 caracteres`;
+  const fotos = String(d.fotos || '').split(/[\s,;]+/).filter((x) => /^https:\/\//.test(x)).slice(0, 12);
+  const previa = document.getElementById('fanun-fotos-previa');
+  if (previa) previa.innerHTML = fotos.map((u, k) => `<img src="${esc(u)}" alt="foto ${k + 1}" loading="lazy" title="${k === 0 ? 'capa' : 'foto ' + (k + 1)}" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:${k === 0 ? '2px solid #2563EB' : '1px solid #E2E8F0'}">`).join('');
+  const falta = [];
+  if (!String(d.sku || '').trim()) falta.push('SKU');
+  if (!String(d.titulo || '').trim()) falta.push('título');
+  if ((d.titulo || '').length > 200) falta.push('título com mais de 200 caracteres');
+  if (!(Number(String(d.preco || '').replace(',', '.')) > 0)) falta.push('preço');
+  if (!(Number(String(d.estoque || '').replace(',', '.')) >= 0) || d.estoque === '') falta.push('estoque');
+  if (!fotos.length) falta.push('ao menos uma foto https');
+  if (!/^MLB\d{3,9}$/.test(String(d.categoria || ''))) falta.push('categoria (ex.: MLB191717)');
+  const aviso = document.getElementById('fanun-falta');
+  if (aviso) { aviso.hidden = !falta.length; aviso.innerHTML = falta.length ? `Falta preencher: <b>${falta.map(esc).join(', ')}</b>. O Mercado Livre recusa a criação sem isso.` : ''; }
+  const botao = f.querySelector('button.primario');
+  if (botao) botao.disabled = !!falta.length;
+  return falta;
+}
 function abrirModalProduto(dados) {
   const f = document.getElementById('fprod'); f.reset(); document.getElementById('mfprod').innerHTML = '';
   window.__PROD_NOVO = !dados;
@@ -3003,6 +3095,7 @@ function filtrarProdutos() {
   paginarProdutos();
 }
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-prod') filtrarProdutos(); });
+document.addEventListener('input', (ev) => { if (ev.target.form && ev.target.form.id === 'fanun') atualizarPreviaAnuncio(); });
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (['pf-forn', 'pf-sit', 'pf-prop', 'pf-auto', 'pf-anun', 'pf-cad', 'pf-vend'].includes(el.id)) filtrarProdutos();
@@ -3025,6 +3118,7 @@ document.addEventListener('change', async (ev) => {
   if (el.id === 'busca-an') { window.__BUSCA = el.value; rotear(); }
   if (el.id === 'sel-mes') { window.__MES = el.value; rotear(); }
   if (el.name === 'tipo' && el.form && el.form.id === 'fprod') { document.getElementById('fprod-comp-wrap').hidden = el.value !== 'kit'; atualizarCamposFiscaisKit(el.value === 'kit'); }
+  if (el.form && el.form.id === 'fanun') atualizarPreviaAnuncio();
   if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
   if (el.id === 'massa-todos') document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked));
   if (el.id === 'rasc-todos') document.querySelectorAll('.rasc-sel').forEach((c) => (c.checked = el.checked));
@@ -3051,6 +3145,14 @@ document.addEventListener('submit', async (ev) => {
       body.composicao = itens;
     }
     await enviar('/api/produtos', body, 'mfprod'); }
+  if (id === 'fanun') { ev.preventDefault(); const d = corpo();
+    const falta = atualizarPreviaAnuncio();
+    if (falta && falta.length) return msg('mfanun', 'Falta preencher: ' + falta.join(', ') + '.');
+    const r = await api('/api/rascunhos/novo', { method: 'POST', body: JSON.stringify(d) });
+    if (r.erro) return msg('mfanun', r.erro);
+    // sucesso: limpa para o próximo cadastro e deixa o aviso na tela (o modal fica aberto de propósito, para cadastrar em sequência)
+    f.reset(); atualizarPreviaAnuncio();
+    msg('mfanun', r.aviso || 'Rascunho criado.', true); }
   if (id === 'fcusto') { ev.preventDefault(); await enviar('/api/custos', corpo(), 'mcusto'); }
   if (id === 'fcad') { ev.preventDefault(); const r = await api('/api/fiscal/cadastro', { method: 'POST', body: JSON.stringify(corpo()) }); if (r.erro) { document.getElementById('rcad').innerHTML = ''; return msg('mcad', r.erro); } document.getElementById('mcad').innerHTML = ''; document.getElementById('rcad').innerHTML = cadResultado(r); }
   if (id === 'fdreaj') { ev.preventDefault(); await enviar('/api/dre/ajuste', corpo(), 'mdreaj'); }
@@ -3275,6 +3377,8 @@ document.addEventListener('click', async (ev) => {
     for (const [k, v] of Object.entries(d)) if (f.elements[k]) f.elements[k].value = v ?? ''; f.scrollIntoView({ behavior: 'smooth' }); }
   if (a === 'editar-prod' || a === 'novo-prod') abrirModalProduto(a === 'editar-prod' ? JSON.parse(b.dataset.j) : null);
   if (a === 'prod-modal-fechar' || (a === 'prod-modal-fundo' && ev.target === b)) document.getElementById('modal-prod').hidden = true;
+  if (a === 'novo-anun') abrirModalAnuncio(null);
+  if (a === 'anun-modal-fechar' || (a === 'anun-modal-fundo' && ev.target === b)) document.getElementById('modal-anun').hidden = true;
   if (a === 'prod-pag-ant') { window.__PROD_PAG = Math.max(1, (window.__PROD_PAG || 1) - 1); paginarProdutos(); }
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
