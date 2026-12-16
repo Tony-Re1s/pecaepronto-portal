@@ -3539,8 +3539,10 @@ function desenharRaioX(alvo, it, visitas, local, aviso, refazer) {
     <ul class="checklist">${checks.map(([ok, t]) => `<li class="${ok ? 'ok' : 'falta'}">${ok ? '✓' : '!'} ${esc(t)}</li>`).join('')}</ul>
     <details class="bloco"><summary>Vídeos (Clips) deste anúncio</summary>
       <div class="sub-titulo">Só leitura, não grava nada. A API de Clips só está documentada no Global Selling, para item CBT; aqui conferimos se ela responde para um anúncio MLB.</div>
-      <p><button class="btn" type="button" data-acao="clips-ler" data-id="${esc(it.id)}">Consultar vídeos</button></p>
-      <div id="rclips-a"></div><div id="rclips-b"></div>
+      <p><button class="btn" type="button" data-acao="clips-ler" data-id="${esc(it.id)}">Consultar vídeos</button>
+        <button class="btn" type="button" data-acao="clips-desempate">Testar acesso ao /marketplace</button></p>
+      <div class="sub-titulo">O segundo botão consulta <code>/marketplace/users/{loja}</code>, que é documentado e recebe o id da loja. Serve para saber se o 403 do Clips é do recurso ou do namespace inteiro.</div>
+      <div id="rclips-a"></div><div id="rclips-b"></div><div id="rclips-c"></div>
     </details>`;
 }
 document.addEventListener('click', async (ev) => {
@@ -3677,6 +3679,18 @@ document.addEventListener('click', async (ev) => {
         if (d) el.innerHTML = `<div class="sub-titulo"><code>${esc(cam)}</code> respondeu 200:</div><pre style="white-space:pre-wrap">${esc(JSON.stringify(d, null, 2).slice(0, 3000))}</pre>`;
         else el.insertAdjacentHTML('afterbegin', `<div class="sub-titulo"><code>${esc(cam)}</code></div>`);
       }
+    } finally { b.disabled = false; }
+  }
+  if (a === 'clips-desempate') {
+    const el = document.getElementById('rclips-c'); if (!el) return;
+    b.disabled = true;
+    try {
+      const cam = '/marketplace/users/{loja}';
+      el.innerHTML = `<div class="sub-titulo"><code>${esc(cam)}</code></div>`;
+      const d = await consultar('marketplace_usuario', {}, 'rclips-c');
+      // em resposta diferente de 200 o próprio consultar() escreve o aviso com o código do ML no alvo
+      if (d) el.innerHTML = `<div class="sub-titulo"><code>${esc(cam)}</code> respondeu 200:</div><pre style="white-space:pre-wrap">${esc(JSON.stringify(d, null, 2).slice(0, 3000))}</pre>`;
+      else el.insertAdjacentHTML('afterbegin', `<div class="sub-titulo"><code>${esc(cam)}</code></div>`);
     } finally { b.disabled = false; }
   }
   if (a === 'descricoes-exemplos') {
