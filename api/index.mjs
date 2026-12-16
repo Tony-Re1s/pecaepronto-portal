@@ -3029,6 +3029,11 @@ Responda só com o texto da resposta.`;
     const m = montarCorpoAnuncio(b, cat);
     if (m.erro) return { erro: m.erro };
     const { sku, titulo, preco, fotos, corpo } = m;
+    // O SKU é o que distingue um anúncio do outro (produto + veículo + fase). Se já existe anúncio no ar com ele,
+    // isto é edição, não criação: recusa aqui para não nascer duplicata, mesmo que a tela não tenha barrado.
+    const ids = await idsNivel(u, 5);
+    const [noAr] = await q(`select id, titulo from ml_itens where ml_user_id = any($1::bigint[]) and lower(sku)=lower($2) and status in ('active','paused','under_review') limit 1`, [ids, sku]);
+    if (noAr) return { erro: `O SKU ${sku} já é do anúncio ${noAr.id}. Para mudar o que está no ar, use o botão Editar na linha dele; para um anúncio novo, mude o complemento do SKU (veículo e fase).` };
     const [ja] = await q('select job_id::text job_id from rascunhos where dono_id = any($1::bigint[]) and sku=$2', [donos, sku]);
     if (ja && ja.job_id) return { erro: `Já existe rascunho enviado para o SKU ${sku}. Para refazer, apague o rascunho antigo em Cadastro via API.` };
     const [r] = await q(`insert into rascunhos(dono_id, sku, titulo, preco, grupo, capa, situacao, dados, corpo) values($1,$2,$3,$4,'formulário',$5,'rascunho',$6::jsonb,$7::jsonb)
