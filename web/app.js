@@ -2101,13 +2101,14 @@ function modalAnuncio() {
   return `<div id="modal-anun" hidden style="position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px" data-acao="anun-modal-fundo">
     <div role="dialog" aria-modal="true" style="background:#fff;border-radius:14px;max-width:880px;width:100%;max-height:90vh;overflow:auto;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.3)">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h2 id="fanun-titulo" style="margin:0">Novo anúncio</h2><button type="button" class="btn peq" data-acao="anun-modal-fechar">Fechar</button></div>
-    <div class="sub-titulo">Salvar cria um <b>rascunho</b>. Nada vai para o Mercado Livre por esta tela.</div>
+    <div class="sub-titulo" id="fanun-sub">Salvar cria um <b>rascunho</b>. Nada vai para o Mercado Livre por esta tela.</div>
     <form id="fanun" class="form-cert">
 
     <h3>1. Identificação</h3>
     <div class="grade-form">
       <label>SKU *<input name="sku" required maxlength="60" placeholder="ex.: PP-BP-0045_Fox-0409-10"></label>
       <label>Categoria *<input name="categoria" value="MLB191717" maxlength="12"></label>
+      <label id="fanun-situacao-wrap" hidden>Situação no Mercado Livre<select name="situacao"><option value="paused">Pausado</option><option value="active">Ativo</option></select></label>
       <label class="largo">Título *<input name="titulo" required maxlength="200" placeholder="Borracha (guarnição) Para Carroceria / Coluna Da Porta…"><small id="fanun-conta-titulo" class="suave">0 de 200 caracteres</small></label>
       <label>Condição<select name="condicao"><option value="novo">Novo</option><option value="usado">Usado</option></select></label>
     </div>
@@ -2128,15 +2129,15 @@ function modalAnuncio() {
       <label>Comprimento<input name="comprimento" inputmode="decimal" placeholder="4,1"></label>
       <label>Unidade<select name="comprimento_unid"><option>m</option><option>cm</option><option>mm</option></select></label>
     </div>
-    <div class="sub-titulo">Peso e medidas da embalagem e tipo de veículo o próprio Mercado Livre preenche, pelo modelo User Products (foi assim nos 1.545 anúncios já criados).</div>
+    <div class="sub-titulo" id="fanun-ficha-nota">Peso e medidas da embalagem e tipo de veículo o próprio Mercado Livre preenche, pelo modelo User Products (foi assim nos 1.545 anúncios já criados).</div>
 
     <h3>4. Frete</h3>
     <div class="grade-form">
       <label>Frete<select name="frete"><option value="pago">Por conta do comprador</option><option value="gratis">Grátis (por conta da loja)</option></select></label>
     </div>
 
-    <h3>5. Fotos *</h3>
-    <label class="largo">URLs, uma por linha — a primeira é a capa (até 12, só https)<textarea name="fotos" rows="4" placeholder="https://raw.githubusercontent.com/…/capa.jpg"></textarea></label>
+    <h3>5. Fotos <span id="fanun-fotos-obrig">*</span></h3>
+    <label class="largo"><span id="fanun-fotos-ajuda">URLs, uma por linha — a primeira é a capa (até 12, só https)</span><textarea name="fotos" rows="4" placeholder="https://raw.githubusercontent.com/…/capa.jpg"></textarea></label>
     <div id="fanun-fotos-previa" class="forn-linha" style="flex-wrap:wrap;gap:6px"></div>
 
     <h3>6. Garantia</h3>
@@ -2147,18 +2148,58 @@ function modalAnuncio() {
     </div>
 
     <h3>7. Descrição</h3>
-    <label class="largo">Texto da descrição<textarea name="descricao" rows="5" placeholder="Inclua o parágrafo do BRINDE, como nos demais anúncios da loja."></textarea></label>
+    <label class="largo"><span id="fanun-desc-ajuda">Texto da descrição</span><textarea name="descricao" rows="5" placeholder="Inclua o parágrafo do BRINDE, como nos demais anúncios da loja."></textarea></label>
+
+    <div id="fanun-envio" class="grade-form">
+      <label>Ao enviar, o anúncio nasce<select name="nascer"><option value="pausado">Pausado (recomendado)</option><option value="ativo">Ativo, no ar na hora</option></select></label>
+      <label id="fanun-loja-wrap">Loja<select name="loja"></select></label>
+    </div>
+    <div id="fanun-aviso-ativo" class="aviso" hidden>Anúncio de autopeça nasce <b>sem compatibilidade</b> — ela só pode ser gravada depois de criado. Ativo e sem compatibilidade é o que o Mercado Livre modera, e com estoque ele pode vender antes de você conferir ficha e descrição.</div>
 
     <div id="fanun-falta" class="aviso" hidden></div>
-    <button class="btn primario">Salvar rascunho</button><div id="mfanun"></div></form></div></div>`;
+    <div class="acoes">
+      <button class="btn primario" data-envio="nao">Salvar rascunho</button>
+      <button class="btn" data-envio="sim" id="fanun-btn-enviar">Salvar e enviar ao ML</button>
+    </div><div id="mfanun"></div></form></div></div>`;
 }
+// dados = null → cadastro novo (vira rascunho). dados com id MLB → edição de anúncio já criado.
 function abrirModalAnuncio(dados) {
   const f = document.getElementById('fanun'); f.reset(); document.getElementById('mfanun').innerHTML = '';
-  document.getElementById('fanun-titulo').textContent = dados ? 'Editar anúncio' : 'Novo anúncio';
-  if (dados) for (const [k, v] of Object.entries(dados)) if (f.elements[k]) f.elements[k].value = v ?? '';
+  const editando = !!(dados && dados.id);
+  window.__ANUN_EDIT = editando ? dados : null;
+  document.getElementById('fanun-titulo').textContent = editando ? `Editar anúncio ${dados.id}` : 'Novo anúncio';
+  // lojas em que a pessoa pode cadastrar (mesma regra da tela Cadastro via API)
+  const lojas = (EU?.lojas || []).filter((x) => NIVEL[x.papel] >= 5);
+  f.elements.loja.innerHTML = lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('');
+  // o atributo hidden não vence o display do CSS (grade-form é grid, label é bloco): aqui o display manda
+  const mostrar = (idEl, visivel) => { const el = document.getElementById(idEl); if (el) el.style.display = visivel ? '' : 'none'; };
+  mostrar('fanun-loja-wrap', lojas.length > 1 && !editando);
+  // no modo edição: SKU e categoria não se alteram por aqui, e foto/descrição em branco não mexem no que está no ar
+  mostrar('fanun-envio', !editando);
+  mostrar('fanun-situacao-wrap', editando);
+  mostrar('fanun-btn-enviar', !editando && !!lojas.length);
+  mostrar('fanun-fotos-obrig', !editando);
+  document.getElementById('fanun-fotos-ajuda').textContent = editando
+    ? 'Deixe em branco para manter as fotos de hoje. Se preencher, a lista substitui todas — a primeira vira a capa.'
+    : 'URLs, uma por linha — a primeira é a capa (até 12, só https)';
+  document.getElementById('fanun-desc-ajuda').textContent = editando
+    ? 'Deixe em branco para manter a descrição de hoje.' : 'Texto da descrição';
+  f.querySelector('[data-envio="nao"]').textContent = editando ? 'Salvar no Mercado Livre' : 'Salvar rascunho';
+  document.getElementById('fanun-sub').innerHTML = editando
+    ? 'Salvar <b>grava no anúncio que está no ar</b>, só o que você mudar. Cada bloco alterado é uma chamada ao Mercado Livre.'
+    : 'Salvar cria um <b>rascunho</b>. Nada vai para o Mercado Livre por esta tela.';
+  if (dados) for (const [k, v] of Object.entries(dados)) if (f.elements[k] && k !== 'id') f.elements[k].value = v ?? '';
+  for (const c of ['sku', 'categoria']) f.elements[c].readOnly = editando;
+  // Na edição só vão para o ML os campos com caminho comprovado: título, preço, estoque, situação, fotos e descrição.
+  // Ficha técnica, condição, tipo de anúncio, frete e garantia ficam desligados para ninguém digitar algo que não seria gravado.
+  const semCaminho = ['condicao', 'tipo', 'marca', 'part_number', 'material', 'origem', 'comprimento', 'comprimento_unid', 'frete', 'garantia_tipo', 'garantia_tempo', 'garantia_unid'];
+  for (const c of semCaminho) if (f.elements[c]) f.elements[c].disabled = editando;
+  document.getElementById('fanun-ficha-nota').textContent = editando
+    ? 'Ficha técnica, condição, tipo de anúncio, frete e garantia não são alteráveis por aqui ainda — no modelo User Products eles não ficam no item, e gravar no caminho errado derruba o anúncio. Entram numa etapa separada.'
+    : 'Peso e medidas da embalagem e tipo de veículo o próprio Mercado Livre preenche, pelo modelo User Products (foi assim nos 1.545 anúncios já criados).';
   atualizarPreviaAnuncio();
   document.getElementById('modal-anun').hidden = false;
-  f.elements.sku.focus();
+  (editando ? f.elements.titulo : f.elements.sku).focus();
 }
 // conferência local, sem nenhuma chamada ao ML: trava o que o ML recusaria e mostra as miniaturas das fotos
 function atualizarPreviaAnuncio() {
@@ -2169,18 +2210,20 @@ function atualizarPreviaAnuncio() {
   const fotos = String(d.fotos || '').split(/[\s,;]+/).filter((x) => /^https:\/\//.test(x)).slice(0, 12);
   const previa = document.getElementById('fanun-fotos-previa');
   if (previa) previa.innerHTML = fotos.map((u, k) => `<img src="${esc(u)}" alt="foto ${k + 1}" loading="lazy" title="${k === 0 ? 'capa' : 'foto ' + (k + 1)}" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:${k === 0 ? '2px solid #2563EB' : '1px solid #E2E8F0'}">`).join('');
+  const editando = !!window.__ANUN_EDIT;
+  const avisoAtivo = document.getElementById('fanun-aviso-ativo');
+  if (avisoAtivo) avisoAtivo.style.display = !editando && d.nascer === 'ativo' ? '' : 'none';
   const falta = [];
   if (!String(d.sku || '').trim()) falta.push('SKU');
   if (!String(d.titulo || '').trim()) falta.push('título');
   if ((d.titulo || '').length > 200) falta.push('título com mais de 200 caracteres');
   if (!(Number(String(d.preco || '').replace(',', '.')) > 0)) falta.push('preço');
   if (!(Number(String(d.estoque || '').replace(',', '.')) >= 0) || d.estoque === '') falta.push('estoque');
-  if (!fotos.length) falta.push('ao menos uma foto https');
+  if (!editando && !fotos.length) falta.push('ao menos uma foto https'); // na edição, em branco = mantém as de hoje
   if (!/^MLB\d{3,9}$/.test(String(d.categoria || ''))) falta.push('categoria (ex.: MLB191717)');
   const aviso = document.getElementById('fanun-falta');
-  if (aviso) { aviso.hidden = !falta.length; aviso.innerHTML = falta.length ? `Falta preencher: <b>${falta.map(esc).join(', ')}</b>. O Mercado Livre recusa a criação sem isso.` : ''; }
-  const botao = f.querySelector('button.primario');
-  if (botao) botao.disabled = !!falta.length;
+  if (aviso) { aviso.style.display = falta.length ? '' : 'none'; aviso.innerHTML = falta.length ? `Falta preencher: <b>${falta.map(esc).join(', ')}</b>. O Mercado Livre recusa a criação sem isso.` : ''; }
+  f.querySelectorAll('[data-envio]').forEach((b) => (b.disabled = !!falta.length));
   return falta;
 }
 function abrirModalProduto(dados) {
@@ -2943,7 +2986,8 @@ function linhaAnuncio(i, sel) {
   const lucro = i.margem == null ? `<span class="pill alerta">${i.custo == null ? 'sem custo' : 'sem peso'}</span>` : `<span class="${i.margem < 0 ? 'neg' : ''}"><strong>${brl(i.margem)}</strong></span><br><small>${String(i.margem_pct ?? '').replace('.', ',')}% do preço</small>`;
   return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id + ' ' + (i.codigo || '')).toLowerCase())}" data-st="${esc(i.status)}">
     <td>${sel ? `<input type="checkbox" class="massa-sel" value="${esc(i.id)}">` : i.thumb ? `<img src="${esc(https(i.thumb))}" alt="" width="44" height="44" loading="lazy">` : ''}</td>
-    <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''}${i.descricao_em && i.descricao_tam === 0 ? ' · <b>sem descrição</b>' : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small></td>
+    <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''}${i.descricao_em && i.descricao_tam === 0 ? ' · <b>sem descrição</b>' : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small>
+      ${sel ? '' : `<br><button class="btn peq" type="button" data-acao="editar-anun" data-j="${esc(JSON.stringify({ id: i.id, sku: i.sku, titulo: i.titulo, preco: i.preco ?? '', estoque: i.estoque ?? '', situacao: i.status === 'active' ? 'active' : 'paused' }))}">Editar</button>`}</td>
     <td><small>${esc(i.sku)}${i.codigo ? `<br>cód. ${esc(i.codigo)}${i.peso != null ? ` · ${String(i.peso).replace('.', ',')} kg` : ''}` : ''}</small></td>
     <td><strong>${brl(i.preco)}</strong></td>
     <td>${brl(i.tarifa)}<br><small>${String(i.tarifa_pct ?? '').replace('.', ',')}%</small></td>
@@ -3148,11 +3192,41 @@ document.addEventListener('submit', async (ev) => {
   if (id === 'fanun') { ev.preventDefault(); const d = corpo();
     const falta = atualizarPreviaAnuncio();
     if (falta && falta.length) return msg('mfanun', 'Falta preencher: ' + falta.join(', ') + '.');
+    const edit = window.__ANUN_EDIT;
+    const enviar = ev.submitter && ev.submitter.dataset.envio === 'sim';
+
+    // 1) edição de anúncio já criado: grava no ML, só o que mudou
+    if (edit) {
+      const mudancas = [];
+      if (String(d.titulo || '') !== String(edit.titulo || '')) mudancas.push(`título: "${edit.titulo}" → "${d.titulo}"`);
+      if (Number(String(d.preco).replace(',', '.')) !== Number(edit.preco)) mudancas.push(`preço: ${edit.preco} → ${d.preco}`);
+      if (Number(d.estoque) !== Number(edit.estoque)) mudancas.push(`estoque: ${edit.estoque} → ${d.estoque}`);
+      if (d.situacao !== edit.situacao) mudancas.push(`situação: ${edit.situacao === 'active' ? 'ativo' : 'pausado'} → ${d.situacao === 'active' ? 'ativo' : 'pausado'}`);
+      const nFotos = String(d.fotos || '').split(/[\s,;]+/).filter((x) => /^https:\/\//.test(x)).length;
+      if (nFotos) mudancas.push(`fotos: as ${nFotos} informadas substituem todas as de hoje`);
+      if (String(d.descricao || '').trim()) mudancas.push('descrição: substituída pelo texto digitado');
+      if (!mudancas.length) return msg('mfanun', 'Nada mudou — nenhuma chamada seria feita ao Mercado Livre.');
+      if (!(await confirmarTela(`Gravar no Mercado Livre, no anúncio ${edit.id}:\n\n• ${mudancas.join('\n• ')}\n\nIsso entra na fila e vale para o anúncio que está no ar.`, 'Gravar no ML'))) return msg('mfanun', 'Nada foi feito.', true);
+      const r = await api('/api/anuncios/editar', { method: 'POST', body: JSON.stringify({ ...d, id: edit.id }) });
+      if (r.erro) return msg('mfanun', r.erro);
+      document.getElementById('modal-anun').hidden = true; return rotear();
+    }
+
+    // 2) cadastro novo: sempre grava o rascunho primeiro (zero chamada ao ML)
     const r = await api('/api/rascunhos/novo', { method: 'POST', body: JSON.stringify(d) });
     if (r.erro) return msg('mfanun', r.erro);
-    // sucesso: limpa para o próximo cadastro e deixa o aviso na tela (o modal fica aberto de propósito, para cadastrar em sequência)
+    if (!enviar) { f.reset(); atualizarPreviaAnuncio(); return msg('mfanun', r.aviso || 'Rascunho criado.', true); }
+
+    // 3) ...e, se foi pelo botão de enviar, manda o rascunho para a fila de criação
+    const ativo = d.nascer === 'ativo';
+    const texto = `Criar no Mercado Livre o anúncio do SKU ${r.sku}, ${ativo ? 'ATIVO (no ar assim que for criado)' : 'pausado'}.`
+      + (ativo ? '\n\nEle nasce sem compatibilidade de veículos, que só pode ser gravada depois — e, com estoque, pode vender antes disso.' : '')
+      + '\n\nCriar anúncio não tem desfazer.';
+    if (!(await confirmarTela(texto, ativo ? 'Criar ativo' : 'Criar pausado'))) return msg('mfanun', 'Rascunho salvo. Nada foi enviado ao Mercado Livre.', true);
+    const e = await api('/api/rascunhos/enviar', { method: 'POST', body: JSON.stringify({ ids: [r.id], loja: d.loja, situacao: ativo ? 'ativo' : 'pausado' }) });
+    if (e.erro) return msg('mfanun', e.erro);
     f.reset(); atualizarPreviaAnuncio();
-    msg('mfanun', r.aviso || 'Rascunho criado.', true); }
+    msg('mfanun', e.aviso || 'Enviado para a fila.', true); }
   if (id === 'fcusto') { ev.preventDefault(); await enviar('/api/custos', corpo(), 'mcusto'); }
   if (id === 'fcad') { ev.preventDefault(); const r = await api('/api/fiscal/cadastro', { method: 'POST', body: JSON.stringify(corpo()) }); if (r.erro) { document.getElementById('rcad').innerHTML = ''; return msg('mcad', r.erro); } document.getElementById('mcad').innerHTML = ''; document.getElementById('rcad').innerHTML = cadResultado(r); }
   if (id === 'fdreaj') { ev.preventDefault(); await enviar('/api/dre/ajuste', corpo(), 'mdreaj'); }
@@ -3378,6 +3452,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'editar-prod' || a === 'novo-prod') abrirModalProduto(a === 'editar-prod' ? JSON.parse(b.dataset.j) : null);
   if (a === 'prod-modal-fechar' || (a === 'prod-modal-fundo' && ev.target === b)) document.getElementById('modal-prod').hidden = true;
   if (a === 'novo-anun') abrirModalAnuncio(null);
+  if (a === 'editar-anun') abrirModalAnuncio(JSON.parse(b.dataset.j));
   if (a === 'anun-modal-fechar' || (a === 'anun-modal-fundo' && ev.target === b)) document.getElementById('modal-anun').hidden = true;
   if (a === 'prod-pag-ant') { window.__PROD_PAG = Math.max(1, (window.__PROD_PAG || 1) - 1); paginarProdutos(); }
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
