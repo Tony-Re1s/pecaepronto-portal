@@ -2110,6 +2110,14 @@ function modalAnuncio() {
     <div class="sub-titulo" id="fanun-sub">Salvar cria um <b>rascunho</b>. Nada vai para o Mercado Livre por esta tela.</div>
     <form id="fanun" class="form-cert">
 
+    <div id="fanun-produto-bloco">
+      <h3>0. Produto do cadastro *</h3>
+      <div class="grade-form">
+        <label class="largo">Produto<select name="produto"><option value="">Carregando…</option></select></label>
+      </div>
+      <div id="fanun-produto-info" class="sub-titulo">Escolha o produto: dele vêm o número de peça, a marca, o custo, o estoque e os dados fiscais. O SKU já nasce com o código PP certo — é isso que liga o anúncio ao custo, à margem e à nota fiscal.</div>
+    </div>
+
     <h3>1. Identificação</h3>
     <div class="grade-form">
       <label>SKU *<input name="sku" required maxlength="60" placeholder="ex.: PP-BP-0045_Fox-0409-10"></label>
@@ -2168,6 +2176,68 @@ function modalAnuncio() {
       <button class="btn" data-envio="sim" id="fanun-btn-enviar">Salvar e enviar ao ML</button>
     </div><div id="mfanun"></div></form></div></div>`;
 }
+// ---------- anúncio: o produto do cadastro é o ponto de partida ----------
+// O que é do PRODUTO (código do fornecedor, marca, custo, estoque, fiscal) vem do cadastro; o que é do ANÚNCIO
+// (veículo/fase no título, fotos, preço de venda, descrição) é digitado. Assim a ligação com custo e nota nasce certa,
+// em vez de depender de o SKU ter sido digitado no padrão.
+async function carregarProdutosAnuncio() {
+  if (!window.__PRODS || !window.__PRODS.length) { try { window.__PRODS = await api('/api/produtos'); } catch { window.__PRODS = []; } }
+  const sel = document.querySelector('#fanun [name="produto"]'); if (!sel) return;
+  const l = (window.__PRODS || []).filter((p) => p.pp); // só produto com código PP: é o que liga o anúncio ao cadastro
+  sel.innerHTML = '<option value="">— escolha o produto —</option>' + l.map((p) =>
+    `<option value="${esc(p.codigo)}">${esc(p.codigo)} · ${esc((p.nome || '').slice(0, 70))}${p.tipo === 'kit' ? ' (kit)' : ''} — ${esc(String(p.pp).split(',')[0].trim())}</option>`).join('');
+}
+// estoque do kit: o estoque é do componente, não do kit. Regra do Tony: menos de 5 no fornecedor conta como zero,
+// e o que sobra é dividido pelo número de peças do kit.
+function estoqueDoProduto(p) {
+  if (p.tipo !== 'kit' || !Array.isArray(p.composicao) || !p.composicao.length) {
+    const e = Number(p.estoque_fornecedor || 0); return e < 5 ? 0 : e;
+  }
+  const partes = p.composicao.map((it) => {
+    const c = (window.__PRODS || []).find((x) => String(x.codigo) === String(it.codigo));
+    const e = Number((c && c.estoque_fornecedor) || 0);
+    return Math.floor((e < 5 ? 0 : e) / Math.max(1, Number(it.qtd) || 1));
+  });
+  return Math.min(...partes);
+}
+// preço sugerido do kit: preço do anúncio avulso da mesma peça x quantidade, com o desconto de kit (10%)
+function precoSugeridoKit(p) {
+  if (p.tipo !== 'kit' || !Array.isArray(p.composicao) || p.composicao.length !== 1) return null;
+  const it = p.composicao[0];
+  const comp = (window.__PRODS || []).find((x) => String(x.codigo) === String(it.codigo));
+  const ppComp = comp && String(comp.pp || '').split(',')[0].trim();
+  if (!ppComp) return null;
+  const anun = (window.__ANUN || []).find((a) => a.sku && (a.sku === ppComp || String(a.sku).startsWith(ppComp + '_')) && Number(a.preco) > 0);
+  if (!anun) return null;
+  return Math.round(Number(anun.preco) * (Number(it.qtd) || 1) * 0.9 * 100) / 100;
+}
+function aplicarProdutoAnuncio() {
+  const f = document.getElementById('fanun'); if (!f) return;
+  const p = (window.__PRODS || []).find((x) => String(x.codigo) === f.elements.produto.value);
+  const info = document.getElementById('fanun-produto-info');
+  if (!p) { if (info) info.textContent = 'Escolha o produto: dele vêm o número de peça, a marca, o custo, o estoque e os dados fiscais.'; return; }
+  const pp = String(p.pp || '').split(',')[0].trim();
+  const comp = p.tipo === 'kit' && Array.isArray(p.composicao) && p.composicao[0]
+    ? (window.__PRODS || []).find((x) => String(x.codigo) === String(p.composicao[0].codigo)) : null;
+  // marca do kit sai do componente (1º dígito do código: 8 = Centerflex, 9 = Centerflex Premium)
+  const marca = p.marca || (comp ? (String(comp.codigo).startsWith('9') ? 'Centerflex Premium' : 'Centerflex') : '');
+  const estoque = estoqueDoProduto(p);
+  const sugerido = precoSugeridoKit(p);
+  if (!f.elements.sku.value || /^PP-/.test(f.elements.sku.value)) f.elements.sku.value = pp + '_';
+  f.elements.part_number.value = p.tipo === 'kit' && comp ? comp.codigo : p.codigo;
+  if (marca) f.elements.marca.value = marca;
+  f.elements.estoque.value = String(estoque);
+  if (sugerido && !Number(String(f.elements.preco.value || '').replace(',', '.'))) f.elements.preco.value = String(sugerido).replace('.', ',');
+  if (info) info.innerHTML = [
+    `<b>${esc(p.codigo)}</b>${p.tipo === 'kit' ? ' · kit de ' + esc(String((p.composicao || []).map((i) => i.qtd + '× ' + i.codigo).join(', '))) : ''}`,
+    `custo ${brl(p.custo)}`,
+    `estoque ${estoque}${p.tipo === 'kit' ? ' (do componente, dividido pelas peças)' : ''}`,
+    p.ncm ? 'NCM ' + esc(p.ncm) : '<b>sem NCM</b>',
+    p.anuncios ? esc(p.anuncios) + ' anúncio(s) já usam este produto' : 'nenhum anúncio ainda',
+    sugerido ? `preço sugerido ${brl(sugerido)} (avulso × ${(p.composicao || [{}])[0].qtd || 1} − 10%)` : '',
+  ].filter(Boolean).join(' · ');
+  atualizarPreviaAnuncio();
+}
 // dados = null → cadastro novo (vira rascunho). dados com id MLB → edição de anúncio já criado.
 function abrirModalAnuncio(dados) {
   const f = document.getElementById('fanun'); f.reset(); document.getElementById('mfanun').innerHTML = '';
@@ -2185,6 +2255,8 @@ function abrirModalAnuncio(dados) {
   mostrar('fanun-situacao-wrap', editando);
   mostrar('fanun-btn-enviar', !editando && !!lojas.length);
   mostrar('fanun-fotos-obrig', !editando);
+  mostrar('fanun-produto-bloco', !editando); // na edição o produto já está ligado pelo SKU, não se troca por aqui
+  if (!editando) carregarProdutosAnuncio();
   // fotos na edição: vêm preenchidas com as que estão no ar (guardadas na sincronização), para você mexer vendo o que tem.
   // Enquanto a sincronização não tiver passado depois desta versão, o anúncio ainda não tem as URLs guardadas: aí fica em branco.
   const fotosAtuais = editando && Array.isArray(dados.fotos_urls) ? dados.fotos_urls : [];
@@ -2233,6 +2305,8 @@ function atualizarPreviaAnuncio() {
   const avisoAtivo = document.getElementById('fanun-aviso-ativo');
   if (avisoAtivo) avisoAtivo.style.display = !editando && d.nascer === 'ativo' ? '' : 'none';
   const falta = [];
+  if (!editando && !String(d.produto || '').trim()) falta.push('produto do cadastro');
+  if (!editando && String(d.sku || '').trim().endsWith('_')) falta.push('completar o SKU depois do _ (veículo e fase)');
   if (!String(d.sku || '').trim()) falta.push('SKU');
   if (!String(d.titulo || '').trim()) falta.push('título');
   if ((d.titulo || '').length > 200) falta.push('título com mais de 200 caracteres');
@@ -3204,6 +3278,7 @@ document.addEventListener('change', async (ev) => {
   if (el.id === 'busca-an') { window.__BUSCA = el.value; rotear(); }
   if (el.id === 'sel-mes') { window.__MES = el.value; rotear(); }
   if (el.name === 'tipo' && el.form && el.form.id === 'fprod') { document.getElementById('fprod-comp-wrap').hidden = el.value !== 'kit'; atualizarCamposFiscaisKit(el.value === 'kit'); }
+  if (el.name === 'produto' && el.form && el.form.id === 'fanun') return aplicarProdutoAnuncio();
   if (el.form && el.form.id === 'fanun') atualizarPreviaAnuncio();
   if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
   if (el.id === 'massa-todos') document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked));
