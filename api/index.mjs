@@ -2997,7 +2997,7 @@ Responda só com o texto da resposta.`;
         length(coalesce(corpo->'description'->>'plain_text','')) descricao_tam, (corpo->'shipping'->>'free_shipping')::boolean frete_gratis,
         (select a->>'value_name' from jsonb_array_elements(corpo->'attributes') a where a->>'id'='BRAND') marca,
         (select a->>'value_name' from jsonb_array_elements(corpo->'attributes') a where a->>'id'='PART_NUMBER') part_number
-        from rascunhos r where dono_id = any($1::bigint[]) order by grupo, sku limit 2000`, [donos]);
+        from rascunhos r where dono_id = any($1::bigint[]) order by r.id desc limit 20000`, [donos]);
   },
   async 'POST /api/rascunhos/importar'(u, url, req) {
     // linhas lidas no navegador da planilha de carga do ML (mesmo arquivo do upload em massa); o corpo do anúncio é montado aqui
