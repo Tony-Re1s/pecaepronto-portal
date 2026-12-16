@@ -3191,6 +3191,10 @@ Responda só com o texto da resposta.`;
       // caminhos abaixo são leitura para descobrir se existe para vendedor local: 404 = não existe; 200/403 = existe e é permissão.
       clips: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/clips`,
       clips_marketplace: () => /^MLB\d{6,14}$/.test(item) && `/marketplace/items/${item}/clips`,
+      // desempate do 403 do clips_marketplace: este caminho é documentado, de leitura, e recebe user_id em vez de item CBT.
+      // Mesmo 403 ("At least one policy returned UNAUTHORIZED") = o portão é o namespace /marketplace inteiro.
+      // 200 ou 404 = o namespace responde e o 403 do Clips é do próprio recurso.
+      marketplace_usuario: () => `/marketplace/users/${loja}`,
       promocoes: () => `/seller-promotions/users/${loja}?app_version=v2`,
       mercado: () => { const t = String(b.termo || '').trim().slice(0, 80); return t.length >= 3 && `/sites/MLB/search?q=${encodeURIComponent(t)}&limit=50`; },
       reputacao: () => `/users/${loja}`,
