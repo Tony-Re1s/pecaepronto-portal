@@ -3536,7 +3536,12 @@ function desenharRaioX(alvo, it, visitas, local, aviso, refazer) {
     <div class="grade"><div class="kpi"><span>Visitas (total)</span><strong>${vis}</strong></div><div class="kpi"><span>Vendidos (12 meses)</span><strong>${n(vendidos)}</strong></div>
       <div class="kpi"><span>Conversão</span><strong>${visitas ? pct(vendidos / visitas) : '—'}</strong></div><div class="kpi"><span>Perguntas</span><strong>${n(local.perguntas?.total)}</strong><small>${n(local.perguntas?.abertas)} sem resposta</small></div>
       <div class="kpi"><span>Saúde</span><strong>${it.health != null ? Math.round(it.health * 100) + '%' : '—'}</strong></div></div>
-    <ul class="checklist">${checks.map(([ok, t]) => `<li class="${ok ? 'ok' : 'falta'}">${ok ? '✓' : '!'} ${esc(t)}</li>`).join('')}</ul>`;
+    <ul class="checklist">${checks.map(([ok, t]) => `<li class="${ok ? 'ok' : 'falta'}">${ok ? '✓' : '!'} ${esc(t)}</li>`).join('')}</ul>
+    <details class="bloco"><summary>Vídeos (Clips) deste anúncio</summary>
+      <div class="sub-titulo">Só leitura, não grava nada. A API de Clips só está documentada no Global Selling, para item CBT; aqui conferimos se ela responde para um anúncio MLB.</div>
+      <p><button class="btn" type="button" data-acao="clips-ler" data-id="${esc(it.id)}">Consultar vídeos</button></p>
+      <div id="rclips-a"></div><div id="rclips-b"></div>
+    </details>`;
 }
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-acao]'); if (!b) return;
@@ -3658,6 +3663,20 @@ document.addEventListener('click', async (ev) => {
     try {
       const r = await api('/api/consulta', { method: 'POST', body: JSON.stringify({ tipo: 'descricao_fila', loja: (/^\d+$/.test(lojaSel()) ? lojaSel() : '') || (EU?.lojas || [])[0]?.id, itens: ids }) });
       el.innerHTML = r.erro ? `<div class="aviso">${esc(r.erro)}</div>` : `<div class="sub-titulo">${n(r.enfileirados)} anúncio(s) na fila de leitura. A fila anda aos poucos: abra a tela de novo em alguns minutos para ver os números e clique de novo para os próximos 100.</div>`;
+    } finally { b.disabled = false; }
+  }
+  if (a === 'clips-ler') {
+    const item = b.dataset.id;
+    b.disabled = true;
+    try {
+      for (const [tipo, alvo, cam] of [['clips', 'rclips-a', `/items/${item}/clips`], ['clips_marketplace', 'rclips-b', `/marketplace/items/${item}/clips`]]) {
+        const el = document.getElementById(alvo); if (!el) continue;
+        el.innerHTML = `<div class="sub-titulo"><code>${esc(cam)}</code></div>`;
+        const d = await consultar(tipo, { item }, alvo);
+        // em resposta diferente de 200 o próprio consultar() escreve o aviso com o código do ML no alvo
+        if (d) el.innerHTML = `<div class="sub-titulo"><code>${esc(cam)}</code> respondeu 200:</div><pre style="white-space:pre-wrap">${esc(JSON.stringify(d, null, 2).slice(0, 3000))}</pre>`;
+        else el.insertAdjacentHTML('afterbegin', `<div class="sub-titulo"><code>${esc(cam)}</code></div>`);
+      }
     } finally { b.disabled = false; }
   }
   if (a === 'descricoes-exemplos') {

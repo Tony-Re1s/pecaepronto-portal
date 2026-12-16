@@ -3186,6 +3186,11 @@ Responda só com o texto da resposta.`;
       visitas: () => /^MLB\d{6,14}$/.test(item) && `/items/visits?ids=${item}&${janelaVisitas()}`,
       compat: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/compatibilities`,
       descricao: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/description`,
+      // vídeos (Clips) do anúncio. A API de Clips só está documentada no devsite do Global Selling, para item CBT
+      // (POST/GET/DELETE em /marketplace/items/{cbt_item_id}/clips). Nenhum exemplo da doc usa item MLB, então os dois
+      // caminhos abaixo são leitura para descobrir se existe para vendedor local: 404 = não existe; 200/403 = existe e é permissão.
+      clips: () => /^MLB\d{6,14}$/.test(item) && `/items/${item}/clips`,
+      clips_marketplace: () => /^MLB\d{6,14}$/.test(item) && `/marketplace/items/${item}/clips`,
       promocoes: () => `/seller-promotions/users/${loja}?app_version=v2`,
       mercado: () => { const t = String(b.termo || '').trim().slice(0, 80); return t.length >= 3 && `/sites/MLB/search?q=${encodeURIComponent(t)}&limit=50`; },
       reputacao: () => `/users/${loja}`,
