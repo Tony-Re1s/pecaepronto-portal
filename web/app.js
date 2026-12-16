@@ -1503,15 +1503,27 @@ const TELAS = {
       <label>Arquivo (.csv)<input type="file" name="arq" accept=".csv,.txt" required></label>
       <label class="linha"><input type="checkbox" name="trocar"> Trocar a compatibilidade dos anúncios que já têm (apaga a que o portal gravou e grava a do arquivo no lugar)</label>
       <button class="btn primario">Conferir e gravar</button><div id="mcompatlote"></div></form></div>` : ''}
-    <div class="bloco"><h2>Rascunhos (${n(l.length)})</h2>
+    ${(() => {
+      const conta = (f) => l.filter((r) => faseRasc(r) === f).length;
+      const lotes = [...new Set(l.map((r) => r.grupo || ''))].filter(Boolean).sort();
+      return `<div class="bloco"><h2>Rascunhos (${n(l.length)})</h2>
+      <div class="sub-titulo">A enviar são os que nunca foram ao Mercado Livre. Enviado quer dizer que o anúncio já foi criado — esses podem ser apagados daqui sem mexer no anúncio.</div>
+      <div class="filtros-linha"><label class="largo">Buscar <input id="filtro-rasc" class="filtro" placeholder="SKU, título ou lote…" autocomplete="off"></label>
+        <label>Situação <select id="rasc-fase"><option value="enviar">A enviar (${n(conta('enviar'))})</option><option value="">todas (${n(l.length)})</option><option value="fila">Na fila (${n(conta('fila'))})</option><option value="ok">Enviado (${n(conta('ok'))})</option><option value="erro">Com erro (${n(conta('erro'))})</option></select></label>
+        <label>Lote <select id="rasc-lote"><option value="">todos os lotes</option>${lotes.map((g) => `<option value="${esc(g)}">${esc(g)} (${n(l.filter((r) => r.grupo === g).length)})</option>`).join('')}</select></label></div>
       ${lojas.length ? `<div class="acoes"><select id="rasc-loja">${lojas.map((x) => `<option value="${esc(x.id)}">${esc(x.apelido)}</option>`).join('')}</select>
-      <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-reenviar">Tentar de novo (bloqueados ou com erro)</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> todos</label></div><div id="mrasc">${avisoFixo('__MRASC')}</div>` : ''}
-      <div class="tabela"><table><thead><tr><th></th><th>SKU</th><th>Título</th><th>Preço</th><th>Estoque</th><th>Ficha</th><th>Fotos</th><th>Origem</th><th>Situação</th></tr></thead><tbody>
-      ${l.map((r) => `<tr><td><input type="checkbox" class="rasc-sel" value="${esc(r.id)}" ${r.job_id ? `data-job="${esc(r.job_id)}"` : ''} ${r.job_status === 'ok' ? 'data-enviado="1"' : ''}></td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td>${n(r.estoque ?? 0)}</td>
+      <button class="btn primario" data-acao="rasc-enviar">Enviar selecionados para a fila</button> <button class="btn" data-acao="rasc-reenviar">Tentar de novo (bloqueados ou com erro)</button> <button class="btn" data-acao="rasc-apagar">Apagar selecionados</button> <label><input type="checkbox" id="rasc-todos"> marcar os visíveis</label> <span id="rasc-marcados" class="sub-titulo"></span></div><div id="mrasc">${avisoFixo('__MRASC')}</div>` : ''}
+      <div class="filtros-linha"><label>Mostrar <select id="rasc-tam"><option value="20">20 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="0">todos</option></select></label>
+        <span id="rasc-pag-status" class="sub-titulo"></span>
+        <button class="btn peq" type="button" data-acao="rasc-pag-ant">‹ Anterior</button>
+        <button class="btn peq" type="button" data-acao="rasc-pag-prox">Próxima ›</button></div>
+      <div class="tabela"><table id="tab-rasc"><thead><tr><th></th><th>SKU</th><th>Título</th><th>Preço</th><th>Estoque</th><th>Ficha</th><th>Fotos</th><th>Lote</th><th>Situação</th></tr></thead><tbody>
+      ${l.map((r) => `<tr data-busca="${esc(((r.sku || '') + ' ' + (r.titulo || '') + ' ' + (r.grupo || '')).toLowerCase())}" data-fase="${faseRasc(r)}" data-lote="${esc(r.grupo || '')}"><td><input type="checkbox" class="rasc-sel" value="${esc(r.id)}" ${r.job_id ? `data-job="${esc(r.job_id)}"` : ''} ${r.job_status === 'ok' ? 'data-enviado="1"' : ''}></td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td>${n(r.estoque ?? 0)}</td>
         <td><small>${esc(r.marca || 'sem marca')} · peça ${esc(r.part_number || '—')}<br>${r.tipo === 'gold_pro' ? 'Premium' : 'Clássico'} · ${r.frete_gratis ? 'frete grátis' : 'frete pago'} · ${r.descricao_tam ? 'com descrição' : 'sem descrição'}</small></td>
         <td>${/^https:\/\//.test(r.capa_url || '') ? `<img src="${esc(r.capa_url)}" alt="capa" loading="lazy" style="width:56px;height:56px;object-fit:cover;border-radius:8px;display:block">` : ''}<small>${n(r.fotos || 0)} foto(s)</small></td><td><small>${esc(r.grupo)}</small></td>
         <td>${r.job_status ? pillStatus(r.job_status) : `<span class="pill">${esc(r.situacao)}</span>`}${r.job_erro ? `<br><small>Resposta do ML: ${esc(r.job_erro)}</small>` : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum rascunho. Importe a planilha de carga.</td></tr>'}
     </tbody></table></div></div>`;
+    })()}`;
   },
   async massa() {
     const l = (await api('/api/anuncios')).itens || [];
@@ -3179,6 +3191,52 @@ function filtrarTabela() {
   });
   paginarAnuncios(); // a paginação decide quais linhas filtradas aparecem nesta página
 }
+// Em que ponto da vida o rascunho está: nunca enviado, esperando na fila, criado no ML, ou parado com erro.
+function faseRasc(r) {
+  if (!r.job_id) return 'enviar';
+  if (r.job_status === 'ok') return 'ok';
+  if (r.job_status === 'erro' || r.job_status === 'bloqueado') return 'erro';
+  return 'fila';
+}
+function filtrarRascunhos() {
+  const t = (document.getElementById('filtro-rasc')?.value || '').toLowerCase().trim();
+  const f = document.getElementById('rasc-fase')?.value ?? 'enviar';
+  const g = document.getElementById('rasc-lote')?.value || '';
+  document.querySelectorAll('#tab-rasc tbody tr[data-busca]').forEach((tr) => {
+    const fora = (t && !tr.dataset.busca.includes(t)) || (f && tr.dataset.fase !== f) || (g && tr.dataset.lote !== g);
+    tr.dataset.filtrado = fora ? '1' : '';
+    // o que sai do filtro não pode seguir marcado: senão você enviaria coisa que não está vendo
+    if (fora) { const c = tr.querySelector('.rasc-sel'); if (c) c.checked = false; }
+    tr.hidden = !!fora;
+  });
+  const td = document.getElementById('rasc-todos'); if (td) td.checked = false;
+  window.__RASC_PAG = 1;
+  paginarRascunhos();
+}
+function paginarRascunhos() {
+  const linhas = [...document.querySelectorAll('#tab-rasc tbody tr[data-busca]')];
+  if (!linhas.length || !document.getElementById('rasc-pag-status')) return;
+  const visiveis = linhas.filter((tr) => tr.dataset.filtrado !== '1');
+  const tam = Number(window.__RASC_TAM ?? 20);
+  const total = visiveis.length;
+  const paginas = tam > 0 ? Math.max(1, Math.ceil(total / tam)) : 1;
+  if (!window.__RASC_PAG || window.__RASC_PAG > paginas) window.__RASC_PAG = 1;
+  const pag = window.__RASC_PAG;
+  const ini = tam > 0 ? (pag - 1) * tam : 0, fim = tam > 0 ? ini + tam : total;
+  visiveis.forEach((tr, i) => { tr.hidden = i < ini || i >= fim; });
+  linhas.filter((tr) => tr.dataset.filtrado === '1').forEach((tr) => (tr.hidden = true));
+  const st = document.getElementById('rasc-pag-status');
+  if (st) st.textContent = total ? `${ini + 1}–${Math.min(fim, total)} de ${total}` : '0 de 0';
+  const ant = document.querySelector('[data-acao="rasc-pag-ant"]'), prox = document.querySelector('[data-acao="rasc-pag-prox"]');
+  if (ant) ant.disabled = pag <= 1;
+  if (prox) prox.disabled = tam <= 0 || pag >= paginas;
+  contarMarcadosRasc();
+}
+function contarMarcadosRasc() {
+  const el = document.getElementById('rasc-marcados'); if (!el) return;
+  const m = document.querySelectorAll('#tab-rasc tbody .rasc-sel:checked').length;
+  el.textContent = m ? `${m} marcado(s)` : '';
+}
 // Paginação da tabela de anúncios, igual à de produtos: só mostra a página escolhida do que passou no filtro.
 function paginarAnuncios() {
   const linhas = [...document.querySelectorAll('#tab-anun tbody tr[data-busca]')];
@@ -3265,6 +3323,8 @@ async function lerPlanilhaProdutos(arq) {
 }
 
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun') filtrarTabela(); });
+document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-rasc') filtrarRascunhos(); });
+document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('rasc-sel')) contarMarcadosRasc(); });
 function filtrarProdutos() {
   const g = (id) => document.getElementById(id)?.value || '';
   const t = g('filtro-prod').toLowerCase().trim(), fo = g('pf-forn'), si = g('pf-sit'), pr = g('pf-prop'), au = g('pf-auto'), an = g('pf-anun'), ca = g('pf-cad'), ve = g('pf-vend');
@@ -3302,7 +3362,10 @@ document.addEventListener('change', async (ev) => {
   if (el.form && el.form.id === 'fanun') atualizarPreviaAnuncio();
   if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
   if (el.id === 'massa-todos') document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked));
-  if (el.id === 'rasc-todos') document.querySelectorAll('.rasc-sel').forEach((c) => (c.checked = el.checked));
+  // marca só o que está na tela agora (filtro + página), nunca a lista inteira escondida
+  if (el.id === 'rasc-todos') { document.querySelectorAll('#tab-rasc tbody tr:not([hidden]) .rasc-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosRasc(); }
+  if (el.id === 'rasc-fase' || el.id === 'rasc-lote') filtrarRascunhos();
+  if (el.id === 'rasc-tam') { window.__RASC_TAM = Number(el.value); window.__RASC_PAG = 1; paginarRascunhos(); }
   if (el.classList.contains('ed-custo')) { const r = await api('/api/produtos', { method: 'POST', body: JSON.stringify({ codigo: el.dataset.cod, custo: el.value }) }); msg('mprod', r.erro || 'Custo salvo.', !r.erro); }
   if (el.classList.contains('ed-fiscal')) { const r = await api('/api/produtos', { method: 'POST', body: JSON.stringify({ codigo: el.dataset.cod, [el.dataset.campo]: el.value }) }); msg('mfiscal', r.erro || 'Salvo.', !r.erro); }
   if (el.classList.contains('sit-capa')) { const r = await api('/api/capas', { method: 'POST', body: JSON.stringify({ capa: el.dataset.capa, situacao: el.value }) }); if (r.erro) alert(r.erro); }
@@ -3605,6 +3668,8 @@ document.addEventListener('click', async (ev) => {
   if (a === 'anun-modal-fechar' || (a === 'anun-modal-fundo' && ev.target === b)) document.getElementById('modal-anun').hidden = true;
   if (a === 'prod-pag-ant') { window.__PROD_PAG = Math.max(1, (window.__PROD_PAG || 1) - 1); paginarProdutos(); }
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
+  if (a === 'rasc-pag-ant') { window.__RASC_PAG = Math.max(1, (window.__RASC_PAG || 1) - 1); paginarRascunhos(); }
+  if (a === 'rasc-pag-prox') { window.__RASC_PAG = (window.__RASC_PAG || 1) + 1; paginarRascunhos(); }
   if (a === 'anun-pag-ant') { window.__ANUN_PAG = Math.max(1, (window.__ANUN_PAG || 1) - 1); paginarAnuncios(); }
   if (a === 'anun-pag-prox') { window.__ANUN_PAG = (window.__ANUN_PAG || 1) + 1; paginarAnuncios(); }
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
@@ -3734,8 +3799,17 @@ document.addEventListener('click', async (ev) => {
       const r = await api('/api/fila/reenviar', { method: 'POST', body: JSON.stringify({ ids: jobs }) }); return fica(r.erro || `${r.reenviados} envio(s) de volta para a fila.`, !r.erro); }
     if (!novos.length) return msg('mrasc', 'Os marcados já foram enviados. Para os bloqueados, use "Tentar de novo".');
     if (!(await confirmarTela(`Enviar ${novos.length} anúncio(s) para a fila de criação? Cada um é criado no Mercado Livre e pausado em seguida.`, 'Enviar'))) return;
-    const r = await api('/api/rascunhos/enviar', { method: 'POST', body: JSON.stringify({ ids: novos, loja: document.getElementById('rasc-loja').value }) });
-    return fica(r.erro || `${r.enviados} anúncio(s) enviado(s). ${r.aviso}`, !r.erro && !r.travado); }
+    // a rota aceita 200 por chamada: manda em rodadas para não deixar o resto para trás sem aviso
+    const loja = document.getElementById('rasc-loja').value;
+    let enviados = 0, aviso = '', travado = false;
+    for (let i = 0; i < novos.length; i += 200) {
+      const lote = novos.slice(i, i + 200);
+      msg('mrasc', `Enviando ${i + 1}–${Math.min(i + 200, novos.length)} de ${novos.length}…`, true);
+      const r = await api('/api/rascunhos/enviar', { method: 'POST', body: JSON.stringify({ ids: lote, loja }) });
+      if (r.erro) return fica(enviados ? `${enviados} enviado(s) e então parou: ${r.erro}` : r.erro, false);
+      enviados += r.enviados || 0; aviso = r.aviso || aviso; travado = travado || !!r.travado;
+    }
+    return fica(`${enviados} anúncio(s) enviado(s). ${aviso}`, !travado); }
   if (a === 'fila-reenviar') { if (!(await confirmarTela('Tentar de novo este envio?', 'Tentar de novo'))) return;
     const r = await api('/api/fila/reenviar', { method: 'POST', body: JSON.stringify({ ids: [b.dataset.id] }) }); window.__MFILA = { t: r.erro || 'Envio de volta para a fila.', ok: !r.erro }; return rotear(); }
   if (a === 'loja-trava') { const liga = b.dataset.valor === '1', campo = b.dataset.campo, nome = b.dataset.nome;
@@ -3797,6 +3871,8 @@ async function rotear() {
     etiquetaHora(rota);
     if (rota === 'produtos') iniciarProdutos();
     if (rota === 'anuncios') { window.__ANUN_PAG = 1; const s = document.getElementById('af-tam'); if (s) s.value = String(window.__ANUN_TAM ?? 20); paginarAnuncios(); }
+    // a tela de rascunhos abre já filtrada em "A enviar", que é onde se trabalha
+    if (rota === 'cadastro') { window.__RASC_PAG = 1; const s = document.getElementById('rasc-tam'); if (s) s.value = String(window.__RASC_TAM ?? 20); filtrarRascunhos(); }
     if (rota === 'compat') cvMostrar();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
     if (rota === 'estoque') ajustarFormMov();
