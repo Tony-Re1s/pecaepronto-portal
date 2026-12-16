@@ -611,6 +611,25 @@ async function worker() {
         init.headers = { authorization: 'Bearer ' + t.access_token }; init.body = fd;
       }
     }
+    // Título no modelo User Products: o texto fica na FAMÍLIA, não no item. O portal guarda só o user_product_id, então
+    // a família é descoberta aqui — reaproveitando a leitura do "antes", sem chamada extra — e guardada em ml_itens.dados
+    // para que a próxima edição de título deste anúncio custe uma chamada só.
+    if (j.tipo === 'titulo_familia') {
+      let fam = null;
+      try { fam = antes ? (JSON.parse(antes).family_id ?? null) : null; } catch { fam = null; }
+      if (!fam) {
+        const up = (j.corpo || {}).user_product_id;
+        const g = up ? await fetch('https://api.mercadolibre.com/user-products/' + up, { headers: { authorization: 'Bearer ' + t.access_token } }) : null;
+        if (g && g.ok) { try { fam = (await g.json()).family_id ?? null; } catch { fam = null; } }
+      }
+      if (!fam) {
+        await sql`update ml_jobs set status='erro', resposta='não foi possível descobrir a família (family_id) deste anúncio', concluido_em=now() where id=${j.id}`;
+        erro++; continue;
+      }
+      await sql`update ml_itens set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('family_id', ${String(fam)}) where id=${j.referencia}`;
+      j.caminho = '/user-products-families/' + fam;
+      init.body = JSON.stringify({ family_name: (j.corpo || {}).family_name });
+    }
     const r = await fetch('https://api.mercadolibre.com' + j.caminho, init);
     // etiqueta: a resposta é um PDF binário; guarda no banco para reimprimir sem chamar o ML de novo
     let pdfBuf = null, txt;

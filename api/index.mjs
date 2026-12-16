@@ -3025,10 +3025,61 @@ Responda só com o texto da resposta.`;
     const { sku, titulo, preco, fotos, corpo } = m;
     const [ja] = await q('select job_id::text job_id from rascunhos where dono_id = any($1::bigint[]) and sku=$2', [donos, sku]);
     if (ja && ja.job_id) return { erro: `Já existe rascunho enviado para o SKU ${sku}. Para refazer, apague o rascunho antigo em Cadastro via API.` };
-    await q(`insert into rascunhos(dono_id, sku, titulo, preco, grupo, capa, situacao, dados, corpo) values($1,$2,$3,$4,'formulário',$5,'rascunho',$6::jsonb,$7::jsonb)
-        on conflict (dono_id, sku) do update set titulo=excluded.titulo, preco=excluded.preco, grupo=excluded.grupo, capa=excluded.capa, dados=excluded.dados, corpo=excluded.corpo, situacao='rascunho'`,
+    const [r] = await q(`insert into rascunhos(dono_id, sku, titulo, preco, grupo, capa, situacao, dados, corpo) values($1,$2,$3,$4,'formulário',$5,'rascunho',$6::jsonb,$7::jsonb)
+        on conflict (dono_id, sku) do update set titulo=excluded.titulo, preco=excluded.preco, grupo=excluded.grupo, capa=excluded.capa, dados=excluded.dados, corpo=excluded.corpo, situacao='rascunho'
+        returning id::text id`,
       [donos[0], sku, titulo, preco, sku, JSON.stringify({ fotos: fotos.length, frete: b.frete || null }), JSON.stringify(corpo)]);
-    return { ok: true, aviso: `Rascunho do SKU ${sku} ${ja ? 'atualizado' : 'criado'}. Nada foi enviado ao Mercado Livre: o envio é em Cadastro via API, no botão "Enviar selecionados".` };
+    return { ok: true, id: r.id, sku, aviso: `Rascunho do SKU ${sku} ${ja ? 'atualizado' : 'criado'}. Nada foi enviado ao Mercado Livre: o envio é em Cadastro via API, no botão "Enviar selecionados".` };
+  },
+  // Edição de um anúncio já criado: compara com o que o portal tem e enfileira só o que mudou — cada bloco é uma chamada.
+  // Preço, estoque e pausar/ativar vão juntos num PUT /items. Fotos e descrição só entram se foram preenchidas (em branco = não mexe).
+  // O título mora na família (modelo User Products): com o family_id já guardado é 1 chamada; sem ele o worker descobre a família.
+  async 'POST /api/anuncios/editar'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 5);
+    const id = String(b.id || '');
+    if (!/^MLB\d{6,14}$/.test(id)) return { erro: 'Anúncio inválido.' };
+    const [i] = await q(`select id, ml_user_id, titulo, preco, estoque, status, user_product_id, dados->>'family_id' family_id
+        from ml_itens where id=$1 and ml_user_id = any($2::bigint[])`, [id, ids]);
+    if (!i) return { erro: 'Anúncio não encontrado nesta conta.' };
+    const jobs = [], mudou = [];
+    const enfileirar = (tipo, metodo, caminho, corpo) => jobs.push([tipo, metodo, caminho, corpo]);
+
+    // preço, estoque e situação: um PUT só
+    const item = {};
+    const preco = numQtd(b.preco);
+    if (preco !== null && preco > 0 && Number(preco) !== Number(i.preco)) { item.price = preco; mudou.push(`preço ${i.preco} → ${preco}`); }
+    const estoque = b.estoque === '' || b.estoque === undefined || b.estoque === null ? null : Math.floor(numQtd(b.estoque) ?? NaN);
+    if (estoque !== null && Number.isFinite(estoque) && estoque >= 0 && estoque !== Number(i.estoque)) { item.available_quantity = estoque; mudou.push(`estoque ${i.estoque} → ${estoque}`); }
+    if ((b.situacao === 'active' || b.situacao === 'paused') && b.situacao !== i.status) { item.status = b.situacao; mudou.push(i.status + ' → ' + (b.situacao === 'active' ? 'ativo' : 'pausado')); }
+    if (Object.keys(item).length) enfileirar('editar_item', 'PUT', '/items/' + id, item);
+
+    // fotos: em branco não mexe; a primeira da lista é a capa
+    const fotos = String(b.fotos || '').split(/[,;\s]+/).filter((x) => /^https:\/\//.test(x)).slice(0, 12);
+    if (fotos.length) { enfileirar('fotos', 'PUT', '/items/' + id, { pictures: fotos.map((source) => ({ source })) }); mudou.push(`${fotos.length} foto(s)`); }
+
+    // descrição: em branco não mexe
+    const desc = String(b.descricao || '').trim();
+    if (desc) { enfileirar('descricao', 'POST', `/items/${id}/description?api_version=2`, { plain_text: desc.slice(0, 50000) }); mudou.push('descrição'); }
+
+    // título: PUT na família. Sem family_id guardado, o worker descobre a família antes de gravar (2 chamadas).
+    const titulo = String(b.titulo || '').trim().slice(0, 200);
+    if (titulo && titulo !== String(i.titulo || '')) {
+      if (i.family_id) enfileirar('titulo', 'PUT', '/user-products-families/' + i.family_id, { family_name: titulo });
+      else if (i.user_product_id) enfileirar('titulo_familia', 'PUT', '/user-products/' + i.user_product_id, { family_name: titulo, user_product_id: i.user_product_id });
+      else return { erro: 'Este anúncio não tem user product guardado, então o título não pode ser alterado por aqui. Sincronize o anúncio e tente de novo.' };
+      mudou.push('título');
+    }
+
+    if (!jobs.length) return { erro: 'Nada mudou — nenhuma chamada foi feita ao Mercado Livre.' };
+    for (const [tipo, metodo, caminho, corpo] of jobs) {
+      await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id)
+          values($1,$2,$3,$4,$5::jsonb,'pendente',$6,$7)`, [tipo, id, metodo, caminho, JSON.stringify(corpo), i.ml_user_id, u.uid]);
+    }
+    const falta = await travasDesligadas([String(i.ml_user_id)]);
+    return { ok: true, enfileirados: jobs.length, mudou,
+      aviso: (falta ? 'Guardado na fila, mas nada é gravado no Mercado Livre agora: ' + falta + ' Depois de ligar, use "Tentar de novo" em Fila e histórico.' : 'Na fila: ')
+        + (falta ? '' : `${jobs.length} alteração(ões) sendo gravadas — ${mudou.join(', ')}.`) };
   },
   async 'POST /api/rascunhos/apagar'(u, url, req) {
     const b = await req.json().catch(() => ({}));
@@ -3049,14 +3100,17 @@ Responda só com o texto da resposta.`;
     if ((await nivelLoja(u.uid, loja)) < 5) return { erro: 'Só o dono/sócio da loja envia cadastro.' };
     const sel = Array.isArray(b.ids) ? b.ids.slice(0, 200) : [];
     const rs = await q(`select * from rascunhos where id = any($1::bigint[]) and dono_id = any($2::bigint[]) and job_id is null`, [sel, donos]);
+    // escolha de quem envia: nasce pausado (padrão, 2 chamadas: cria e pausa) ou nasce ativo (1 chamada, fica no ar)
+    const tipoCriar = b.situacao === 'ativo' ? 'criar_ativo' : 'criar_pausado';
     let n = 0;
     for (const r of rs) {
       if (!r.corpo) continue;
-      const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('criar_pausado',$1,'POST','/items',$2::jsonb,'pendente',$3,$4) returning id`, [r.sku, JSON.stringify(r.corpo), loja, u.uid]);
+      const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values($5,$1,'POST','/items',$2::jsonb,'pendente',$3,$4) returning id`, [r.sku, JSON.stringify(r.corpo), loja, u.uid, tipoCriar]);
       await q(`update rascunhos set job_id=$1, situacao='na fila' where id=$2`, [j.id, r.id]); n++;
     }
     const falta = await travasDesligadas([loja]);
-    return { ok: true, enviados: n, travado: !!falta, aviso: falta ? 'Guardado na fila, mas nada é criado no Mercado Livre agora: ' + falta + ' Depois de ligar, use "Tentar de novo" em Fila e histórico.' : 'Na fila: cada anúncio é criado e pausado em seguida.' };
+    return { ok: true, enviados: n, travado: !!falta, aviso: falta ? 'Guardado na fila, mas nada é criado no Mercado Livre agora: ' + falta + ' Depois de ligar, use "Tentar de novo" em Fila e histórico.'
+      : tipoCriar === 'criar_ativo' ? 'Na fila: cada anúncio é criado e fica ATIVO no Mercado Livre.' : 'Na fila: cada anúncio é criado e pausado em seguida.' };
   },
   // infrações e qualidade: o que o portal deduz do anúncio + o que o próprio ML informa (moderação com motivo e correção, infrações, /performance)
   async 'GET /api/qualidade'(u) {
@@ -3317,7 +3371,7 @@ Responda só com o texto da resposta.`;
     if (!mapa.size) return { erro: 'Nenhuma linha válida. Formato: SKU;MLB111,MLB222 (uma linha por anúncio).' };
     const skus = [...mapa.keys()];
     const criados = await q(`select distinct on (referencia) referencia sku, substring(resposta from '"id":"(MLB[0-9]+)"') item, substring(resposta from '"user_product_id":"(MLBU[0-9]+)"') up, coalesce(substring(resposta from '"category_id":"(MLB[0-9]+)"'),'MLB191717') cat
-      from ml_jobs where tipo='criar_pausado' and status='ok' and ml_user_id=$1 and referencia = any($2::text[]) order by referencia, id desc`, [loja, skus]);
+      from ml_jobs where tipo in ('criar_pausado','criar_ativo') and status='ok' and ml_user_id=$1 and referencia = any($2::text[]) order by referencia, id desc`, [loja, skus]);
     const validos = criados.filter((x) => x.item && x.up);
     const trocar = !!b.trocar;
     const jaTem = new Set((await q(`select distinct referencia r from ml_jobs where tipo='compat_aplicar' and status in ('ok','pendente','executando') and ml_user_id=$1 and referencia = any($2::text[])`, [loja, validos.map((x) => x.item)])).map((x) => x.r));
@@ -3361,7 +3415,7 @@ Responda só com o texto da resposta.`;
         where l.ml_user_id::text=$1 and a.usuario_id=$2 and a.papel='dono' and l.desconectada_em is null`, [loja, u.uid]);
     if (!lj) return { erro: 'Escolha uma loja da qual você é dono.' };
     // o que o próprio portal criou continua na lista; o resto é a cópia velha
-    const criados = `select substring(j.resposta from '"id":"(MLB[0-9]+)"') from ml_jobs j where j.tipo='criar_pausado' and j.status='ok' and j.ml_user_id=$1`;
+    const criados = `select substring(j.resposta from '"id":"(MLB[0-9]+)"') from ml_jobs j where j.tipo in ('criar_pausado','criar_ativo') and j.status='ok' and j.ml_user_id=$1`;
     const [c] = await q(`select count(*)::int total, count(*) filter (where id not in (${criados}))::int apagar from ml_itens where ml_user_id=$1`, [lj.id]);
     if (b.simular) return { ok: true, simulado: true, loja: lj.apelido, total: c.total, apagar: c.apagar, ficam: c.total - c.apagar };
     if (String(b.confirma || '') !== lj.apelido) return { erro: 'Confirmação da loja não confere.' };
@@ -3386,7 +3440,7 @@ Responda só com o texto da resposta.`;
     const linhas = await q(`select distinct on (r.sku) r.sku, r.titulo,
         (select a->>'value_name' from jsonb_array_elements(r.corpo->'attributes') a where a->>'id'='PART_NUMBER' limit 1) codigo
       from rascunhos r join ml_jobs j on j.id=r.job_id
-      where j.tipo='criar_pausado' and j.status='ok' and j.ml_user_id=$1 order by r.sku, r.id desc`, [loja]);
+      where j.tipo in ('criar_pausado','criar_ativo') and j.status='ok' and j.ml_user_id=$1 order by r.sku, r.id desc`, [loja]);
     if (!linhas.length) return { erro: 'Nenhum anúncio criado por este portal nesta loja.' };
     const cods = [...new Set(linhas.map((x) => x.codigo).filter(Boolean))];
     const prods = cods.length ? await q(`select codigo, custo, ncm, csosn, cest from produtos where codigo = any($1::text[])`, ['{' + cods.join(',') + '}']) : [];
