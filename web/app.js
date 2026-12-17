@@ -1527,8 +1527,10 @@ const TELAS = {
     })()}`;
   },
   async massa() {
-    const l = (await api('/api/anuncios')).itens || [];
+    const [r, lotes] = await Promise.all([api('/api/anuncios'), api('/api/massa/lotes')]);
+    const l = r.itens || [];
     window.__ANUN = l;
+    window.__LOTES = Array.isArray(lotes) ? lotes : [];
     return `<div><h1>Edição em massa</h1><div class="sub-titulo">Escolha os anúncios e a ação. Cada alteração vira um item na fila, com “antes” guardado para desfazer. Nada muda no ML com a trava de escrita desligada.</div></div>
     <div class="bloco"><form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="margem">Preço: margem (lucro) fixa em %</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
       <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label><button class="btn primario">Colocar na fila</button><div id="mmassa"></div>
@@ -1542,7 +1544,8 @@ const TELAS = {
       <div class="sub-titulo">“Marcar os visíveis” marca só as linhas desta página, já filtradas. Cada envio à fila leva no máximo ${MASSA_MAX} anúncios, então para o catálogo inteiro vá por páginas.</div>
       <div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>30 dias · atualizado em</small></th><th>Status</th></tr></thead><tbody>
       ${l.map((i) => linhaAnuncio(i, true)).join('') || `<tr><td colspan="13" class="vazio">Nenhum anúncio. ${semDados()}</td></tr>`}
-    </tbody></table></div></div>`;
+    </tbody></table></div></div>
+    ${blocoLotes(window.__LOTES)}`;
   },
   async compat() {
     const l = await api('/api/compat');
@@ -3213,6 +3216,54 @@ async function consultar(tipo, extra, alvo) {
   if (el) el.innerHTML = '<div class="aviso">A fila está ocupada. Tente de novo em alguns minutos.</div>';
   return null;
 }
+// Histórico da edição em massa: um lote por envio, com o valor anterior guardado para desfazer.
+const ACAO_NOME = { margem: 'Margem fixa', preco_pct: 'Preço em %', preco: 'Preço fixo', estoque: 'Estoque fixo', pausar: 'Pausar', ativar: 'Ativar', desfazer: 'Desfazer' };
+function rotuloLote(l) {
+  const p = l.parametros || {}, nome = ACAO_NOME[l.acao] || l.acao;
+  if (l.acao === 'margem') return `${nome} ${String(p.margem).replace('.', ',')}%`;
+  if (l.acao === 'preco_pct') return `${nome} ${Number(p.valor) > 0 ? '+' : ''}${String(p.valor).replace('.', ',')}%`;
+  if (l.acao === 'preco') return `${nome} ${brl(p.valor)}`;
+  if (l.acao === 'estoque') return `${nome} ${n(p.valor)}`;
+  if (l.acao === 'desfazer') return `${nome} do lote ${esc(String(p.lote || ''))}`;
+  return nome;
+}
+function resultadoLote(l) {
+  const partes = [];
+  if (l.ok) partes.push(`<span class="pill ok">${n(l.ok)} aceitos</span>`);
+  if (l.fila) partes.push(`<span class="pill">${n(l.fila)} na fila</span>`);
+  if (l.bloqueado) partes.push(`<span class="pill alerta">${n(l.bloqueado)} bloqueados</span>`);
+  if (l.erro) partes.push(`<span class="pill erro">${n(l.erro)} com erro</span>`);
+  if (l.desfeito_em) partes.push(`<br><small class="suave">desfeito em ${dt(l.desfeito_em)}</small>`);
+  return partes.join(' ') || '<span class="suave">sem itens</span>';
+}
+// só dá para desfazer o que o ML aceitou ou o que ainda está na fila; lote já desfeito não repete
+const podeDesfazer = (l) => !l.desfeito_em && (l.ok > 0 || l.fila > 0 || l.bloqueado > 0);
+function blocoLotes(ls) {
+  ls = Array.isArray(ls) ? ls : [];
+  return `<div class="bloco"><h2>Já enviado ao Mercado Livre</h2>
+    <div class="sub-titulo">Cada envio vira um lote, com o valor que cada anúncio tinha antes. Desfazer devolve os anúncios ao valor anterior, pela mesma fila e sob as mesmas travas de escrita.</div>
+    <div class="tabela"><table id="tab-lotes" class="sem-ordem"><thead><tr><th>Quando</th><th>Ação</th><th>Anúncios</th><th>Quem</th><th>Resultado no ML</th><th></th></tr></thead><tbody>
+    ${ls.map((l) => `<tr><td>${dt(l.criado_em)}</td><td><b>${rotuloLote(l)}</b></td><td>${n(l.itens)}</td><td><small>${esc(l.quem || '')}</small></td><td>${resultadoLote(l)}</td>
+      <td><button class="btn peq" type="button" data-acao="lote-ver" data-id="${esc(l.id)}">Ver itens</button>${podeDesfazer(l) ? ` <button class="btn peq" type="button" data-acao="lote-desfazer" data-id="${esc(l.id)}">Desfazer</button>` : ''}</td></tr>
+      <tr hidden id="lote-${esc(l.id)}"><td colspan="6" class="lote-itens"></td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma alteração em massa ainda. O que você mandar aparece aqui, com o antes e o depois.</td></tr>'}
+    </tbody></table></div><div id="mlote"></div></div>`;
+}
+// mostra o antes e o depois de cada anúncio do lote, seja preço, estoque ou status
+function valorLote(v) {
+  if (!v || typeof v !== 'object') return '—';
+  if (v.price !== undefined) return brl(v.price);
+  if (v.available_quantity !== undefined) return n(v.available_quantity);
+  if (v.status !== undefined) return esc(v.status === 'paused' ? 'pausado' : v.status === 'active' ? 'ativo' : String(v.status));
+  return '—';
+}
+function tabelaItensLote(r) {
+  return `<table class="sem-ordem" style="margin:4px 0"><thead><tr><th>Anúncio</th><th>SKU</th><th>Antes</th><th>Depois</th><th>Resposta do ML</th></tr></thead><tbody>
+    ${(r.itens || []).slice(0, 300).map((i) => `<tr><td><small>${esc(i.titulo || i.id)}</small><br><small class="suave">${esc(i.id)}</small></td><td><small>${esc(i.sku || '')}</small></td>
+      <td>${valorLote(i.antes)}</td><td><b>${valorLote(i.depois)}</b></td>
+      <td>${i.status === 'ok' ? `<span class="pill ok">${i.http_status || 200}</span>` : i.status === 'erro' ? `<span class="pill erro">${i.http_status || 'erro'}</span>` : `<span class="pill">${esc(i.status)}</span>`}
+        ${i.concluido_em ? `<small class="suave">${dt(i.concluido_em)}</small>` : ''}${i.status === 'erro' && i.resposta ? `<br><small class="suave">${esc(i.resposta)}</small>` : ''}</td></tr>`).join('')}
+    </tbody></table>${(r.itens || []).length > 300 ? `<small class="suave">Mostrando 300 de ${n(r.itens.length)}.</small>` : ''}`;
+}
 function filtrarTabela() {
   const t = (document.getElementById('filtro-anun')?.value || document.getElementById('filtro-prod')?.value || '').toLowerCase().trim();
   const st = document.getElementById('filtro-st')?.value || '';
@@ -3725,6 +3776,26 @@ document.addEventListener('click', async (ev) => {
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
   if (a === 'rasc-pag-ant') { window.__RASC_PAG = Math.max(1, (window.__RASC_PAG || 1) - 1); paginarRascunhos(); }
   if (a === 'rasc-pag-prox') { window.__RASC_PAG = (window.__RASC_PAG || 1) + 1; paginarRascunhos(); }
+  if (a === 'lote-ver') {
+    const linha = document.getElementById('lote-' + b.dataset.id); if (!linha) return;
+    if (!linha.hidden) { linha.hidden = true; b.textContent = 'Ver itens'; return; }
+    const cel = linha.querySelector('.lote-itens');
+    cel.innerHTML = '<small class="suave">Carregando…</small>'; linha.hidden = false; b.textContent = 'Esconder itens';
+    const r = await api('/api/massa/lote?id=' + encodeURIComponent(b.dataset.id));
+    cel.innerHTML = r.erro ? `<div class="aviso erro">${esc(r.erro)}</div>` : tabelaItensLote(r);
+  }
+  if (a === 'lote-desfazer') {
+    const l = (window.__LOTES || []).find((x) => String(x.id) === String(b.dataset.id)) || {};
+    const parado = Number(l.fila || 0) + Number(l.bloqueado || 0);
+    if (!(await confirmarTela(`Desfazer o lote de ${dt(l.criado_em)} (${rotuloLote(l)})?\n\n`
+      + `${n(l.ok || 0)} anúncio(s) já aceitos pelo Mercado Livre voltam ao valor que tinham antes — isso vira ${n(l.ok || 0)} item(ns) na fila.`
+      + (parado ? `\n${n(parado)} que ainda não saíram são cancelados, em vez de voltar.` : '')
+      + '\n\nO desfazer também fica no histórico.'))) return;
+    const r = await api('/api/massa/desfazer', { method: 'POST', body: JSON.stringify({ lote: b.dataset.id }) });
+    if (r.erro) return msg('mlote', r.erro);
+    msg('mlote', `${r.aviso} ${n(r.voltando)} voltando ao valor anterior${r.cancelados ? `, ${n(r.cancelados)} cancelados na fila` : ''}.`, true);
+    rotear();
+  }
   if (a === 'anun-pag-ant') { window.__ANUN_PAG = Math.max(1, (window.__ANUN_PAG || 1) - 1); paginarAnuncios(); }
   if (a === 'anun-pag-prox') { window.__ANUN_PAG = (window.__ANUN_PAG || 1) + 1; paginarAnuncios(); }
   if (a === 'apagar-resp' && confirm('Apagar esta resposta-modelo?')) { await api('/api/respostas', { method: 'POST', body: JSON.stringify({ id: b.dataset.id, apagar: true }) }); rotear(); }
