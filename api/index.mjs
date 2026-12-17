@@ -3144,6 +3144,7 @@ Responda só com o texto da resposta.`;
       const lote = await novoLote(u, 'margem', { margem: v }, aplicar.length, Number(aplicar[0].loja));
       for (const l of aplicar) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id) values('massa_margem', $1, 'PUT', '/items/' || $1, $2::jsonb, $3::jsonb, $4::bigint, 'pendente', $5, $6)`,
         [l.id, JSON.stringify({ price: l.preco_novo }), JSON.stringify({ price: Number(l.preco) }), lote, Number(l.loja), u.uid]);
+      await q(`delete from massa_cesto where usuario_id=$1 and item_id = any($2::text[])`, [u.uid, aplicar.map((l) => l.id)]);
       return { ok: true, jobs: aplicar.length, lote, fora: linhas.filter((l) => l.erro).length,
         aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
     }
@@ -3162,7 +3163,51 @@ Responda só com o texto da resposta.`;
     const lote = await novoLote(u, acao, { valor: v }, jobs.length, itens[0].ml_user_id);
     for (const [id, ml, corpo, antes] of jobs) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id) values('massa_' || $1, $2, 'PUT', '/items/' || $2, $3::jsonb, $4::jsonb, $5::bigint, 'pendente', $6, $7)`,
       [acao, id, JSON.stringify(corpo), JSON.stringify(antes), lote, ml, u.uid]);
+    await q(`delete from massa_cesto where usuario_id=$1 and item_id = any($2::text[])`, [u.uid, jobs.map(([id]) => id)]);
     return { ok: true, jobs: jobs.length, lote, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
+  },
+  async 'GET /api/massa/cesto'(u) {
+    // etapa 2: os anúncios que o usuário juntou para mudar. Fica guardado por pessoa e sobrevive a fechar a tela.
+    const ids = await idsNivel(u, 3);
+    if (!ids.length) return { itens: [] };
+    const itens = await q(`select c.item_id id, c.criado_em, c.ml_user_id::text loja, i.titulo, i.sku, i.preco, i.estoque, i.status, i.tipo_anuncio
+      from massa_cesto c left join ml_itens i on i.id=c.item_id
+      where c.usuario_id=$1 and c.ml_user_id = any($2::bigint[]) order by c.criado_em desc, c.item_id limit 2000`, [u.uid, ids]);
+    return { itens };
+  },
+  async 'POST /api/massa/cesto'(u, url, req) {
+    // acao: juntar (adiciona), tirar (remove os informados) ou limpar (esvazia)
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 3);
+    if (!ids.length) return { erro: 'Sem acesso para editar em massa.' };
+    if (b.acao === 'limpar') {
+      const r = await q(`delete from massa_cesto where usuario_id=$1 and ml_user_id = any($2::bigint[]) returning item_id`, [u.uid, ids]);
+      return { ok: true, tirados: r.length, total: 0 };
+    }
+    const alvo = Array.isArray(b.itens) ? [...new Set(b.itens.map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)))].slice(0, 2000) : [];
+    if (!alvo.length) return { erro: 'Escolha os anúncios.' };
+    if (b.acao === 'tirar') {
+      const r = await q(`delete from massa_cesto where usuario_id=$1 and item_id = any($2::text[]) returning item_id`, [u.uid, alvo]);
+      const [t] = await q(`select count(*)::int total from massa_cesto where usuario_id=$1`, [u.uid]);
+      return { ok: true, tirados: r.length, total: t.total };
+    }
+    // só entra anúncio de loja que o usuário pode editar
+    const validos = await q(`select id, ml_user_id from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [alvo, ids]);
+    if (!validos.length) return { erro: 'Nenhum dos anúncios escolhidos está nas suas lojas.' };
+    for (const v of validos) await q(`insert into massa_cesto(usuario_id, ml_user_id, item_id) values($1,$2,$3) on conflict (usuario_id, item_id) do nothing`, [u.uid, v.ml_user_id, v.id]);
+    const [t] = await q(`select count(*)::int total from massa_cesto where usuario_id=$1`, [u.uid]);
+    return { ok: true, juntados: validos.length, fora: alvo.length - validos.length, total: t.total };
+  },
+  async 'GET /api/massa/fila'(u) {
+    // etapa 3: o que saiu do cesto e está esperando o Mercado Livre
+    const ids = await idsNivel(u, 3);
+    if (!ids.length) return { itens: [] };
+    const itens = await q(`select j.id::text id, j.criado_em, j.referencia item, j.tipo, j.corpo depois, j.antes, j.status, j.tentativas, j.tentar_apos, j.lote::text lote,
+        (select titulo from ml_itens i where i.id=j.referencia) titulo, (select sku from ml_itens i where i.id=j.referencia) sku
+      from ml_jobs j where j.tipo like 'massa_%' and j.status in ('pendente','executando','bloqueado') and j.ml_user_id = any($1::bigint[])
+      order by j.id limit 1000`, [ids]);
+    const [c] = await q(`select count(*)::int total from ml_jobs where tipo like 'massa_%' and status in ('pendente','executando','bloqueado') and ml_user_id = any($1::bigint[])`, [ids]);
+    return { itens, total: c.total, escrita: (await cfg('fila_escrita_ativa')) === 'sim' };
   },
   async 'GET /api/massa/lotes'(u) {
     // histórico da edição em massa: um lote por envio, com o que o ML respondeu em cada item
