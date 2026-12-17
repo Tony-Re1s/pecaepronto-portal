@@ -874,6 +874,36 @@ function decomporPreco(preco, tipo, info, R) {
   return { tarifa_pct: pct, tarifa, frete: frete == null ? null : r2(frete), frete_regra: regra, embalagem: R.embalagem, custo, codigo: info ? info.codigo : null, peso: info ? info.peso : null,
     custo_total: lucro == null ? null : r2(tarifa + frete + R.embalagem + custo), liquido, margem: lucro, margem_pct: lucro == null || !preco ? null : Math.round((lucro / preco) * 1000) / 10 };
 }
+// Inverte decomporPreco: da margem desejada (% sobre o preço de venda, que é como o portal calcula margem em todas as
+// telas) para o preço. preço = (custo + frete + embalagem) / (1 − tarifa% − margem%). O frete depende da faixa de preço,
+// então itera até parar de mudar; no fim confere a margem que o preço realmente entrega e, se não fechar, devolve erro
+// em vez de um preço que não dá a margem pedida. Arredonda para cima, para a margem nunca sair abaixo da pedida.
+function precoParaMargem(tipo, info, R, margemPct) {
+  if (!info || info.custo == null) return { erro: 'produto sem custo cadastrado' };
+  const m = Number(margemPct), pct = tipo === 'gold_pro' ? R.premium_pct : R.classico_pct;
+  const div = 1 - (pct + m) / 100;
+  if (!(div > 0.01)) return { erro: `margem de ${m}% não cabe na tarifa de ${pct}% deste tipo de anúncio` };
+  const precoCom = (frete) => Math.ceil(((Number(info.custo) + frete + R.embalagem) / div) * 100) / 100;
+  let preco = precoCom(R.frete_ate_79);
+  for (let k = 0; k < 8; k++) {
+    const d = decomporPreco(preco, tipo, info, R);
+    if (d.frete == null) return { erro: d.frete_regra };
+    const novo = precoCom(d.frete);
+    if (Math.abs(novo - preco) < 0.01) { preco = novo; break; }
+    preco = novo;
+  }
+  const conf = decomporPreco(preco, tipo, info, R);
+  if (conf.margem_pct == null) return { erro: conf.frete_regra };
+  // na virada dos R$ 79 o frete muda de regra e o cálculo pode oscilar: tenta a faixa de cima antes de desistir
+  if (conf.margem_pct + 0.05 < m) {
+    const faixa = R.tabela_peso.filter(([kg]) => Number(info.peso || 0) >= kg).pop();
+    const acima = precoCom(faixa[1] + R.adicional_200);
+    const c2 = decomporPreco(acima, tipo, info, R);
+    if (c2.margem_pct != null && c2.margem_pct + 0.05 >= m) return { preco: acima, margem_pct: c2.margem_pct };
+    return { erro: `não fecha ${m}% neste anúncio (o melhor que dá é ${conf.margem_pct}%)` };
+  }
+  return { preco, margem_pct: conf.margem_pct };
+}
 // frete médio pago pelo vendedor nos últimos 60 dias (se ainda não houver dado, usa o parâmetro)
 async function estimativaFrete(ids) {
   const [r] = await q(`select round(avg(frete_vendedor),2) m, count(*)::int n from ml_pedidos where ml_user_id = any($1::bigint[]) and frete_vendedor > 0 and criado > now() - interval '60 days'`, [ids || []]);
@@ -3064,9 +3094,37 @@ Responda só com o texto da resposta.`;
     const ids = await idsNivel(u, 3);
     const alvo = Array.isArray(b.itens) ? b.itens.filter((x) => /^MLB\d{6,14}$/.test(x)).slice(0, 500) : [];
     if (!alvo.length) return { erro: 'Escolha os anúncios.' };
-    const itens = await q(`select id, ml_user_id, preco, estoque from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [alvo, ids]);
     const acao = b.acao, v = numQtd(b.valor);
     const jobs = [];
+    // Margem fixa: o preço é calculado por anúncio, a partir do custo do produto, do frete da faixa, da embalagem e da
+    // tarifa do tipo do anúncio. Com previa=true nada entra na fila: devolve antes/depois para conferir na tela.
+    if (acao === 'margem') {
+      if (v === null || !(v > 0) || v > 90) return { erro: 'Informe a margem desejada em % (maior que 0 e até 90).' };
+      const im = await q(`select i.id, i.ml_user_id, i.preco, i.titulo, i.sku, i.tipo_anuncio, l.dono_id
+          from ml_itens i join lojas l on l.ml_user_id=i.ml_user_id where i.id = any($1::text[]) and i.ml_user_id = any($2::bigint[])`, [alvo, ids]);
+      if (!im.length) return { erro: 'Escolha os anúncios.' };
+      const R = await regrasPreco();
+      const info = await custoPorSku(im.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })), true);
+      const fr = await q(`select x->>'id' item, round(avg(p.frete_vendedor),2) m, count(*)::int n from ml_pedidos p, jsonb_array_elements(p.itens) x
+          where p.ml_user_id = any($1::bigint[]) and p.status<>'cancelled' and p.frete_vendedor is not null and p.criado > now() - interval '120 days' group by 1`, [ids]);
+      const freteReal = Object.fromEntries(fr.map((f) => [f.item, f]));
+      const linhas = im.map((i) => {
+        const base = info[i.dono_id + '|' + limpaSku(i.sku)], f = freteReal[i.id];
+        const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
+        const antes = decomporPreco(i.preco, i.tipo_anuncio, inf, R);
+        const novo = precoParaMargem(i.tipo_anuncio, inf, R, v);
+        return { id: i.id, titulo: i.titulo, loja: String(i.ml_user_id), tipo: i.tipo_anuncio, custo: inf ? inf.custo : null,
+          preco: Number(i.preco), margem_pct: antes.margem_pct, preco_novo: novo.preco ?? null, margem_nova: novo.margem_pct ?? null, erro: novo.erro || null };
+      });
+      const aplicar = linhas.filter((l) => l.preco_novo != null && Math.abs(l.preco_novo - l.preco) >= 0.01);
+      if (b.previa) return { previa: true, margem: v, linhas, vao: aplicar.length, iguais: linhas.filter((l) => l.preco_novo != null && Math.abs(l.preco_novo - l.preco) < 0.01).length, fora: linhas.filter((l) => l.erro).length };
+      if (!aplicar.length) return { erro: 'Nenhum preço a mudar: ' + (linhas.find((l) => l.erro)?.erro || 'os anúncios escolhidos já estão nessa margem.') };
+      for (const l of aplicar) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('massa_margem', $1, 'PUT', '/items/' || $1, $2::jsonb, 'pendente', $3, $4)`,
+        [l.id, JSON.stringify({ price: l.preco_novo }), Number(l.loja), u.uid]);
+      return { ok: true, jobs: aplicar.length, fora: linhas.filter((l) => l.erro).length,
+        aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
+    }
+    const itens = await q(`select id, ml_user_id, preco, estoque from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [alvo, ids]);
     for (const i of itens) {
       let corpo;
       if (acao === 'pausar') corpo = { status: 'paused' };

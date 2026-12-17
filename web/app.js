@@ -1529,8 +1529,9 @@ const TELAS = {
     const l = (await api('/api/anuncios')).itens || [];
     window.__ANUN = l;
     return `<div><h1>Edição em massa</h1><div class="sub-titulo">Escolha os anúncios e a ação. Cada alteração vira um item na fila, com “antes” guardado para desfazer. Nada muda no ML com a trava de escrita desligada.</div></div>
-    <div class="bloco"><form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
-      <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label><button class="btn primario">Colocar na fila</button><div id="mmassa"></div></form></div>
+    <div class="bloco"><form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="margem">Preço: margem (lucro) fixa em %</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
+      <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label><button class="btn primario">Colocar na fila</button><div id="mmassa"></div>
+      <div class="sub-titulo">Margem fixa: o portal calcula o preço de cada anúncio para dar esse lucro, pela mesma conta das colunas abaixo — custo do produto, frete da faixa, embalagem e tarifa do tipo do anúncio (Premium ou Clássico). A margem é sobre o preço de venda. Antes de ir para a fila, aparece a prévia com o antes e o depois.</div></form></div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar…" autocomplete="off"><select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option></select> <label><input type="checkbox" id="massa-todos"> marcar os visíveis</label></div>
     <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>30 dias · atualizado em</small></th><th>Status</th></tr></thead><tbody>
       ${l.map((i) => linhaAnuncio(i, true)).join('') || `<tr><td colspan="13" class="vazio">Nenhum anúncio. ${semDados()}</td></tr>`}
@@ -3478,6 +3479,21 @@ document.addEventListener('submit', async (ev) => {
     await enviar('/api/produtos', { itens }, 'mncm'); }
   if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('.massa-sel:checked')].map((c) => c.value);
     if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
+    // margem fixa recalcula preço por anúncio: mostra a prévia antes de deixar mandar para a fila
+    if (d.acao === 'margem') {
+      msg('mmassa', 'Calculando o preço de cada anúncio…', true);
+      const p = await api('/api/massa', { method: 'POST', body: JSON.stringify({ ...d, itens, previa: true }) });
+      if (p.erro) return msg('mmassa', p.erro);
+      const fora = p.linhas.filter((l) => l.erro), muda = p.linhas.filter((l) => l.preco_novo != null && Math.abs(l.preco_novo - l.preco) >= 0.01);
+      document.getElementById('mmassa').innerHTML = `<div class="aviso">Prévia para margem de ${esc(String(p.margem))}%: <b>${muda.length}</b> anúncio(s) mudam de preço, ${p.iguais} já estão na margem, <b>${fora.length}</b> não dá para calcular.</div>
+        <div class="tabela"><table class="sem-ordem"><thead><tr><th>Anúncio</th><th>Custo</th><th>Preço hoje</th><th>Margem hoje</th><th>Preço novo</th><th>Margem nova</th></tr></thead><tbody>
+        ${p.linhas.slice(0, 200).map((l) => `<tr><td><small>${esc(l.titulo)}</small></td><td>${l.custo == null ? '—' : brl(l.custo)}</td><td>${brl(l.preco)}</td><td>${l.margem_pct == null ? '—' : l.margem_pct + '%'}</td>
+          <td>${l.erro ? `<span class="pill alerta">${esc(l.erro)}</span>` : `<b>${brl(l.preco_novo)}</b>`}</td><td>${l.margem_nova == null ? '—' : l.margem_nova + '%'}</td></tr>`).join('')}
+        </tbody></table></div>${p.linhas.length > 200 ? `<small>Mostrando 200 de ${p.linhas.length}.</small>` : ''}`;
+      if (!muda.length) return;
+      if (!(await confirmarTela(`Colocar ${muda.length} mudança(s) de preço na fila, para margem de ${p.margem}%?`))) return;
+      return enviar('/api/massa', { ...d, itens }, 'mmassa', false);
+    }
     if (!(await confirmarTela(`Colocar ${itens.length} alteração(ões) na fila?`))) return;
     await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
   if (id === 'fprodcsv') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
