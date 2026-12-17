@@ -850,7 +850,8 @@ const TABELA_FRETE_PESO = [[0, 14], [0.3, 15], [0.5, 16.5], [1, 19.45], [1.5, 21
 async function regrasPreco() {
   const n = async (k, d) => { const t = String((await cfg(k)) ?? '').trim().replace(',', '.'); const v = Number(t); return t !== '' && Number.isFinite(v) ? v : d; };
   return { premium_pct: await n('preco_tarifa_premium_pct', 17), classico_pct: await n('preco_tarifa_classico_pct', 12), frete_ate_79: await n('preco_frete_ate_79', 14.75),
-    adicional_200: await n('preco_frete_adicional_200', 6), embalagem: await n('preco_embalagem', 0.6), tabela_peso: TABELA_FRETE_PESO };
+    adicional_200: await n('preco_frete_adicional_200', 6), embalagem: await n('preco_embalagem', 0.6), tabela_peso: TABELA_FRETE_PESO,
+    limite_frete_gratis: await n('preco_limite_frete_gratis', 79) };
 }
 function decomporPreco(preco, tipo, info, R) {
   const r2 = (x) => Math.round(x * 100) / 100;
@@ -858,10 +859,11 @@ function decomporPreco(preco, tipo, info, R) {
   const pct = tipo === 'gold_pro' ? R.premium_pct : R.classico_pct;
   const tarifa = r2(preco * pct / 100);
   let frete, regra;
-  if (preco < 79) {
+  const limite = R.limite_frete_gratis ?? 79;
+  if (preco < limite) {
     // com pedidos reais deste anúncio, vale o frete que o ML de fato cobrou do vendedor; sem pedido, a regra fixa do Admin
     if (info && info.frete_real != null) { frete = info.frete_real; regra = `média real dos pedidos (${info.frete_n})`; }
-    else { frete = R.frete_ate_79; regra = 'fixo abaixo de R$ 79'; }
+    else { frete = R.frete_ate_79; regra = `fixo abaixo de R$ ${limite}`; }
   }
   else if (info && info.peso != null) {
     const faixa = R.tabela_peso.filter(([kg]) => info.peso >= kg).pop();
@@ -878,7 +880,10 @@ function decomporPreco(preco, tipo, info, R) {
 // telas) para o preço. preço = (custo + frete + embalagem) / (1 − tarifa% − margem%). O frete depende da faixa de preço,
 // então itera até parar de mudar; no fim confere a margem que o preço realmente entrega e, se não fechar, devolve erro
 // em vez de um preço que não dá a margem pedida. Arredonda para cima, para a margem nunca sair abaixo da pedida.
-function precoParaMargem(tipo, info, R, margemPct) {
+// precoAtual entra só para a trava do frete grátis: acima do limite (R$ 79) o frete grátis é obrigatório e o ML
+// banca parte dele; abaixo, quem paga o envio é o ML e o vendedor paga tarifa por unidade. São dois regimes
+// diferentes, então o cálculo não pode "achar" margem empurrando o anúncio para baixo da linha.
+function precoParaMargem(tipo, info, R, margemPct, precoAtual) {
   if (!info || info.custo == null) return { erro: 'produto sem custo cadastrado' };
   const m = Number(margemPct), pct = tipo === 'gold_pro' ? R.premium_pct : R.classico_pct;
   const div = 1 - (pct + m) / 100;
@@ -901,6 +906,11 @@ function precoParaMargem(tipo, info, R, margemPct) {
     const c2 = decomporPreco(acima, tipo, info, R);
     if (c2.margem_pct != null && c2.margem_pct + 0.05 >= m) return { preco: acima, margem_pct: c2.margem_pct };
     return { erro: `não fecha ${m}% neste anúncio (o melhor que dá é ${conf.margem_pct}%)` };
+  }
+  const limite = R.limite_frete_gratis ?? 79;
+  if (precoAtual != null && Number(precoAtual) >= limite && preco < limite) {
+    const rs = (x) => 'R$ ' + f2(x).replace('.', ',');
+    return { erro: `para dar ${m}% o preço teria de cair de ${rs(Number(precoAtual))} para ${rs(preco)}, cruzando os ${rs(limite)}: o anúncio sairia do frete grátis obrigatório` };
   }
   return { preco, margem_pct: conf.margem_pct };
 }
@@ -3124,7 +3134,7 @@ Responda só com o texto da resposta.`;
         const base = info[i.dono_id + '|' + limpaSku(i.sku)], f = freteReal[i.id];
         const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
         const antes = decomporPreco(i.preco, i.tipo_anuncio, inf, R);
-        const novo = precoParaMargem(i.tipo_anuncio, inf, R, v);
+        const novo = precoParaMargem(i.tipo_anuncio, inf, R, v, Number(i.preco));
         return { id: i.id, titulo: i.titulo, loja: String(i.ml_user_id), tipo: i.tipo_anuncio, custo: inf ? inf.custo : null,
           preco: Number(i.preco), margem_pct: antes.margem_pct, preco_novo: novo.preco ?? null, margem_nova: novo.margem_pct ?? null, erro: novo.erro || null };
       });
