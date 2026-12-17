@@ -904,6 +904,18 @@ function precoParaMargem(tipo, info, R, margemPct) {
   }
   return { preco, margem_pct: conf.margem_pct };
 }
+// Edição em massa: cada envio vira um "lote" e cada job guarda o valor que o anúncio tinha antes, que é o que permite desfazer.
+async function novoLote(u, acao, parametros, itens, mlUserId) {
+  const r = await q(`insert into ml_lotes(ml_user_id, usuario_id, acao, parametros, itens) values($1,$2,$3,$4::jsonb,$5) returning id::text id`,
+    [mlUserId || null, u.uid, String(acao).slice(0, 40), JSON.stringify(parametros || {}), itens]);
+  return r[0].id;
+}
+// o "antes" depende da ação: pausar/ativar volta o status, estoque volta a quantidade, o resto volta o preço
+function valorAnterior(acao, i) {
+  if (acao === 'pausar' || acao === 'ativar') return { status: i.status };
+  if (acao === 'estoque') return { available_quantity: Number(i.estoque) };
+  return { price: Number(i.preco) };
+}
 // frete médio pago pelo vendedor nos últimos 60 dias (se ainda não houver dado, usa o parâmetro)
 async function estimativaFrete(ids) {
   const [r] = await q(`select round(avg(frete_vendedor),2) m, count(*)::int n from ml_pedidos where ml_user_id = any($1::bigint[]) and frete_vendedor > 0 and criado > now() - interval '60 days'`, [ids || []]);
@@ -3119,12 +3131,14 @@ Responda só com o texto da resposta.`;
       const aplicar = linhas.filter((l) => l.preco_novo != null && Math.abs(l.preco_novo - l.preco) >= 0.01);
       if (b.previa) return { previa: true, margem: v, linhas, vao: aplicar.length, iguais: linhas.filter((l) => l.preco_novo != null && Math.abs(l.preco_novo - l.preco) < 0.01).length, fora: linhas.filter((l) => l.erro).length };
       if (!aplicar.length) return { erro: 'Nenhum preço a mudar: ' + (linhas.find((l) => l.erro)?.erro || 'os anúncios escolhidos já estão nessa margem.') };
-      for (const l of aplicar) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('massa_margem', $1, 'PUT', '/items/' || $1, $2::jsonb, 'pendente', $3, $4)`,
-        [l.id, JSON.stringify({ price: l.preco_novo }), Number(l.loja), u.uid]);
-      return { ok: true, jobs: aplicar.length, fora: linhas.filter((l) => l.erro).length,
+      const lote = await novoLote(u, 'margem', { margem: v }, aplicar.length, Number(aplicar[0].loja));
+      for (const l of aplicar) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id) values('massa_margem', $1, 'PUT', '/items/' || $1, $2::jsonb, $3::jsonb, $4::bigint, 'pendente', $5, $6)`,
+        [l.id, JSON.stringify({ price: l.preco_novo }), JSON.stringify({ price: Number(l.preco) }), lote, Number(l.loja), u.uid]);
+      return { ok: true, jobs: aplicar.length, lote, fora: linhas.filter((l) => l.erro).length,
         aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
     }
-    const itens = await q(`select id, ml_user_id, preco, estoque from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [alvo, ids]);
+    const itens = await q(`select id, ml_user_id, preco, estoque, status from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [alvo, ids]);
+    if (!itens.length) return { erro: 'Escolha os anúncios.' };
     for (const i of itens) {
       let corpo;
       if (acao === 'pausar') corpo = { status: 'paused' };
@@ -3133,10 +3147,63 @@ Responda só com o texto da resposta.`;
       else if (acao === 'preco' && v !== null && v > 0) corpo = { price: v };
       else if (acao === 'estoque' && v !== null && v >= 0 && v <= 99999) corpo = { available_quantity: Math.floor(v) };
       else return { erro: 'Ação ou valor inválido (preço em % aceita de -50 a 50).' };
-      jobs.push([i.id, i.ml_user_id, corpo]);
+      jobs.push([i.id, i.ml_user_id, corpo, valorAnterior(acao, i)]);
     }
-    for (const [id, ml, corpo] of jobs) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('massa_' || $1, $2, 'PUT', '/items/' || $2, $3::jsonb, 'pendente', $4, $5)`, [acao, id, JSON.stringify(corpo), ml, u.uid]);
-    return { ok: true, jobs: jobs.length, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
+    const lote = await novoLote(u, acao, { valor: v }, jobs.length, itens[0].ml_user_id);
+    for (const [id, ml, corpo, antes] of jobs) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id) values('massa_' || $1, $2, 'PUT', '/items/' || $2, $3::jsonb, $4::jsonb, $5::bigint, 'pendente', $6, $7)`,
+      [acao, id, JSON.stringify(corpo), JSON.stringify(antes), lote, ml, u.uid]);
+    return { ok: true, jobs: jobs.length, lote, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
+  },
+  async 'GET /api/massa/lotes'(u) {
+    // histórico da edição em massa: um lote por envio, com o que o ML respondeu em cada item
+    const ids = await idsNivel(u, 3);
+    if (!ids.length) return [];
+    return q(`select l.id::text id, l.criado_em, l.acao, l.parametros, l.itens, l.desfaz_lote::text desfaz_lote, l.desfeito_em,
+        coalesce(us.nome, us.email, 'portal') quem,
+        count(j.id) filter (where j.status='ok')::int ok,
+        count(j.id) filter (where j.status='erro')::int erro,
+        count(j.id) filter (where j.status in ('pendente','executando'))::int fila,
+        count(j.id) filter (where j.status='bloqueado')::int bloqueado
+      from ml_lotes l left join ml_jobs j on j.lote=l.id left join usuarios us on us.id=l.usuario_id
+      where l.ml_user_id = any($1::bigint[]) group by l.id, us.nome, us.email order by l.criado_em desc limit 200`, [ids]);
+  },
+  async 'GET /api/massa/lote'(u, url) {
+    // os itens de um lote, com antes e depois, para conferir e para o desfazer
+    const ids = await idsNivel(u, 3);
+    const id = String(url.searchParams.get('id') || '');
+    if (!ids.length || !/^\d{1,18}$/.test(id)) return { erro: 'Lote inválido.' };
+    const [l] = await q(`select id::text id, acao, parametros, desfeito_em, desfaz_lote::text desfaz_lote from ml_lotes where id=$1::bigint and ml_user_id = any($2::bigint[])`, [id, ids]);
+    if (!l) return { erro: 'Lote não encontrado.' };
+    const itens = await q(`select j.referencia id, j.corpo depois, j.antes, j.status, j.http_status, j.concluido_em, left(coalesce(j.resposta,''), 300) resposta,
+        (select titulo from ml_itens i where i.id=j.referencia) titulo, (select sku from ml_itens i where i.id=j.referencia) sku
+      from ml_jobs j where j.lote=$1::bigint order by j.id limit 2000`, [id]);
+    return { ...l, itens };
+  },
+  async 'POST /api/massa/desfazer'(u, url, req) {
+    // devolve cada anúncio ao valor que tinha antes do lote. Só o que o ML aceitou precisa voltar;
+    // o que ainda está na fila é cancelado, porque desfazer algo que nem saiu seria mandar duas vezes.
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 3);
+    const id = String(b.lote || '');
+    if (!ids.length || !/^\d{1,18}$/.test(id)) return { erro: 'Lote inválido.' };
+    const [l] = await q(`select id::text id, acao, ml_user_id::text ml_user_id, desfeito_em, desfaz_lote::text desfaz_lote from ml_lotes where id=$1::bigint and ml_user_id = any($2::bigint[])`, [id, ids]);
+    if (!l) return { erro: 'Lote não encontrado.' };
+    if (l.desfeito_em) return { erro: 'Este lote já foi desfeito.' };
+    const jobs = await q(`select referencia, corpo, antes, status, ml_user_id::text ml_user_id from ml_jobs where lote=$1::bigint`, [id]);
+    const voltar = jobs.filter((j) => j.status === 'ok' && j.antes);
+    const cancelar = jobs.filter((j) => ['pendente', 'bloqueado'].includes(j.status));
+    if (!voltar.length && !cancelar.length) return { erro: 'Não há o que desfazer neste lote: nada foi aceito pelo Mercado Livre e nada está na fila.' };
+    if (cancelar.length) await q(`update ml_jobs set status='cancelado', resposta='cancelado pelo desfazer do lote ' || $1 where lote=$2::bigint and status in ('pendente','bloqueado')`, [id, id]);
+    let lote = null;
+    if (voltar.length) {
+      lote = await novoLote(u, 'desfazer', { lote: id, acao: l.acao }, voltar.length, Number(l.ml_user_id));
+      for (const j of voltar) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id) values('massa_desfazer', $1, 'PUT', '/items/' || $1, $2::jsonb, $3::jsonb, $4::bigint, 'pendente', $5, $6)`,
+        [j.referencia, JSON.stringify(j.antes), JSON.stringify(j.corpo), lote, Number(j.ml_user_id), u.uid]);
+      await q(`update ml_lotes set desfaz_lote=$1::bigint where id=$2::bigint`, [id, lote]);
+    }
+    await q(`update ml_lotes set desfeito_em=now(), desfeito_por=$1 where id=$2::bigint`, [u.uid, id]);
+    return { ok: true, lote, voltando: voltar.length, cancelados: cancelar.length,
+      aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila para voltar ao valor anterior.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
   },
   async 'GET /api/rascunhos'(u) {
     const donos = await donosDo(u.uid, 3);
