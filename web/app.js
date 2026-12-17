@@ -3291,6 +3291,10 @@ function blocoCesto(c) {
     ${!c.length ? '<div class="vazio">Nada selecionado ainda. Marque anúncios na etapa 1 e clique em “Adicionar aos selecionados”.</div>' : `
     <form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="margem">Preço: margem (lucro) fixa em %</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
       <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label>
+      <label>Arredondar o preço<select name="arredondar"><option value="">não arredondar</option><option value="90">para cima até ,90</option><option value="99">para cima até ,99</option><option value="inteiro">para o real cheio</option></select></label>
+      <label>Margem mínima (%)<input name="piso_margem" inputmode="decimal" placeholder="em branco = sem piso"></label>
+      <label>Não mexer se variar mais de (%)<input name="trava_pct" inputmode="decimal" placeholder="em branco = sem trava"></label>
+      <label>Agendar para<input name="quando" type="datetime-local"><small class="suave" style="font-weight:400">Em branco manda agora. Agendado, fica na fila esperando a hora.</small></label>
       <button class="btn primario">Enviar ao Mercado Livre</button><div id="mmassa"></div>
       <div class="sub-titulo">Margem fixa: o portal calcula o preço de cada anúncio para dar esse lucro, pela mesma conta das colunas da etapa 1 — custo do produto, frete da faixa, embalagem e tarifa do tipo do anúncio. A margem é sobre o preço de venda. Antes de sair daqui, aparece a prévia com o antes e o depois.</div></form>
     <div class="filtros"><label><input type="checkbox" id="cesto-todos" checked> marcar todos</label>
@@ -3319,7 +3323,7 @@ function blocoFila(f) {
         <td><small>${esc(i.titulo || i.item)}</small><br><small class="suave">${esc(i.item)}</small></td><td><small>${esc(i.sku || '')}</small></td>
         <td><small>${esc(ACAO_NOME[String(i.tipo).replace('massa_', '')] || i.tipo)}</small></td>
         <td>${valorLote(i.antes)}</td><td><b>${valorLote(i.depois)}</b></td>
-        <td><span class="pill ${i.status === 'bloqueado' ? 'erro' : ''}">${esc(i.status)}</span>${i.tentar_apos && i.status === 'pendente' ? `<br><small class="suave">tenta às ${dt(i.tentar_apos)}</small>` : ''}</td>
+        <td><span class="pill ${i.status === 'bloqueado' ? 'erro' : ''}">${esc(i.status)}</span>${i.tentar_apos && i.status === 'pendente' ? `<br><small class="suave">${Number(i.tentativas) > 0 ? 'tenta de novo às' : 'agendado para'} ${dt(i.tentar_apos)}</small>` : ''}</td>
         <td>${n(i.tentativas)}</td></tr>`).join('')}
     </tbody></table></div>${itens.length > 300 ? `<small class="suave">Mostrando 300 de ${n(itens.length)}.</small>` : ''}</div>`;
 }
@@ -3657,6 +3661,8 @@ document.addEventListener('submit', async (ev) => {
     if (!(await confirmarTela(`Aplicar o NCM ${d.ncm} em ${itens.length} produto(s) que estão sem NCM nesta lista: ${amostra}. Confirma?`, 'Aplicar'))) return;
     await enviar('/api/produtos', { itens }, 'mncm'); }
   if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('#tab-cesto .cesto-sel:checked')].map((c) => c.value);
+    // datetime-local não tem fuso: converte aqui, no horário de quem está olhando a tela
+    if (d.quando) { const q = new Date(d.quando); if (isNaN(q.getTime())) return msg('mmassa', 'Data do agendamento inválida.'); d.quando = q.toISOString(); }
     if (!itens.length) return msg('mmassa', 'Marque os anúncios nos selecionados.');
     if (itens.length > MASSA_MAX) return msg('mmassa', `Você marcou ${itens.length} anúncios e cada envio leva no máximo ${MASSA_MAX}. Desmarque o excedente ou vá por páginas — lembre que as marcações de outras páginas continuam valendo.`);
     // margem fixa recalcula preço por anúncio: mostra a prévia antes de deixar mandar para a fila
@@ -3668,7 +3674,7 @@ document.addEventListener('submit', async (ev) => {
       document.getElementById('mmassa').innerHTML = `<div class="aviso">Prévia para margem de ${esc(String(p.margem))}%: <b>${muda.length}</b> anúncio(s) mudam de preço, ${p.iguais} já estão na margem, <b>${fora.length}</b> não dá para calcular.</div>
         <div class="tabela"><table class="sem-ordem"><thead><tr><th>Anúncio</th><th>Custo</th><th>Preço hoje</th><th>Margem hoje</th><th>Preço novo</th><th>Margem nova</th></tr></thead><tbody>
         ${p.linhas.slice(0, 200).map((l) => `<tr><td><small>${esc(l.titulo)}</small></td><td>${l.custo == null ? '—' : brl(l.custo)}</td><td>${brl(l.preco)}</td><td>${l.margem_pct == null ? '—' : l.margem_pct + '%'}</td>
-          <td>${l.erro ? `<span class="pill alerta">${esc(l.erro)}</span>` : `<b>${brl(l.preco_novo)}</b>`}</td><td>${l.margem_nova == null ? '—' : l.margem_nova + '%'}</td></tr>`).join('')}
+          <td>${l.erro ? `<span class="pill alerta">${esc(l.erro)}</span>` : `<b>${brl(l.preco_novo)}</b>${l.preco_cru ? `<br><small class="suave">${brl(l.preco_cru)} arredondado</small>` : ''}`}</td><td>${l.margem_nova == null ? '—' : l.margem_nova + '%'}</td></tr>`).join('')}
         </tbody></table></div>${p.linhas.length > 200 ? `<small>Mostrando 200 de ${p.linhas.length}.</small>` : ''}`;
       if (!muda.length) return;
       if (!(await confirmarTela(`Colocar ${muda.length} mudança(s) de preço na fila, para margem de ${p.margem}%?`))) return;
@@ -3681,7 +3687,8 @@ document.addEventListener('submit', async (ev) => {
     const env = await api('/api/massa', { method: 'POST', body: JSON.stringify({ ...d, itens }) });
     if (env.erro) return msg('mmassa', env.erro);
     await rotear();
-    msg('massa-aviso', `${n(env.jobs)} alteração(ões) saíram dos selecionados e entraram na fila. ${env.aviso || ''}`, true); }
+    msg('massa-aviso', `${n(env.jobs)} alteração(ões) saíram dos selecionados e entraram na fila. ${env.aviso || ''}`
+      + (env.fora ? ` ${n(env.fora)} ficaram de fora pelas travas: ${esc(env.recusados?.[0]?.erro || '')}.` : ''), true); }
   if (id === 'fprodcsv') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
     msg('mprodcsv', 'Lendo a planilha…', true);
     let linhas; try { linhas = await lerPlanilhaProdutos(arq); } catch { return msg('mprodcsv', 'Não consegui ler a planilha.'); }
