@@ -1527,7 +1527,7 @@ const TELAS = {
     })()}`;
   },
   async massa() {
-    const [r, cesto, fila, lotes, custos] = await Promise.all([api('/api/anuncios'), api('/api/massa/cesto'), api('/api/massa/fila'), api('/api/massa/lotes'), api('/api/custos/mudancas?dias=30')]);
+    const [r, cesto, fila, lotes, custos, regra] = await Promise.all([api('/api/anuncios'), api('/api/massa/cesto'), api('/api/massa/fila'), api('/api/massa/lotes'), api('/api/custos/mudancas?dias=30'), api('/api/massa/regra')]);
     const l = r.itens || [];
     window.__ANUN = l;
     window.__CESTO = (cesto && cesto.itens) || [];
@@ -1535,6 +1535,7 @@ const TELAS = {
     return `<div><h1>Edição em massa</h1><div class="sub-titulo">Três etapas: escolher os anúncios, juntar nos selecionados e conferir a mudança, e só então mandar ao Mercado Livre. Nada sai do portal antes da etapa 3.</div></div>
     <div id="massa-aviso"></div>
     ${blocoCustos(custos)}
+    ${blocoRegra(regra)}
     <div class="bloco"><h2>1 · Todos os anúncios</h2>
       ${filtrosAnuncios(l, '<label><input type="checkbox" id="massa-todos"> marcar os visíveis</label>')}
       <div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
@@ -3283,6 +3284,26 @@ function passaFiltrosAnuncio(tr) {
   }
   return true;
 }
+// Regra permanente de margem. Guardada por loja, ela não reprecifica nada: serve para o portal avisar
+// no Telegram quando um custo muda, e para lembrar com que margem mínima você trabalha.
+function blocoRegra(d) {
+  const rs = (d && d.regras) || [];
+  if (!rs.length) return '';
+  const ligadas = rs.filter((r) => r.ativa).length;
+  return `<details class="bloco regras"><summary><strong>Regra permanente de margem</strong> ${ligadas ? `<span class="pill ok">${ligadas === 1 ? 'ligada' : ligadas + ' ligadas'}</span>` : '<span class="pill">desligada</span>'} (abre quando precisar)</summary>
+    <div class="sub-titulo">Com a regra ligada, sempre que um custo mudar você recebe um aviso no Telegram dizendo quantos produtos mudaram e quantos anúncios dependem deles. <b>Nada é reprecificado sozinho</b> — o aviso manda abrir esta tela.</div>
+    ${rs.map((r) => `<form id="fregra-${esc(r.ml_user_id)}" class="form-cert">
+      <h2 style="border-left-color:var(--ambar)">${esc(r.apelido)}</h2>
+      <label>Margem mínima (%)<input name="margem_min" inputmode="decimal" value="${r.margem_min == null ? '' : String(r.margem_min).replace('.', ',')}" placeholder="ex.: 20"></label>
+      <label>Piso de margem ao reprecificar (%)<input name="piso_margem" inputmode="decimal" value="${r.piso_margem == null ? '' : String(r.piso_margem).replace('.', ',')}" placeholder="em branco = sem piso"></label>
+      <label>Arredondar<select name="arredondar"><option value="">não arredondar</option>${[['90', 'para cima até ,90'], ['99', 'para cima até ,99'], ['inteiro', 'para o real cheio']].map(([v, t]) => `<option value="${v}" ${r.arredondar === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Não mexer se variar mais de (%)<input name="trava_pct" inputmode="decimal" value="${r.trava_pct == null ? '' : String(r.trava_pct).replace('.', ',')}" placeholder="em branco = sem trava"></label>
+      <div class="acoes"><button class="btn primario">${r.ativa ? 'Salvar a regra' : 'Ligar a regra'}</button>
+        ${r.ativa ? `<button class="btn" type="button" data-acao="regra-desligar" data-ml="${esc(r.ml_user_id)}">Desligar</button>` : ''}
+        ${r.atualizado_em ? `<small class="suave">última alteração em ${dt(r.atualizado_em)}</small>` : ''}</div>
+      <div id="mregra-${esc(r.ml_user_id)}"></div></form>`).join('')}
+  </details>`;
+}
 // Custos que mudaram desde a última vez. O histórico vem de um gatilho no banco, então pega qualquer caminho
 // de escrita. O bloco só mostra e oferece jogar os afetados no cesto — não reprecifica nada sozinho.
 function blocoCustos(c) {
@@ -3680,6 +3701,11 @@ document.addEventListener('submit', async (ev) => {
     const amostra = itens.slice(0, 6).map((i) => i.codigo).join(', ') + (itens.length > 6 ? ` e mais ${itens.length - 6}` : '');
     if (!(await confirmarTela(`Aplicar o NCM ${d.ncm} em ${itens.length} produto(s) que estão sem NCM nesta lista: ${amostra}. Confirma?`, 'Aplicar'))) return;
     await enviar('/api/produtos', { itens }, 'mncm'); }
+  if (id.startsWith('fregra-')) { ev.preventDefault(); const ml = id.slice(7);
+    const r = await api('/api/massa/regra', { method: 'POST', body: JSON.stringify({ ...corpo(), ml_user_id: ml }) });
+    if (r.erro) return msg('mregra-' + ml, r.erro);
+    await rotear();
+    return msg('massa-aviso', 'Regra salva. A partir de agora, mudança de custo vira aviso no Telegram. Nenhum preço foi alterado.', true); }
   if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('#tab-cesto .cesto-sel:checked')].map((c) => c.value);
     // datetime-local não tem fuso: converte aqui, no horário de quem está olhando a tela
     if (d.quando) { const q = new Date(d.quando); if (isNaN(q.getTime())) return msg('mmassa', 'Data do agendamento inválida.'); d.quando = q.toISOString(); }
@@ -3923,6 +3949,13 @@ document.addEventListener('click', async (ev) => {
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
   if (a === 'rasc-pag-ant') { window.__RASC_PAG = Math.max(1, (window.__RASC_PAG || 1) - 1); paginarRascunhos(); }
   if (a === 'rasc-pag-prox') { window.__RASC_PAG = (window.__RASC_PAG || 1) + 1; paginarRascunhos(); }
+  if (a === 'regra-desligar') {
+    if (!(await confirmarTela('Desligar a regra permanente de margem?\n\nVocê deixa de receber o aviso no Telegram quando um custo mudar. Os preços não mudam.', 'Desligar'))) return;
+    const r = await api('/api/massa/regra', { method: 'POST', body: JSON.stringify({ ml_user_id: b.dataset.ml, desligar: true }) });
+    if (r.erro) return msg('mregra-' + b.dataset.ml, r.erro);
+    await rotear();
+    msg('massa-aviso', 'Regra desligada. Nenhum preço foi alterado.', true);
+  }
   if (a === 'custos-cesto') {
     const c = await api('/api/custos/mudancas?dias=30');
     const itens = [...new Set(((c && c.mudancas) || []).flatMap((m) => m.itens || []))];

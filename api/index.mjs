@@ -3245,6 +3245,35 @@ Responda só com o texto da resposta.`;
     return { ok: true, jobs: jobs.length, lote, recusados: recusados.slice(0, 50), fora: recusados.length,
       aviso: ((await cfg('fila_escrita_ativa')) === 'sim' ? (quando ? 'Agendado na fila.' : 'Na fila.') : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.') };
   },
+  async 'GET /api/massa/regra'(u) {
+    // regra permanente de margem: guardada por loja. O portal só avisa; nada é reprecificado sozinho.
+    const ids = await idsNivel(u, 3);
+    if (!ids.length) return { regras: [] };
+    const regras = await q(`select l.ml_user_id::text ml_user_id, coalesce(l.apelido, l.ml_user_id::text) apelido,
+        r.ativa, r.margem_min::float margem_min, r.piso_margem::float piso_margem, r.arredondar, r.trava_pct::float trava_pct, r.atualizado_em
+      from lojas l left join regras_margem r on r.ml_user_id=l.ml_user_id
+      where l.ml_user_id = any($1::bigint[]) order by l.ml_user_id`, [ids]);
+    return { regras };
+  },
+  async 'POST /api/massa/regra'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const ids = await idsNivel(u, 3);
+    const ml = String(b.ml_user_id || '');
+    if (!ids.includes(ml)) return { erro: 'Loja fora do seu acesso.' };
+    if (b.desligar) { await q(`update regras_margem set ativa=false, atualizado_em=now(), usuario_id=$2 where ml_user_id=$1::bigint`, [ml, u.uid]); return { ok: true, ativa: false }; }
+    const margem = numQtd(b.margem_min);
+    if (margem === null || !(margem > 0 && margem <= 90)) return { erro: 'Informe a margem mínima em % (maior que 0 e até 90).' };
+    const piso = numQtd(b.piso_margem), trava = numQtd(b.trava_pct);
+    if (piso !== null && !(piso >= 0 && piso <= 90)) return { erro: 'Piso de margem inválido (de 0 a 90%).' };
+    if (trava !== null && !(trava > 0 && trava <= 500)) return { erro: 'Trava de variação inválida (maior que 0 e até 500%).' };
+    const arred = MODOS_ARREDONDAR.includes(String(b.arredondar || '')) ? String(b.arredondar) : null;
+    await q(`insert into regras_margem(ml_user_id, ativa, margem_min, piso_margem, arredondar, trava_pct, atualizado_em, usuario_id)
+        values($1::bigint, true, $2, $3, $4, $5, now(), $6)
+      on conflict (ml_user_id) do update set ativa=true, margem_min=excluded.margem_min, piso_margem=excluded.piso_margem,
+        arredondar=excluded.arredondar, trava_pct=excluded.trava_pct, atualizado_em=now(), usuario_id=excluded.usuario_id`,
+      [ml, margem, piso, arred, trava, u.uid]);
+    return { ok: true, ativa: true };
+  },
   async 'GET /api/custos/mudancas'(u, url) {
     // custos que mudaram e os anúncios que dependem deles. O histórico é gravado por gatilho no banco,
     // então pega qualquer caminho de escrita: edição na tela, importação de planilha ou kit recalculado.
