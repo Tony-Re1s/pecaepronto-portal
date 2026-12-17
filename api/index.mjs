@@ -1064,9 +1064,15 @@ function montarCorpoAnuncio(l, cat) {
   return { sku, titulo, preco, fotos, corpo };
 }
 function montarDescricao(titulo, marca) {
-  const t = String(titulo || '').replace(/\s+/g, ' ').trim();
+  let t = String(titulo || '').replace(/\s+/g, ' ').trim();
+  // Kit: o título é o do avulso com "Kit N - " na frente. Tira o prefixo, monta igual, e no fim
+  // a abertura diz quantas peças e a quantidade deixa de ser 1 unidade.
+  const km = /^Kit (\d+)\s*-\s*(.+)$/i.exec(t);
+  const kit = km ? Number(km[1]) : 0;
+  if (km) t = km[2];
   const tipos = [
-    [/^Borracha \(guarnição\) Para Carroceria \/ Coluna Da Porta (.+)$/i, 'Borracha de vedação (guarnição) da carroceria / coluna da porta'],
+    // alguns títulos trazem "- Carroceria" no lugar de "Para Carroceria" (corte para caber em 200 caracteres)
+    [/^Borracha \(guarnição\)\s+(?:Para|-)\s+Carroceria \/ Coluna Da Porta (.+)$/i, 'Borracha de vedação (guarnição) da carroceria / coluna da porta'],
     [/^Borracha \(guarnição\) De Vedação Da Tampa Do Porta-malas (.+)$/i, 'Borracha de vedação (guarnição) da tampa do porta-malas'],
     [/^Borracha \(guarnição\) De Vedação Do Capô E Tampa Traseira \(porta-malas\) (.+)$/i, 'Borracha de vedação (guarnição) do capô e da tampa traseira (porta-malas)'],
   ];
@@ -1095,14 +1101,16 @@ function montarDescricao(titulo, marca) {
   const lista = anos.length === 1 ? anos[0] : anos.slice(0, -1).join(', ') + ' e ' + anos[anos.length - 1];
   const faixa = anos.length === 1 ? anos[0] : `${anos[0]} a ${anos[anos.length - 1]}`;
   const L = [];
-  L.push(`${peca} para ${veic}${portas ? ', ' + portas + ' portas' : ''}, anos ${faixa}.`, '');
+  L.push(`${kit ? `Kit com ${kit} peças — ` : ''}${peca} para ${veic}${portas ? ', ' + portas + ' portas' : ''}, anos ${faixa}.`, '');
   L.push('PARA QUAL VEÍCULO', `- Veículo e versões: ${veic}`);
   if (portas) L.push(`- Portas: ${portas} portas`);
   L.push(`- Anos: ${lista}`, '');
   L.push('SOBRE A PEÇA', `- Peça: ${peca}`, `- Marca: ${marca || 'Centerflex'}`);
   if (premium) L.push('- Linha: Premium');
   if (cauda) L.push(`- Modelo / perfil: ${cauda}`);
-  L.push(`- Comprimento: ${comprimento} m`, '- Material: borracha', '- Quantidade: 1 unidade', '- Produto novo, fabricado no Brasil', '- Garantia de fábrica: 90 dias', '');
+  L.push(`- Comprimento: ${comprimento} m`, '- Material: borracha',
+    kit ? `- Quantidade: ${kit} unidades (kit com ${kit} borrachas iguais)` : '- Quantidade: 1 unidade',
+    '- Produto novo, fabricado no Brasil', '- Garantia de fábrica: 90 dias', '');
   L.push('BRINDE', 'Acompanha 1 frasco de fluido limpador de para-brisa multiuso de 100 ml.', '');
   L.push('COMPATIBILIDADE', 'Confira na tabela de compatibilidade do anúncio se a peça serve no seu veículo. Em caso de dúvida, envie uma pergunta informando modelo, ano e número de portas.');
   return L.join('\n');
