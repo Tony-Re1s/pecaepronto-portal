@@ -1801,7 +1801,7 @@ const TELAS = {
         <label>Linha da DRE<select name="linha_dre">${opt([['despesa_fixa', 'despesa fixa'], ['outras_despesas', 'outras despesas'], ['marketing', 'marketing'], ['embalagem', 'embalagem'], ['frete_venda', 'frete de venda'], ['frete_compra', 'frete de compra'], ['cmv', 'compra de mercadoria'], ['impostos', 'impostos'], ['retiradas', 'retiradas'], ['outras_receitas', 'outras receitas']])}</select></label><button class="btn">Criar</button><div id="mcat"></div></form>` : ''}</details></div>`;
   },
   async notas() {
-    const [l, cfgN, inut, compras] = await Promise.all([api('/api/nfe/painel'), api('/api/nfe/config'), api('/api/nfe/inutilizacoes'), api('/api/nfe/compras').catch(() => [])]);
+    const [l, cfgN, inut, compras, pendML] = await Promise.all([api('/api/nfe/painel'), api('/api/nfe/config'), api('/api/nfe/inutilizacoes'), api('/api/nfe/compras').catch(() => []), api('/api/nfe/pendentes-ml').catch(() => [])]);
     window.__NFCFG = cfgN; window.__NFL = l;
     const emps = cfgN.empresas || [];
     const tipoN = { venda: 'venda', devolucao: 'devolução de venda', devolucao_fornecedor: 'devolução ao fornecedor', avulsa: 'avulsa', teste: 'teste' };
@@ -1851,6 +1851,15 @@ const TELAS = {
         <p id="nf-total"></p>
         <button class="btn primario" type="submit">Conferir e emitir</button><div id="mnota"></div>
       </form></div>` : ''}
+    ${(pendML || []).length ? `<div class="bloco"><h2>Notas que ainda não chegaram ao Mercado Livre</h2>
+      <div class="sub-titulo">Nota autorizada na SEFAZ cujo XML ainda não entrou no Mercado Livre. Envio por coleta (drop off, Places, Coletas) só aceita quando o ML pede a nota, e até lá a linha fica na situação do envio. O reenvio manda o XML que já existe — nunca emite nota nova. Nota que você anexou à mão no painel do ML continua aparecendo aqui, porque o portal não fica sabendo; nesse caso o reenvio volta como chave já usada.</div>
+      <div class="tabela"><table class="sem-ordem"><thead><tr><th>Série/Nº</th><th>Pedido</th><th>Valor</th><th>Envio</th><th>Situação do envio</th><th>Última tentativa</th><th></th></tr></thead><tbody>
+      ${pendML.map((x) => `<tr><td>${esc(x.serie)}/${esc(x.numero)}<br><small>${dt(x.criado_em)}</small></td><td><small>${esc(x.pedido_id)}</small></td><td>${brl(x.total)}</td>
+        <td>${esc(x.modo || 'sem envio do ML')}</td>
+        <td>${x.envio_substatus === 'invoice_pending' ? '<span class="pill alerta">o ML está pedindo a nota</span>' : esc([x.envio_status, x.envio_substatus].filter(Boolean).join(' / ') || '—')}</td>
+        <td>${x.job_status ? `<span class="pill ${x.job_status === 'erro' ? 'erro' : 'alerta'}">${esc(x.job_status)}${x.http_status ? ' ' + x.http_status : ''}</span>${x.job_resposta ? `<br><small>${esc(String(x.job_resposta).slice(0, 120))}</small>` : ''}` : '<small>nunca tentou</small>'}</td>
+        <td><button class="btn" data-acao="nf-reenviar-ml" data-id="${esc(x.id)}">Reenviar ao Mercado Livre</button></td></tr>`).join('')}
+      </tbody></table></div><div id="mpendml"></div></div>` : ''}
     <div class="bloco"><h2>Notas</h2>
       <div class="filtros-linha"><label class="largo">Buscar <input id="nf-busca" placeholder="número, chave, destinatário, pedido"></label>
         <label>Situação <select id="nf-st">${opt([['', 'todas'], ['autorizada', 'autorizadas'], ['rejeitada', 'rejeitadas'], ['erro', 'erro/sem resposta'], ['cancelada', 'canceladas'], ['enviando', 'enviando']])}</select></label>
@@ -2718,6 +2727,10 @@ document.addEventListener('click', async (ev) => {
       if (r2.dest) { nfPreencherDest(r2.dest); await nfCep(f); return msg('mnota', 'Itens e dados do comprador carregados do pedido. Confira o destinatário antes de emitir.', true); }
     }
     msg('mnota', 'Os dados do comprador ainda não chegaram do Mercado Livre. Clique em Buscar pedido de novo em um minuto, ou preencha o destinatário.'); }
+  if (a === 'nf-reenviar-ml') { b.disabled = true; msg('mpendml', 'Enfileirando o reenvio…', true);
+    const r = await api('/api/nfe/reenviar-ml', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) });
+    b.disabled = false;
+    return msg('mpendml', r.erro ? r.erro : `Nota ${r.nota} (pedido ${r.pedido}): ${r.resultado}`, !r.erro); }
   if (a === 'nf-buscar-ie') { const f = document.getElementById('fnota'); const doc = (f.d_doc?.value || '').replace(/\D/g, ''), uf = (f.d_UF?.value || 'SP').toUpperCase();
     if (!doc) return msg('mnota', 'Abra a nota de compra ou informe o CNPJ do fornecedor antes.');
     b.disabled = true; const r = await api('/api/fiscal/cadastro', { method: 'POST', body: JSON.stringify({ doc, uf, empresa: f.empresa?.value }) }); b.disabled = false;

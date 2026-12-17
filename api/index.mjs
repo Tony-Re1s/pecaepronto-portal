@@ -1034,6 +1034,26 @@ async function aguardarEnvioNf(pd, pedidoId, modo) {
     where not exists (select 1 from ml_jobs where caminho=$1 and ml_user_id=$2::bigint and status in ('pendente','executando'))`, ['/shipments/' + pd.envio, pd.loja, String(pedidoId)]);
   return 'aguardando o envio (' + modo + ') liberar a nota no Mercado Livre; o portal envia o XML sozinho';
 }
+// Por onde a nota de venda entra no ML, conforme o modo de envio do pedido:
+// ESPERA  — o ML só aceita quando pede (ready_to_ship + invoice_pending); quem enfileira é o mlauth ao ler o envio.
+// DIRETO  — Flex e Turbo (os dois com logistic_type self_service) e ME1 não passam por invoice_pending: o XML vai
+//           assim que a nota é autorizada, pelo mesmo recurso de importação (/shipments/{id}/invoice_data).
+// Qualquer outro caso, inclusive pedido sem envio do ML (retirada / a combinar), continua pelo anexo em
+// /packs/{id}/fiscal_documents, que é o caminho que já funciona hoje e não muda.
+const MODOS_NF_ESPERA = ['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'];
+const MODOS_NF_DIRETO = ['self_service', 'me1'];
+// Enfileira o envio do XML de uma nota JÁ autorizada. Nunca emite nota nem altera valor: a nota já está assinada aqui.
+async function mandarNfAoMl(pd, pedidoId, nfeId, usuarioId) {
+  const modo = String(pd.modo || pd.modo2 || '');
+  if (MODOS_NF_ESPERA.includes(modo)) return aguardarEnvioNf(pd, pedidoId, modo);
+  const porEnvio = !!pd.envio && MODOS_NF_DIRETO.includes(modo);
+  const tipo = porEnvio ? 'nf_envio' : 'nf_ml';
+  const caminho = porEnvio ? `/shipments/${pd.envio}/invoice_data/?siteId=MLB` : `/packs/${pd.pack || pedidoId}/fiscal_documents`;
+  await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) select $6,$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
+      where not exists (select 1 from ml_jobs where tipo in ('nf_ml','nf_envio') and referencia=$1 and status in ('pendente','executando','ok'))`,
+    [String(pedidoId), caminho, JSON.stringify({ nfe_id: String(nfeId) }), pd.loja, usuarioId, tipo]);
+  return porEnvio ? 'na fila para importar pelo envio (' + modo + ')' : 'na fila para enviar ao Mercado Livre';
+}
 async function enfileirarEstoqueMl(ids, soLoja) {
   const p = await planoEstoque(ids);
   const alvo = soLoja ? p.mudar.filter((m) => m.loja === soLoja) : p.mudar;
@@ -2005,13 +2025,7 @@ const ROTAS = {
     if (status === 'autorizada' && b.pedido && amb === 1 && tipo === 'venda') {
       const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_id::text envio, p.envio_modo modo, p.dados->'envio'->>'modo' modo2 from ml_pedidos p where p.id::text=$1`, [String(b.pedido)]);
       if (pd) {
-        const modo = String(pd.modo || pd.modo2 || '');
-        if (['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'].includes(modo)) enviadaML = await aguardarEnvioNf(pd, b.pedido, modo);
-        else {
-          await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) select 'nf_ml',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
-            where not exists (select 1 from ml_jobs where tipo='nf_ml' and referencia=$1 and status in ('pendente','executando','ok'))`, [String(b.pedido), `/packs/${pd.pack || b.pedido}/fiscal_documents`, JSON.stringify({ nfe_id: String(reg.id) }), pd.loja, u.uid]);
-          enviadaML = 'na fila para enviar ao Mercado Livre';
-        }
+        enviadaML = await mandarNfAoMl(pd, b.pedido, reg.id, u.uid);
       }
     }
     return { id: String(reg.id), status, numero, serie, chave, cStat, xMotivo, protocolo: nProt, ambiente: amb, estoque, enviada_ml: enviadaML };
@@ -2053,13 +2067,7 @@ const ROTAS = {
         if (n.pedido_id) {
           const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_id::text envio, p.envio_modo modo, p.dados->'envio'->>'modo' modo2 from ml_pedidos p where p.id::text=$1`, [String(n.pedido_id)]);
           if (pd) {
-            const modo = String(pd.modo || pd.modo2 || '');
-            if (['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'].includes(modo)) enviadaML = await aguardarEnvioNf(pd, n.pedido_id, modo);
-            else {
-              await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) select 'nf_ml',$1,'POST',$2,$3::jsonb,'pendente',$4::bigint,$5
-                where not exists (select 1 from ml_jobs where tipo='nf_ml' and referencia=$1 and status in ('pendente','executando','ok'))`, [String(n.pedido_id), `/packs/${pd.pack || n.pedido_id}/fiscal_documents`, JSON.stringify({ nfe_id: String(n.id) }), pd.loja, u.uid]);
-              enviadaML = 'na fila para enviar ao Mercado Livre';
-            }
+            enviadaML = await mandarNfAoMl(pd, n.pedido_id, n.id, u.uid);
           }
           await q(`update ml_pedidos set dados = dados - 'faturamento' where id::text=$1`, [String(n.pedido_id)]).catch(() => {});
         }
@@ -2068,6 +2076,38 @@ const ROTAS = {
     }
     if (cStat === '101') { await q(`update nfe set status='cancelada', cancelada_em=now(), xml_retorno=$1 where id=$2`, [r.corpo.slice(0, 20000), n.id]); return { situacao: 'cancelada', cStat, xMotivo, mensagem: 'A SEFAZ informa que a nota está cancelada.' }; }
     return { situacao: 'outra', cStat, xMotivo, mensagem: `SEFAZ respondeu ${cStat} — ${xMotivo}. Nada foi alterado.` };
+  },
+  // Notas de venda autorizadas em produção cujo XML ainda não chegou ao Mercado Livre.
+  // A marca é dados->'nf_ml' no pedido, gravada pelo mlauth quando o envio do XML dá certo.
+  async 'GET /api/nfe/pendentes-ml'(u) {
+    return q(`select n.id::text id, n.numero, n.serie, n.criado_em, n.pedido_id, n.total::float total,
+          coalesce(p.envio_modo, p.dados->'envio'->>'modo') modo, p.envio_id::text envio, p.dados->'envio'->>'status' envio_status,
+          p.dados->'envio'->>'substatus' envio_substatus, j.tipo job_tipo, j.status job_status, j.http_status, left(j.resposta, 300) job_resposta
+        from nfe n join empresas e on e.id=n.empresa_id
+        left join ml_pedidos p on p.id::text = n.pedido_id
+        left join lateral (select tipo, status, http_status, resposta from ml_jobs where tipo in ('nf_ml','nf_envio') and referencia=n.pedido_id order by id desc limit 1) j on true
+        where n.ambiente=1 and n.tipo='venda' and n.status='autorizada' and n.pedido_id is not null
+          and (p.dados -> 'nf_ml') is null
+          and not exists (select 1 from ml_jobs where tipo in ('nf_ml','nf_envio') and referencia=n.pedido_id and status='ok')
+          and ${EMP_VISIVEL(1)}
+        order by n.numero desc limit 50`, [u.uid]);
+  },
+  // Reenvia ao ML o XML de uma nota já autorizada. Não emite nota nova nem mexe em valor.
+  async 'POST /api/nfe/reenviar-ml'(u, url, req) {
+    const b = await req.json();
+    const [n] = await q(`select n.id::text id, n.numero, n.serie, n.pedido_id, n.status, n.ambiente, n.tipo
+        from nfe n join empresas e on e.id=n.empresa_id where n.id=$1 and ${EMP_VISIVEL(2)}`, [b.id, u.uid]);
+    if (!n) return { erro: 'Nota não encontrada.' };
+    if (n.ambiente !== 1 || n.tipo !== 'venda' || n.status !== 'autorizada') return { erro: 'Só reenvia nota de venda autorizada em produção.' };
+    if (!n.pedido_id) return { erro: 'Essa nota não está ligada a um pedido do Mercado Livre.' };
+    const [pd] = await q(`select p.ml_user_id::text loja, p.pack_id::text pack, p.envio_id::text envio, p.envio_modo modo, p.dados->'envio'->>'modo' modo2,
+        (p.dados->'nf_ml') is not null ja from ml_pedidos p where p.id::text=$1`, [String(n.pedido_id)]);
+    if (!pd) return { erro: 'Pedido não encontrado no portal.' };
+    if (pd.ja) return { erro: 'O XML dessa nota já consta como enviado ao Mercado Livre.' };
+    // envio que já deu certo antes de o portal passar a registrar a marca: não reenvia (o ML recusaria por nota duplicada)
+    const [okAntes] = await q(`select tipo, http_status from ml_jobs where tipo in ('nf_ml','nf_envio') and referencia=$1 and status='ok' order by id desc limit 1`, [String(n.pedido_id)]);
+    if (okAntes) return { erro: `O Mercado Livre já aceitou o XML dessa nota (${okAntes.tipo}, HTTP ${okAntes.http_status}). Nada a reenviar.` };
+    return { nota: n.serie + '/' + n.numero, pedido: n.pedido_id, resultado: await mandarNfAoMl(pd, n.pedido_id, n.id, u.uid) };
   },
   async 'POST /api/nfe/cancelar'(u, url, req) {
     const b = await req.json();
