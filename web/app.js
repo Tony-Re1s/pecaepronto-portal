@@ -1528,24 +1528,27 @@ const TELAS = {
     })()}`;
   },
   async massa() {
-    const [r, lotes] = await Promise.all([api('/api/anuncios'), api('/api/massa/lotes')]);
+    const [r, cesto, fila, lotes] = await Promise.all([api('/api/anuncios'), api('/api/massa/cesto'), api('/api/massa/fila'), api('/api/massa/lotes')]);
     const l = r.itens || [];
     window.__ANUN = l;
+    window.__CESTO = (cesto && cesto.itens) || [];
     window.__LOTES = Array.isArray(lotes) ? lotes : [];
-    return `<div><h1>Edição em massa</h1><div class="sub-titulo">Escolha os anúncios e a ação. Cada alteração vira um item na fila, com “antes” guardado para desfazer. Nada muda no ML com a trava de escrita desligada.</div></div>
-    <div class="bloco"><form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="margem">Preço: margem (lucro) fixa em %</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
-      <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label><button class="btn primario">Colocar na fila</button><div id="mmassa"></div>
-      <div class="sub-titulo">Margem fixa: o portal calcula o preço de cada anúncio para dar esse lucro, pela mesma conta das colunas abaixo — custo do produto, frete da faixa, embalagem e tarifa do tipo do anúncio (Premium ou Clássico). A margem é sobre o preço de venda. Antes de ir para a fila, aparece a prévia com o antes e o depois.</div></form></div>
-    <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar…" autocomplete="off"><select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option></select> <label><input type="checkbox" id="massa-todos"> marcar os visíveis</label></div>
-    <div class="bloco"><div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
-      <span id="anun-pag-status" class="suave"></span>
-      <button class="btn peq" type="button" data-acao="anun-pag-ant">‹ Anterior</button>
-      <button class="btn peq" type="button" data-acao="anun-pag-prox">Próxima ›</button>
-      <span id="massa-marcados" class="suave"></span></div>
-      <div class="sub-titulo">“Marcar os visíveis” marca só as linhas desta página, já filtradas. Cada envio à fila leva no máximo ${MASSA_MAX} anúncios, então para o catálogo inteiro vá por páginas.</div>
+    return `<div><h1>Edição em massa</h1><div class="sub-titulo">Três etapas: escolher os anúncios, juntar nos selecionados e conferir a mudança, e só então mandar ao Mercado Livre. Nada sai do portal antes da etapa 3.</div></div>
+    <div id="massa-aviso"></div>
+    <div class="bloco"><h2>1 · Todos os anúncios</h2>
+      <div class="filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off"><select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option></select> <label><input type="checkbox" id="massa-todos"> marcar os visíveis</label></div>
+      <div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
+        <span id="anun-pag-status" class="suave"></span>
+        <button class="btn peq" type="button" data-acao="anun-pag-ant">‹ Anterior</button>
+        <button class="btn peq" type="button" data-acao="anun-pag-prox">Próxima ›</button>
+        <span id="massa-marcados" class="suave"></span>
+        <button class="btn primario" type="button" data-acao="cesto-juntar">Adicionar aos selecionados ↓</button></div>
+      <div class="sub-titulo">“Marcar os visíveis” marca só as linhas desta página, já filtradas. Marque, adicione aos selecionados e repita com outro filtro: os selecionados vão somando.</div>
       <div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>30 dias · atualizado em</small></th><th>Status</th></tr></thead><tbody>
       ${l.map((i) => linhaAnuncio(i, true)).join('') || `<tr><td colspan="13" class="vazio">Nenhum anúncio. ${semDados()}</td></tr>`}
     </tbody></table></div></div>
+    ${blocoCesto(window.__CESTO)}
+    ${blocoFila(fila)}
     ${blocoLotes(window.__LOTES)}`;
   },
   async compat() {
@@ -3220,6 +3223,52 @@ async function consultar(tipo, extra, alvo) {
   if (el) el.innerHTML = '<div class="aviso">A fila está ocupada. Tente de novo em alguns minutos.</div>';
   return null;
 }
+// Etapa 2: o cesto. Junta anúncios de filtros e páginas diferentes, guardado por pessoa no banco.
+// Nada aqui foi enviado ao ML: o envio é a etapa 3, e só do que estiver marcado neste bloco.
+function blocoCesto(c) {
+  c = Array.isArray(c) ? c : [];
+  return `<div class="bloco"><h2>2 · Selecionados para mudança ${c.length ? `<span class="pill alerta">${n(c.length)} anúncio(s)</span>` : ''}</h2>
+    <div class="sub-titulo">Os selecionados ficam guardados mesmo se você fechar a tela. Escolha a ação, confira a prévia e só então mande para o Mercado Livre.</div>
+    ${!c.length ? '<div class="vazio">Nada selecionado ainda. Marque anúncios na etapa 1 e clique em “Adicionar aos selecionados”.</div>' : `
+    <form id="fmassa" class="form-cert"><label>Ação<select name="acao"><option value="preco_pct">Preço: mudar em %</option><option value="preco">Preço: valor fixo</option><option value="margem">Preço: margem (lucro) fixa em %</option><option value="estoque">Estoque: valor fixo</option><option value="pausar">Pausar</option><option value="ativar">Ativar</option></select></label>
+      <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label>
+      <button class="btn primario">Enviar ao Mercado Livre</button><div id="mmassa"></div>
+      <div class="sub-titulo">Margem fixa: o portal calcula o preço de cada anúncio para dar esse lucro, pela mesma conta das colunas da etapa 1 — custo do produto, frete da faixa, embalagem e tarifa do tipo do anúncio. A margem é sobre o preço de venda. Antes de sair daqui, aparece a prévia com o antes e o depois.</div></form>
+    <div class="filtros"><label><input type="checkbox" id="cesto-todos" checked> marcar todos</label>
+      <span id="cesto-marcados" class="suave"></span>
+      <button class="btn peq" type="button" data-acao="cesto-tirar">Tirar dos selecionados</button>
+      <button class="btn peq" type="button" data-acao="cesto-limpar">Esvaziar</button>
+      <span class="suave" style="font-size:13px">Cada envio leva no máximo ${MASSA_MAX} anúncios.</span></div>
+    <div class="tabela"><table id="tab-cesto" class="sem-ordem"><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Tipo</th><th>Preço hoje</th><th>Estoque</th><th>Status</th><th>Entrou</th></tr></thead><tbody>
+      ${c.map((i) => `<tr><td><input type="checkbox" class="cesto-sel" value="${esc(i.id)}" checked></td>
+        <td><small>${esc(i.titulo || '(anúncio não sincronizado)')}</small><br><small class="suave">${esc(i.id)}</small></td>
+        <td><small>${esc(i.sku || '')}</small></td><td><small>${i.tipo_anuncio === 'gold_pro' ? 'Premium' : i.tipo_anuncio ? 'Clássico' : '—'}</small></td>
+        <td>${brl(i.preco)}</td><td>${i.estoque == null ? '—' : n(i.estoque)}</td>
+        <td>${i.status ? `<span class="pill ${i.status === 'active' ? 'ok' : ''}">${esc(i.status === 'active' ? 'ativo' : i.status === 'paused' ? 'pausado' : i.status)}</span>` : '—'}</td>
+        <td><small class="suave">${dt(i.criado_em)}</small></td></tr>`).join('')}
+    </tbody></table></div>`}</div>`;
+}
+// Etapa 3: o que já saiu do cesto e está esperando o ML. Só aparece quando tem algo.
+function blocoFila(f) {
+  const itens = (f && f.itens) || [];
+  if (!itens.length) return '';
+  return `<div class="bloco"><h2>3 · Na fila para o Mercado Livre <span class="pill alerta">${n(f.total || itens.length)} esperando</span></h2>
+    <div class="sub-titulo">Saiu dos selecionados e está indo para o ML, 60 chamadas por minuto. Assim que o ML responde, o anúncio sai daqui e aparece embaixo, com o resultado.
+      ${f.escrita ? '<span class="pill ok">trava de escrita ligada</span>' : '<span class="pill erro">trava de escrita desligada: nada muda no ML até liberar no Admin</span>'}</div>
+    <div class="tabela"><table id="tab-fila" class="sem-ordem"><thead><tr><th>Entrou</th><th>Anúncio</th><th>SKU</th><th>Ação</th><th>Antes</th><th>Depois</th><th>Situação</th><th>Tentativas</th></tr></thead><tbody>
+      ${itens.slice(0, 300).map((i) => `<tr><td><small>${dt(i.criado_em)}</small></td>
+        <td><small>${esc(i.titulo || i.item)}</small><br><small class="suave">${esc(i.item)}</small></td><td><small>${esc(i.sku || '')}</small></td>
+        <td><small>${esc(ACAO_NOME[String(i.tipo).replace('massa_', '')] || i.tipo)}</small></td>
+        <td>${valorLote(i.antes)}</td><td><b>${valorLote(i.depois)}</b></td>
+        <td><span class="pill ${i.status === 'bloqueado' ? 'erro' : ''}">${esc(i.status)}</span>${i.tentar_apos && i.status === 'pendente' ? `<br><small class="suave">tenta às ${dt(i.tentar_apos)}</small>` : ''}</td>
+        <td>${n(i.tentativas)}</td></tr>`).join('')}
+    </tbody></table></div>${itens.length > 300 ? `<small class="suave">Mostrando 300 de ${n(itens.length)}.</small>` : ''}</div>`;
+}
+function contarMarcadosCesto() {
+  const el = document.getElementById('cesto-marcados'); if (!el) return;
+  const m = document.querySelectorAll('#tab-cesto .cesto-sel:checked').length;
+  el.innerHTML = !m ? '' : m > MASSA_MAX ? `<span class="pill alerta">${m} marcados — ${MASSA_MAX} é o máximo por envio</span>` : `${m} marcado(s)`;
+}
 // Histórico da edição em massa: um lote por envio, com o valor anterior guardado para desfazer.
 const ACAO_NOME = { margem: 'Margem fixa', preco_pct: 'Preço em %', preco: 'Preço fixo', estoque: 'Estoque fixo', pausar: 'Pausar', ativar: 'Ativar', desfazer: 'Desfazer' };
 function rotuloLote(l) {
@@ -3419,6 +3468,7 @@ document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun')
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-rasc') filtrarRascunhos(); });
 document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('rasc-sel')) contarMarcadosRasc(); });
 document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('massa-sel')) contarMarcadosMassa(); });
+document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('cesto-sel')) contarMarcadosCesto(); });
 function filtrarProdutos() {
   const g = (id) => document.getElementById(id)?.value || '';
   const t = g('filtro-prod').toLowerCase().trim(), fo = g('pf-forn'), si = g('pf-sit'), pr = g('pf-prop'), au = g('pf-auto'), an = g('pf-anun'), ca = g('pf-cad'), ve = g('pf-vend');
@@ -3456,6 +3506,7 @@ document.addEventListener('change', async (ev) => {
   if (el.form && el.form.id === 'fanun') atualizarPreviaAnuncio();
   if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
   if (el.id === 'massa-todos') { document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosMassa(); }
+  if (el.id === 'cesto-todos') { document.querySelectorAll('#tab-cesto .cesto-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosCesto(); }
   // marca só o que está na tela agora (filtro + página), nunca a lista inteira escondida
   if (el.id === 'rasc-todos') { document.querySelectorAll('#tab-rasc tbody tr:not([hidden]) .rasc-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosRasc(); }
   if (el.id === 'rasc-fase' || el.id === 'rasc-lote') filtrarRascunhos();
@@ -3546,8 +3597,8 @@ document.addEventListener('submit', async (ev) => {
     const amostra = itens.slice(0, 6).map((i) => i.codigo).join(', ') + (itens.length > 6 ? ` e mais ${itens.length - 6}` : '');
     if (!(await confirmarTela(`Aplicar o NCM ${d.ncm} em ${itens.length} produto(s) que estão sem NCM nesta lista: ${amostra}. Confirma?`, 'Aplicar'))) return;
     await enviar('/api/produtos', { itens }, 'mncm'); }
-  if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('.massa-sel:checked')].map((c) => c.value);
-    if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
+  if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('#tab-cesto .cesto-sel:checked')].map((c) => c.value);
+    if (!itens.length) return msg('mmassa', 'Marque os anúncios nos selecionados.');
     if (itens.length > MASSA_MAX) return msg('mmassa', `Você marcou ${itens.length} anúncios e cada envio leva no máximo ${MASSA_MAX}. Desmarque o excedente ou vá por páginas — lembre que as marcações de outras páginas continuam valendo.`);
     // margem fixa recalcula preço por anúncio: mostra a prévia antes de deixar mandar para a fila
     if (d.acao === 'margem') {
@@ -3562,10 +3613,16 @@ document.addEventListener('submit', async (ev) => {
         </tbody></table></div>${p.linhas.length > 200 ? `<small>Mostrando 200 de ${p.linhas.length}.</small>` : ''}`;
       if (!muda.length) return;
       if (!(await confirmarTela(`Colocar ${muda.length} mudança(s) de preço na fila, para margem de ${p.margem}%?`))) return;
-      return enviar('/api/massa', { ...d, itens }, 'mmassa', false);
+      const env = await api('/api/massa', { method: 'POST', body: JSON.stringify({ ...d, itens }) });
+      if (env.erro) return msg('mmassa', env.erro);
+      await rotear();
+      return msg('massa-aviso', `${n(env.jobs)} alteração(ões) de preço saíram dos selecionados e entraram na fila. ${env.aviso || ''}`, true);
     }
-    if (!(await confirmarTela(`Colocar ${itens.length} alteração(ões) na fila?`))) return;
-    await enviar('/api/massa', { ...d, itens }, 'mmassa', false); }
+    if (!(await confirmarTela(`Mandar ${itens.length} alteração(ões) ao Mercado Livre?\n\nElas saem dos selecionados e entram na fila, de onde o portal envia 60 por minuto.`, 'Mandar'))) return;
+    const env = await api('/api/massa', { method: 'POST', body: JSON.stringify({ ...d, itens }) });
+    if (env.erro) return msg('mmassa', env.erro);
+    await rotear();
+    msg('massa-aviso', `${n(env.jobs)} alteração(ões) saíram dos selecionados e entraram na fila. ${env.aviso || ''}`, true); }
   if (id === 'fprodcsv') { ev.preventDefault(); const arq = f.arq.files[0]; if (!arq) return;
     msg('mprodcsv', 'Lendo a planilha…', true);
     let linhas; try { linhas = await lerPlanilhaProdutos(arq); } catch { return msg('mprodcsv', 'Não consegui ler a planilha.'); }
@@ -3780,6 +3837,28 @@ document.addEventListener('click', async (ev) => {
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
   if (a === 'rasc-pag-ant') { window.__RASC_PAG = Math.max(1, (window.__RASC_PAG || 1) - 1); paginarRascunhos(); }
   if (a === 'rasc-pag-prox') { window.__RASC_PAG = (window.__RASC_PAG || 1) + 1; paginarRascunhos(); }
+  if (a === 'cesto-juntar') {
+    const itens = [...document.querySelectorAll('#tab-anun .massa-sel:checked')].map((c) => c.value);
+    if (!itens.length) return msg('massa-aviso', 'Marque os anúncios na etapa 1 antes de adicionar.');
+    const r = await api('/api/massa/cesto', { method: 'POST', body: JSON.stringify({ acao: 'juntar', itens }) });
+    if (r.erro) return msg('massa-aviso', r.erro);
+    await rotear();
+    msg('massa-aviso', `${n(r.juntados)} anúncio(s) adicionados aos selecionados. Agora são ${n(r.total)}.${r.fora ? ` ${n(r.fora)} ficaram de fora (loja sem acesso).` : ''}`, true);
+  }
+  if (a === 'cesto-tirar') {
+    const itens = [...document.querySelectorAll('#tab-cesto .cesto-sel:checked')].map((c) => c.value);
+    if (!itens.length) return msg('mmassa', 'Marque o que quer tirar dos selecionados.');
+    const r = await api('/api/massa/cesto', { method: 'POST', body: JSON.stringify({ acao: 'tirar', itens }) });
+    if (r.erro) return msg('mmassa', r.erro);
+    await rotear();
+    msg('massa-aviso', `${n(r.tirados)} tirado(s) dos selecionados. Agora são ${n(r.total)}.`, true);
+  }
+  if (a === 'cesto-limpar') {
+    if (!(await confirmarTela(`Esvaziar os selecionados (${n((window.__CESTO || []).length)} anúncio(s))?\n\nNada foi enviado ao Mercado Livre, então isso só limpa a sua lista.`, 'Esvaziar'))) return;
+    const r = await api('/api/massa/cesto', { method: 'POST', body: JSON.stringify({ acao: 'limpar' }) });
+    if (r.erro) return msg('mmassa', r.erro);
+    await rotear();
+  }
   if (a === 'lote-ver') {
     const linha = document.getElementById('lote-' + b.dataset.id); if (!linha) return;
     if (!linha.hidden) { linha.hidden = true; b.textContent = 'Ver itens'; return; }
@@ -4002,7 +4081,7 @@ async function rotear() {
     if (rota === 'produtos') iniciarProdutos();
     if (rota === 'anuncios') { window.__ANUN_PAG = 1; const s = document.getElementById('af-tam'); if (s) s.value = String(window.__ANUN_TAM ?? 20); paginarAnuncios(); }
     // a tela de rascunhos abre já filtrada em "A enviar", que é onde se trabalha
-    if (rota === 'massa') { window.__ANUN_PAG = 1; const s = document.getElementById('af-tam'); if (s) s.value = String(window.__ANUN_TAM ?? 20); paginarAnuncios(); contarMarcadosMassa(); }
+    if (rota === 'massa') { window.__ANUN_PAG = 1; const s = document.getElementById('af-tam'); if (s) s.value = String(window.__ANUN_TAM ?? 20); paginarAnuncios(); contarMarcadosMassa(); contarMarcadosCesto(); }
     if (rota === 'cadastro') { window.__RASC_PAG = 1; const s = document.getElementById('rasc-tam'); if (s) s.value = String(window.__RASC_TAM ?? 20); filtrarRascunhos(); }
     if (rota === 'compat') cvMostrar();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
