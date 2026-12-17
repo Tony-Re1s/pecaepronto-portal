@@ -1527,13 +1527,14 @@ const TELAS = {
     })()}`;
   },
   async massa() {
-    const [r, cesto, fila, lotes] = await Promise.all([api('/api/anuncios'), api('/api/massa/cesto'), api('/api/massa/fila'), api('/api/massa/lotes')]);
+    const [r, cesto, fila, lotes, custos] = await Promise.all([api('/api/anuncios'), api('/api/massa/cesto'), api('/api/massa/fila'), api('/api/massa/lotes'), api('/api/custos/mudancas?dias=30')]);
     const l = r.itens || [];
     window.__ANUN = l;
     window.__CESTO = (cesto && cesto.itens) || [];
     window.__LOTES = Array.isArray(lotes) ? lotes : [];
     return `<div><h1>Edição em massa</h1><div class="sub-titulo">Três etapas: escolher os anúncios, juntar nos selecionados e conferir a mudança, e só então mandar ao Mercado Livre. Nada sai do portal antes da etapa 3.</div></div>
     <div id="massa-aviso"></div>
+    ${blocoCustos(custos)}
     <div class="bloco"><h2>1 · Todos os anúncios</h2>
       ${filtrosAnuncios(l, '<label><input type="checkbox" id="massa-todos"> marcar os visíveis</label>')}
       <div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
@@ -3282,6 +3283,25 @@ function passaFiltrosAnuncio(tr) {
   }
   return true;
 }
+// Custos que mudaram desde a última vez. O histórico vem de um gatilho no banco, então pega qualquer caminho
+// de escrita. O bloco só mostra e oferece jogar os afetados no cesto — não reprecifica nada sozinho.
+function blocoCustos(c) {
+  const ms = (c && c.mudancas) || [];
+  if (!ms.length) return '';
+  const subiu = ms.filter((m) => m.var_pct > 0), itens = [...new Set(ms.flatMap((m) => m.itens || []))];
+  return `<div class="bloco" style="border-top:3px solid var(--ambar)">
+    <h2 style="border-left-color:var(--ambar)">Custo mudou nos últimos ${n(c.dias)} dias <span class="pill alerta">${n(ms.length)} produto(s)</span></h2>
+    <div class="sub-titulo">${subiu.length ? `<b>${n(subiu.length)}</b> subiram de custo, então a margem desses anúncios caiu. ` : ''}Ao todo <b>${n(itens.length)}</b> anúncio(s) ativos dependem destes códigos.
+      O portal não reprecifica nada sozinho: use o botão para jogá-los nos selecionados e conferir a prévia.</div>
+    <div class="acoes">${itens.length ? `<button class="btn primario" type="button" data-acao="custos-cesto">Jogar os ${n(itens.length)} anúncios nos selecionados ↓</button>` : ''}</div>
+    <div class="tabela"><table class="sem-ordem"><thead><tr><th>Código</th><th>Produto</th><th>Custo antes</th><th>Custo agora</th><th>Variação</th><th>Anúncios</th><th>Quando</th></tr></thead><tbody>
+      ${ms.slice(0, 50).map((m) => `<tr><td><small>${esc(m.codigo)}</small></td><td><small>${esc(m.nome || '')}</small></td>
+        <td>${brl(m.antes)}</td><td><b>${brl(m.depois)}</b></td>
+        <td><span class="pill ${m.var_pct > 0 ? 'erro' : 'ok'}">${m.var_pct > 0 ? '+' : ''}${String(m.var_pct).replace('.', ',')}%</span></td>
+        <td>${n(m.anuncios)}</td><td><small class="suave">${dt(m.em)}</small></td></tr>`).join('')}
+    </tbody></table></div>${ms.length > 50 ? `<small class="suave">Mostrando 50 de ${n(ms.length)}.</small>` : ''}
+    <div id="mcustos"></div></div>`;
+}
 // Etapa 2: o cesto. Junta anúncios de filtros e páginas diferentes, guardado por pessoa no banco.
 // Nada aqui foi enviado ao ML: o envio é a etapa 3, e só do que estiver marcado neste bloco.
 function blocoCesto(c) {
@@ -3903,6 +3923,15 @@ document.addEventListener('click', async (ev) => {
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
   if (a === 'rasc-pag-ant') { window.__RASC_PAG = Math.max(1, (window.__RASC_PAG || 1) - 1); paginarRascunhos(); }
   if (a === 'rasc-pag-prox') { window.__RASC_PAG = (window.__RASC_PAG || 1) + 1; paginarRascunhos(); }
+  if (a === 'custos-cesto') {
+    const c = await api('/api/custos/mudancas?dias=30');
+    const itens = [...new Set(((c && c.mudancas) || []).flatMap((m) => m.itens || []))];
+    if (!itens.length) return msg('mcustos', 'Nenhum anúncio ativo depende destes códigos.');
+    const r = await api('/api/massa/cesto', { method: 'POST', body: JSON.stringify({ acao: 'juntar', itens }) });
+    if (r.erro) return msg('mcustos', r.erro);
+    await rotear();
+    msg('massa-aviso', `${n(r.juntados)} anúncio(s) afetados por mudança de custo foram para os selecionados. Agora são ${n(r.total)}. Nada foi enviado ao Mercado Livre.`, true);
+  }
   if (a === 'filtros-limpar') {
     for (const id of [...FILTROS_IDS, 'filtro-st', 'filtro-anun']) { const el = document.getElementById(id); if (el) el.value = ''; }
     filtrarTabela();
