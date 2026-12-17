@@ -3056,7 +3056,7 @@ Responda só com o texto da resposta.`;
   // ---------- anúncios ----------
   async 'GET /api/anuncios'(u) {
     const ids = await idsNivel(u, 1);
-    const itens = await q(`select i.id, i.ml_user_id::text loja, i.titulo, i.preco, i.status, i.sub_status, i.estoque, i.vendidos, i.tipo_anuncio, i.sku, i.permalink, i.thumb, i.catalogo, i.saude, i.frete_gratis,
+    const itens = await q(`select i.id, i.ml_user_id::text loja, i.titulo, i.preco, i.preco_portal, i.preco_portal_em, i.status, i.sub_status, i.estoque, i.vendidos, i.tipo_anuncio, i.sku, i.permalink, i.thumb, i.catalogo, i.saude, i.frete_gratis,
         i.atualizado, i.sincronizado_em, (i.dados->>'fotos')::int fotos, i.dados->'fotos_urls' fotos_urls, i.dados->'tags' tags, i.dados->>'logistica' logistica, l.dono_id,
         (i.dados->'raiox'->>'visitas')::int visitas, i.dados->'raiox'->>'visitas_em' visitas_em,
         (i.dados->'raiox'->>'descricao_tam')::int descricao_tam, i.dados->'raiox'->>'descricao_em' descricao_em, (i.dados->'raiox'->>'desc_brinde')::boolean desc_brinde, (i.dados->'raiox'->>'desc_codfab')::boolean desc_codfab,
