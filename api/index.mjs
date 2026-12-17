@@ -880,6 +880,22 @@ function decomporPreco(preco, tipo, info, R) {
 // telas) para o preço. preço = (custo + frete + embalagem) / (1 − tarifa% − margem%). O frete depende da faixa de preço,
 // então itera até parar de mudar; no fim confere a margem que o preço realmente entrega e, se não fechar, devolve erro
 // em vez de um preço que não dá a margem pedida. Arredonda para cima, para a margem nunca sair abaixo da pedida.
+// Arredonda sempre para CIMA até a terminação escolhida. Para baixo derrubaria a margem pedida.
+function arredondarPreco(preco, modo) {
+  const p = r2(preco);
+  if (modo === 'inteiro') return Math.ceil(p);
+  const term = modo === '90' ? 0.9 : modo === '99' ? 0.99 : null;
+  if (term == null) return p;
+  const base = Math.floor(p), alvo = r2(base + term);
+  return alvo + 1e-9 >= p ? alvo : r2(base + 1 + term);
+}
+const MODOS_ARREDONDAR = ['90', '99', 'inteiro'];
+// Trava de variação: recusa o item quando a mudança passa do limite, para erro de custo não virar preço absurdo.
+function variacaoDemais(antes, depois, limitePct) {
+  if (!(limitePct > 0) || !(Number(antes) > 0)) return null;
+  const v = ((Number(depois) - Number(antes)) / Number(antes)) * 100;
+  return Math.abs(v) > limitePct ? `variação de ${v > 0 ? '+' : ''}${Math.round(v * 10) / 10}% passa da trava de ${limitePct}%` : null;
+}
 // precoAtual entra só para a trava do frete grátis: acima do limite (R$ 79) o frete grátis é obrigatório e o ML
 // banca parte dele; abaixo, quem paga o envio é o ML e o vendedor paga tarifa por unidade. São dois regimes
 // diferentes, então o cálculo não pode "achar" margem empurrando o anúncio para baixo da linha.
@@ -3117,6 +3133,20 @@ Responda só com o texto da resposta.`;
     const alvo = Array.isArray(b.itens) ? b.itens.filter((x) => /^MLB\d{6,14}$/.test(x)).slice(0, 500) : [];
     if (!alvo.length) return { erro: 'Escolha os anúncios.' };
     const acao = b.acao, v = numQtd(b.valor);
+    // opções de segurança e de agendamento, valem para qualquer ação de preço
+    const arredondar = MODOS_ARREDONDAR.includes(String(b.arredondar || '')) ? String(b.arredondar) : null;
+    const pisoMargem = numQtd(b.piso_margem);
+    if (pisoMargem !== null && !(pisoMargem >= 0 && pisoMargem <= 90)) return { erro: 'Margem mínima inválida (de 0 a 90%).' };
+    const travaPct = numQtd(b.trava_pct);
+    if (travaPct !== null && !(travaPct > 0 && travaPct <= 500)) return { erro: 'Trava de variação inválida (maior que 0 e até 500%).' };
+    // agendamento: a fila já respeita tentar_apos, então agendar é só nascer com a data no job
+    let quando = null;
+    if (b.quando) {
+      const d = new Date(b.quando);
+      if (isNaN(d.getTime())) return { erro: 'Data do agendamento inválida.' };
+      if (d.getTime() > Date.now() + 2 * 60 * 1000) quando = d.toISOString();
+      if (d.getTime() > Date.now() + 365 * 864e5) return { erro: 'Agendamento muito longe: no máximo um ano.' };
+    }
     const jobs = [];
     // Margem fixa: o preço é calculado por anúncio, a partir do custo do produto, do frete da faixa, da embalagem e da
     // tarifa do tipo do anúncio. Com previa=true nada entra na fila: devolve antes/depois para conferir na tela.
@@ -3139,36 +3169,81 @@ Responda só com o texto da resposta.`;
         const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
         const antes = decomporPreco(i.preco, i.tipo_anuncio, inf, R);
         const novo = precoParaMargem(i.tipo_anuncio, inf, R, v, Number(i.preco));
-        return { id: i.id, titulo: i.titulo, loja: String(i.ml_user_id), tipo: i.tipo_anuncio, custo: inf ? inf.custo : null,
+        const linha = { id: i.id, titulo: i.titulo, loja: String(i.ml_user_id), tipo: i.tipo_anuncio, custo: inf ? inf.custo : null,
           preco: Number(i.preco), margem_pct: antes.margem_pct, preco_novo: novo.preco ?? null, margem_nova: novo.margem_pct ?? null, erro: novo.erro || null };
+        if (linha.erro || linha.preco_novo == null) return linha;
+        // arredondar é sempre para cima, então a margem só sobe; mesmo assim é conferida de novo
+        if (arredondar) {
+          const cru = linha.preco_novo;
+          linha.preco_novo = arredondarPreco(cru, arredondar);
+          if (linha.preco_novo !== cru) linha.preco_cru = cru;
+          linha.margem_nova = decomporPreco(linha.preco_novo, i.tipo_anuncio, inf, R).margem_pct;
+        }
+        if (pisoMargem !== null && linha.margem_nova != null && linha.margem_nova < pisoMargem) linha.erro = `ficaria em ${linha.margem_nova}%, abaixo da margem mínima de ${pisoMargem}%`;
+        const tv = linha.erro ? null : variacaoDemais(linha.preco, linha.preco_novo, travaPct);
+        if (tv) linha.erro = tv;
+        return linha;
       });
       const aplicar = linhas.filter((l) => l.preco_novo != null && Math.abs(l.preco_novo - l.preco) >= 0.01);
       if (b.previa) return { previa: true, margem: v, linhas, vao: aplicar.length, iguais: linhas.filter((l) => l.preco_novo != null && Math.abs(l.preco_novo - l.preco) < 0.01).length, fora: linhas.filter((l) => l.erro).length };
       if (!aplicar.length) return { erro: 'Nenhum preço a mudar: ' + (linhas.find((l) => l.erro)?.erro || 'os anúncios escolhidos já estão nessa margem.') };
-      const lote = await novoLote(u, 'margem', { margem: v }, aplicar.length, Number(aplicar[0].loja));
-      for (const l of aplicar) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id) values('massa_margem', $1, 'PUT', '/items/' || $1, $2::jsonb, $3::jsonb, $4::bigint, 'pendente', $5, $6)`,
-        [l.id, JSON.stringify({ price: l.preco_novo }), JSON.stringify({ price: Number(l.preco) }), lote, Number(l.loja), u.uid]);
+      const lote = await novoLote(u, 'margem', { margem: v, arredondar, piso_margem: pisoMargem, trava_pct: travaPct, quando }, aplicar.length, Number(aplicar[0].loja));
+      for (const l of aplicar) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id, tentar_apos) values('massa_margem', $1, 'PUT', '/items/' || $1, $2::jsonb, $3::jsonb, $4::bigint, 'pendente', $5, $6, $7::timestamptz)`,
+        [l.id, JSON.stringify({ price: l.preco_novo }), JSON.stringify({ price: Number(l.preco) }), lote, Number(l.loja), u.uid, quando]);
       await q(`delete from massa_cesto where usuario_id=$1 and item_id = any($2::text[])`, [u.uid, aplicar.map((l) => l.id)]);
       return { ok: true, jobs: aplicar.length, lote, fora: linhas.filter((l) => l.erro).length,
-        aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
+        aviso: ((await cfg('fila_escrita_ativa')) === 'sim' ? (quando ? 'Agendado na fila.' : 'Na fila.') : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.') };
     }
-    const itens = await q(`select id, ml_user_id, preco, estoque, status from ml_itens where id = any($1::text[]) and ml_user_id = any($2::bigint[])`, [alvo, ids]);
+    const itens = await q(`select i.id, i.ml_user_id, i.preco, i.estoque, i.status, i.titulo, i.sku, i.tipo_anuncio, l.dono_id
+        from ml_itens i join lojas l on l.ml_user_id=i.ml_user_id where i.id = any($1::text[]) and i.ml_user_id = any($2::bigint[])`, [alvo, ids]);
     if (!itens.length) return { erro: 'Escolha os anúncios.' };
+    const mexePreco = acao === 'preco_pct' || acao === 'preco';
+    // a margem mínima só pode ser conferida com custo e frete na mão, então o enriquecimento é feito
+    // apenas quando a ação mexe no preço e o piso foi pedido
+    let Rp = null, infoP = null, freteP = {};
+    if (mexePreco) Rp = await regrasPreco();
+    if (mexePreco && pisoMargem !== null) {
+      infoP = await custoPorSku(itens.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })), true);
+      const fp = await q(`select x->>'id' item, round(avg(p.frete_vendedor),2) m, count(*)::int n from ml_pedidos p, jsonb_array_elements(p.itens) x
+          where p.ml_user_id = any($1::bigint[]) and p.status<>'cancelled' and p.frete_vendedor is not null and p.criado > now() - interval '120 days' group by 1`, [ids]);
+      freteP = Object.fromEntries(fp.map((f) => [f.item, f]));
+    }
+    const recusados = [];
     for (const i of itens) {
       let corpo;
       if (acao === 'pausar') corpo = { status: 'paused' };
       else if (acao === 'ativar') corpo = { status: 'active' };
-      else if (acao === 'preco_pct' && v !== null && Math.abs(v) <= 50) corpo = { price: Math.round(Number(i.preco) * (1 + v / 100) * 100) / 100 };
+      else if (acao === 'preco_pct' && v !== null && Math.abs(v) <= 50) corpo = { price: r2(Number(i.preco) * (1 + v / 100)) };
       else if (acao === 'preco' && v !== null && v > 0) corpo = { price: v };
       else if (acao === 'estoque' && v !== null && v >= 0 && v <= 99999) corpo = { available_quantity: Math.floor(v) };
       else return { erro: 'Ação ou valor inválido (preço em % aceita de -50 a 50).' };
+      if (mexePreco) {
+        if (arredondar) corpo.price = arredondarPreco(corpo.price, arredondar);
+        // mesma trava da margem: acima do limite o frete grátis é obrigatório e o ML banca parte; abaixo é outro regime
+        const lim = Rp.limite_frete_gratis ?? 79;
+        if (Number(i.preco) >= lim && corpo.price < lim) {
+          recusados.push({ id: i.id, titulo: i.titulo, erro: `cairia de R$ ${f2(i.preco).replace('.', ',')} para R$ ${f2(corpo.price).replace('.', ',')}, cruzando os R$ ${lim}: sairia do frete grátis obrigatório` });
+          continue;
+        }
+        if (pisoMargem !== null) {
+          const base = infoP[i.dono_id + '|' + limpaSku(i.sku)], f = freteP[i.id];
+          const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
+          const d = decomporPreco(corpo.price, i.tipo_anuncio, inf, Rp);
+          if (d.margem_pct == null) { recusados.push({ id: i.id, titulo: i.titulo, erro: 'sem custo ou peso para conferir a margem mínima' }); continue; }
+          if (d.margem_pct < pisoMargem) { recusados.push({ id: i.id, titulo: i.titulo, erro: `ficaria em ${d.margem_pct}%, abaixo da margem mínima de ${pisoMargem}%` }); continue; }
+        }
+        const tv = variacaoDemais(i.preco, corpo.price, travaPct);
+        if (tv) { recusados.push({ id: i.id, titulo: i.titulo, erro: tv }); continue; }
+      }
       jobs.push([i.id, i.ml_user_id, corpo, valorAnterior(acao, i)]);
     }
-    const lote = await novoLote(u, acao, { valor: v }, jobs.length, itens[0].ml_user_id);
-    for (const [id, ml, corpo, antes] of jobs) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id) values('massa_' || $1, $2, 'PUT', '/items/' || $2, $3::jsonb, $4::jsonb, $5::bigint, 'pendente', $6, $7)`,
-      [acao, id, JSON.stringify(corpo), JSON.stringify(antes), lote, ml, u.uid]);
+    if (!jobs.length) return { erro: `Nenhum anúncio passou nas travas: ${recusados[0] ? recusados[0].erro : 'nada a mudar'}.`, recusados: recusados.slice(0, 50) };
+    const lote = await novoLote(u, acao, { valor: v, arredondar, piso_margem: pisoMargem, trava_pct: travaPct, quando }, jobs.length, itens[0].ml_user_id);
+    for (const [id, ml, corpo, antes] of jobs) await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, antes, lote, status, ml_user_id, usuario_id, tentar_apos) values('massa_' || $1, $2, 'PUT', '/items/' || $2, $3::jsonb, $4::jsonb, $5::bigint, 'pendente', $6, $7, $8::timestamptz)`,
+      [acao, id, JSON.stringify(corpo), JSON.stringify(antes), lote, ml, u.uid, quando]);
     await q(`delete from massa_cesto where usuario_id=$1 and item_id = any($2::text[])`, [u.uid, jobs.map(([id]) => id)]);
-    return { ok: true, jobs: jobs.length, lote, aviso: (await cfg('fila_escrita_ativa')) === 'sim' ? 'Na fila.' : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.' };
+    return { ok: true, jobs: jobs.length, lote, recusados: recusados.slice(0, 50), fora: recusados.length,
+      aviso: ((await cfg('fila_escrita_ativa')) === 'sim' ? (quando ? 'Agendado na fila.' : 'Na fila.') : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.') };
   },
   async 'GET /api/massa/cesto'(u) {
     // etapa 2: os anúncios que o usuário juntou para mudar. Fica guardado por pessoa e sobrevive a fechar a tela.
