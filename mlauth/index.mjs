@@ -192,7 +192,7 @@ async function gravarPedidos(ml, lista) {
     tarifa: (o.order_items || []).reduce((s, i) => s + Number(i.sale_fee || 0) * Number(i.quantity || 1), 0),
     itens: (o.order_items || []).map((i) => ({ id: i.item && i.item.id, titulo: i.item && i.item.title, sku: i.item && i.item.seller_sku, qtd: i.quantity, unit: i.unit_price, tarifa: i.sale_fee, tipo: i.listing_type_id })),
     envio_id: o.shipping && o.shipping.id || null, comprador_id: o.buyer && o.buyer.id || null, pack_id: o.pack_id || null, tags: o.tags || [],
-    dados: { cancelamento: o.cancel_detail ? { motivo: o.cancel_detail.description || o.cancel_detail.code } : null, mediacoes: (o.mediations || []).map((m) => m.id), pagamentos: (o.payments || []).map((p) => ({ status: p.status, metodo: p.payment_type, parcelas: p.installments, valor: p.transaction_amount, frete_pago: p.shipping_cost, reembolsado: p.transaction_amount_refunded })) },
+    dados: { cancelamento: o.cancel_detail ? { motivo: o.cancel_detail.description || o.cancel_detail.code } : null, mediacoes: (o.mediations || []).map((m) => m.id), pagamentos: (o.payments || []).map((p) => ({ status: p.status, metodo: p.payment_type, parcelas: p.installments, valor: p.transaction_amount, frete_pago: p.shipping_cost, total_pago: p.total_paid_amount, reembolsado: p.transaction_amount_refunded })) },
   }));
   if (!rows.length) return 0;
   await q(`insert into ml_pedidos(id,ml_user_id,criado,fechado,status,total,pago,tarifa,itens,envio_id,comprador_id,pack_id,tags,sincronizado_em,dados)

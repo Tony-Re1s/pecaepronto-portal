@@ -2555,7 +2555,12 @@ function nfTotal() {
   let soma = 0;
   document.querySelectorAll('#nf-itens tbody tr').forEach((tr) => { const q = Number((tr.querySelector('[data-c=qtd]')?.value || '0').replace(',', '.')), v = Number((tr.querySelector('[data-c=vUn]')?.value || '0').replace(',', '.')); const t = q * v; soma += t; const c = tr.querySelector('.nf-tot'); if (c) c.textContent = brl(t); });
   const fr = Number(String(f.frete.value || 0).replace(',', '.')), ds = Number(String(f.desconto.value || 0).replace(',', '.'));
-  document.getElementById('nf-total').innerHTML = `Produtos ${brl(soma)} + frete ${brl(fr)} − desconto ${brl(ds)} = <b>Total da nota ${brl(soma + fr - ds)}</b>`;
+  const tot = soma + fr - ds, pg = f.dataset.pago ? Number(f.dataset.pago) : null;
+  // a nota de venda tem de fechar com o valor pago pelo comprador (frete pago por ele incluído)
+  const conf = pg == null ? '' : Math.abs(tot - pg) < 0.005
+    ? ' · <span class="pill ok">confere com o valor pago pelo comprador</span>'
+    : ` · <span class="pill alerta">o comprador pagou ${brl(pg)} — diferença de ${brl(tot - pg)}</span>`;
+  document.getElementById('nf-total').innerHTML = `Produtos ${brl(soma)} + frete ${brl(fr)} − desconto ${brl(ds)} = <b>Total da nota ${brl(tot)}</b>${conf}`;
 }
 function nfSerieAuto() {
   const f = document.getElementById('fnota'); if (!f || f.serie.dataset.manual) return;
@@ -2569,6 +2574,7 @@ function nfAjustarForm() {
   const f = document.getElementById('fnota'); if (!f) return;
   const t = f.tipo.value;
   nfSerieAuto();
+  if (t !== 'venda') f.dataset.pago = ''; // o valor pago pelo comprador só vale para a nota de venda de um pedido
   f.querySelectorAll('[data-nf]').forEach((el) => { el.hidden = !el.dataset.nf.split(' ').includes(t); });
   const tb = document.querySelector('#nf-itens tbody');
   const modoCompra = t === 'devolucao_fornecedor', eraCompra = tb.dataset.modo === 'compra';
@@ -2629,7 +2635,9 @@ document.addEventListener('submit', async (ev) => {
     if (!confirm(`Emitir nota de ${({ devolucao: 'devolução de venda', devolucao_fornecedor: 'devolução ao fornecedor' })[v.tipo] || v.tipo} em ${amb}?\n\nDestinatário: ${v.d_xNome}\n${itens.length} item(ns)\n${document.getElementById('nf-total').textContent}`)) return;
     const bt = f.querySelector('button[type=submit]'); bt.disabled = true; msg('mnota', 'Montando, assinando e enviando para a SEFAZ-SP…', true);
     let r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify(corpo) });
-    if (r.duplicada && confirm(r.erro + '\n\nEmitir mesmo assim?')) r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify({ ...corpo, forcar: true }) });
+    if (r.duplicada && confirm(r.erro + '\n\nEmitir mesmo assim?')) { corpo.forcar = true; r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify(corpo) }); }
+    // nota com valor diferente do que o comprador pagou: só sai com confirmação explícita
+    if (r.divergencia_valor && confirm(r.erro + '\n\nEmitir assim mesmo?\n\nA nota vai sair com valor diferente do que o comprador pagou. O Mercado Livre pode recusar a importação (e travar o envio) ou pedir nota complementar.')) { corpo.forcar_valor = true; r = await api('/api/nfe/emitir', { method: 'POST', body: JSON.stringify(corpo) }); }
     bt.disabled = false;
     // conexão caiu no envio: a nota pode ter sido autorizada; consulta sozinho (até 3 vezes) antes de devolver a tela
     if (r.erro && r.id) {
@@ -2696,7 +2704,10 @@ document.addEventListener('click', async (ev) => {
     const r = await api('/api/nfe/pedido?id=' + id); if (r.erro) return msg('mnota', r.erro);
     if (r.empresa && f.empresa.querySelector(`option[value="${r.empresa}"]`)) f.empresa.value = r.empresa; nfSerieAuto();
     f.loja.value = r.loja; document.querySelector('#nf-itens tbody').innerHTML = r.itens.map(nfLinha).join('');
-    document.getElementById('nf-pedinfo').innerHTML = `${esc(r.apelido)} · ${brl(r.total)}${r.nota_existente ? ` · <b>já tem a nota ${esc(r.nota_existente.numero)}</b>` : ''}${r.itens.some((i) => i.falta_ncm) ? ' · <b>produto sem NCM: preencha</b>' : ''}`;
+    // frete pago pelo comprador e desconto/cupom vêm do pedido, para a nota fechar com o valor que ele pagou
+    f.frete.value = Number(r.frete || 0).toFixed(2).replace('.', ','); f.desconto.value = Number(r.desconto || 0).toFixed(2).replace('.', ',');
+    f.dataset.pago = r.pago == null ? '' : String(r.pago);
+    document.getElementById('nf-pedinfo').innerHTML = `${esc(r.apelido)} · produtos ${brl(r.total)}${r.pago != null ? ` · pago pelo comprador <b>${brl(r.pago)}</b>` : ' · <b>valor pago ainda não sincronizado</b>'}${r.frete ? ` · frete do comprador ${brl(r.frete)}` : ''}${r.acrescimo ? ` · <b>acréscimo de ${brl(r.acrescimo)} (juros do parcelamento): lance antes de emitir</b>` : ''}${r.nota_existente ? ` · <b>já tem a nota ${esc(r.nota_existente.numero)}</b>` : ''}${r.itens.some((i) => i.falta_ncm) ? ' · <b>produto sem NCM: preencha</b>' : ''}`;
     nfTotal();
     if (r.dest) { nfPreencherDest(r.dest); await nfCep(f); return msg('mnota', 'Itens e dados do comprador carregados do pedido. Confira o destinatário antes de emitir.', true); }
     msg('mnota', 'Itens carregados. Buscando os dados do comprador no Mercado Livre…', true);
