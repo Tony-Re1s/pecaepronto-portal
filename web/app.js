@@ -3235,7 +3235,8 @@ function filtrosAnuncios(l, extra = '') {
   return `<div class="filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
       <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select>
       ${extra}</div>
-    <div class="filtros-linha">
+    <details class="mais filtros-mais" ${matchMedia('(max-width:720px)').matches ? '' : 'open'}><summary>Mais filtros <span id="filtros-ativos" class="suave"></span></summary>
+    <div class="filtros-linha" style="margin-top:8px">
       ${lojas.length > 1 ? `<label>Loja <select id="af-loja"><option value="">todas (${lojas.length})</option>${lojas.map((v) => `<option value="${esc(v)}">${esc(nomeLoja(v))}</option>`).join('')}</select></label>` : ''}
       <label>Tipo <select id="af-tipo"><option value="">todos</option><option value="premium">Premium</option><option value="classico">Clássico</option></select></label>
       <label>Margem atual <select id="af-margem"><option value="">todas</option><option value="neg">negativa</option><option value="-15">abaixo de 15%</option><option value="-20">abaixo de 20%</option><option value="-30">abaixo de 30%</option><option value="20-30">de 20% a 30%</option><option value="+30">acima de 30%</option><option value="sem">sem margem calculada</option></select></label>
@@ -3246,7 +3247,14 @@ function filtrosAnuncios(l, extra = '') {
       <label>Vendas 90 dias <select id="af-vendas"><option value="">todas</option><option value="vendeu">vendeu</option><option value="parado">parado</option><option value="10">mais de 10</option></select></label>
       <label>Preço <select id="af-fora"><option value="">tanto faz</option><option value="nao">igual ao do portal</option><option value="sim">mexido fora do portal</option></select></label>
       <button class="btn peq" type="button" data-acao="filtros-limpar">Limpar filtros</button>
-    </div>`;
+    </div></details>`;
+}
+// mostra no resumo quantos filtros estão valendo, para nenhum filtro ficar escondido sem aviso no celular
+function contarFiltrosAtivos() {
+  const el = document.getElementById('filtros-ativos'); if (!el) return;
+  const nFil = FILTROS_IDS.filter((id) => (document.getElementById(id)?.value || '') !== '').length;
+  el.textContent = nFil ? `· ${nFil} valendo` : '';
+  el.className = nFil ? 'pill alerta' : 'suave';
 }
 const FILTROS_IDS = ['af-loja', 'af-tipo', 'af-margem', 'af-pde', 'af-pate', 'af-custo', 'af-estoque', 'af-vendas', 'af-fora'];
 // cada filtro devolve true quando a linha passa; linha sem o dado (tabela de produtos) nunca é escondida por ele
@@ -3429,6 +3437,7 @@ function filtrarTabela() {
     tr.dataset.filtrado = fora ? '1' : '';
     tr.hidden = !!fora;
   });
+  contarFiltrosAtivos();
   paginarAnuncios(); // a paginação decide quais linhas filtradas aparecem nesta página
 }
 // Em que ponto da vida o rascunho está: nunca enviado, esperando na fila, criado no ML, ou parado com erro.
