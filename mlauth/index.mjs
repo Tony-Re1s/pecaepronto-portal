@@ -192,7 +192,7 @@ async function gravarPedidos(ml, lista) {
     tarifa: (o.order_items || []).reduce((s, i) => s + Number(i.sale_fee || 0) * Number(i.quantity || 1), 0),
     itens: (o.order_items || []).map((i) => ({ id: i.item && i.item.id, titulo: i.item && i.item.title, sku: i.item && i.item.seller_sku, qtd: i.quantity, unit: i.unit_price, tarifa: i.sale_fee, tipo: i.listing_type_id })),
     envio_id: o.shipping && o.shipping.id || null, comprador_id: o.buyer && o.buyer.id || null, pack_id: o.pack_id || null, tags: o.tags || [],
-    dados: { cancelamento: o.cancel_detail ? { motivo: o.cancel_detail.description || o.cancel_detail.code } : null, mediacoes: (o.mediations || []).map((m) => m.id), pagamentos: (o.payments || []).map((p) => ({ status: p.status, metodo: p.payment_type, parcelas: p.installments, valor: p.transaction_amount, frete_pago: p.shipping_cost, total_pago: p.total_paid_amount, reembolsado: p.transaction_amount_refunded })) },
+    dados: { cancelamento: o.cancel_detail ? { motivo: o.cancel_detail.description || o.cancel_detail.code } : null, mediacoes: (o.mediations || []).map((m) => m.id), pagamentos: (o.payments || []).map((p) => ({ status: p.status, metodo: p.payment_type, parcelas: p.installments, valor: p.transaction_amount, frete_pago: p.shipping_cost, total_pago: p.total_paid_amount, reembolsado: p.transaction_amount_refunded, bandeira: p.payment_method_id, autorizacao: p.authorization_code })) },
   }));
   if (!rows.length) return 0;
   await q(`insert into ml_pedidos(id,ml_user_id,criado,fechado,status,total,pago,tarifa,itens,envio_id,comprador_id,pack_id,tags,sincronizado_em,dados)
@@ -655,7 +655,7 @@ async function worker() {
       if (envioId) { try { await enfileirar('sync_envio_det', j.ml_user_id, '/shipments/' + envioId, j.referencia); } catch (e) { console.error('etiqueta', e.message); } }
     }
     if (r.ok && j.tipo === 'nf_envio' && j.referencia) { try { await enfileirar('sync_envio_det', j.ml_user_id, j.caminho.split('?')[0].replace('/invoice_data/', '').replace(/\/$/, ''), j.referencia); } catch (e) { console.error('nf_envio', e.message); } }
-    if (r.ok && (j.tipo === 'nf_ml' || j.tipo === 'nf_envio') && j.referencia) await sql`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('nf_ml', jsonb_build_object('em', now(), 'nfe_id', ${String((j.corpo || {}).nfe_id)}::text)) where id=${j.referencia}::bigint`;
+    if (r.ok && (j.tipo === 'nf_ml' || j.tipo === 'nf_envio') && j.referencia) await sql`update ml_pedidos set dados = coalesce(dados,'{}'::jsonb) || jsonb_build_object('nf_ml', jsonb_build_object('em', now(), 'nfe_id', ${String((j.corpo || {}).nfe_id)}::text, 'via', ${j.tipo}::text)) where id=${j.referencia}::bigint`;
     if (r.ok && j.tipo === 'msg_enviar' && j.referencia) { try { await enfileirar('sync_msgs', j.ml_user_id, j.caminho.split('?')[0] + '?tag=post_sale&mark_as_read=false&limit=50', j.referencia); } catch (e) { console.error('msg_enviar', e.message); } }
     if (r.status === 429) {
       const n = Number(j.tentativas || 0) + 1;
@@ -701,6 +701,10 @@ async function worker() {
     if (semDado && j.tipo === 'sync_performance') await q(`insert into ml_itens_qualidade (item_id, ml_user_id, perf_em, perf_404) values ($1,$2,now(),true) on conflict (item_id) do update set perf_em=now(), perf_404=true`, [j.referencia, j.ml_user_id]);
     if (semDado && j.tipo === 'sync_moderacao') await q(`insert into ml_itens_qualidade (item_id, ml_user_id, mod_em) values ($1,$2,now()) on conflict (item_id) do update set mod_em=now()`, [j.referencia, j.ml_user_id]);
     await sql`update ml_jobs set status=${r.ok || semDado ? 'ok' : 'erro'}, http_status=${r.status}, resposta=${(j.tipo.startsWith('sync_') && r.ok ? extra.trim() : txt + extra).slice(0, 200000)}, concluido_em=now() where id=${j.id}`;
+    // XML da nota que não chegou ao ML: avisa na hora, para não aparecer só quando for gerar a etiqueta
+    if (!r.ok && (j.tipo === 'nf_ml' || j.tipo === 'nf_envio') && j.referencia) {
+      try { await aviso(j.ml_user_id, 'nf_ml', 'nfml:' + j.referencia + ':' + j.id, `⚠️ <b>Nota fiscal não chegou ao Mercado Livre</b>\nPedido ${j.referencia}\nResposta ${r.status}\nReenvie em Notas fiscais, no bloco de pendentes.`); } catch (e) { console.error('aviso nf', e.message); }
+    }
     if (escrita) await sql`insert into auditoria(ml_user_id,usuario_id,origem,job_id,metodo,caminho,antes,depois,corpo,http_status)
         values(${j.ml_user_id},${j.usuario_id},${j.tipo},${j.id},${j.metodo},${j.caminho},${jsonOuNulo(antes)}::jsonb,${r.ok ? jsonOuNulo(txt) : null}::jsonb,${j.corpo ? JSON.stringify(j.corpo) : null}::jsonb,${r.status})`;
     r.ok ? ok++ : erro++;
