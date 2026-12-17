@@ -1466,8 +1466,9 @@ const TELAS = {
     ${modalAnuncio()}
     <div class="bloco"><div class="acoes"><button class="btn primario" type="button" data-acao="novo-anun">+ Novo anúncio</button></div>
       <div class="sub-titulo">Cria um rascunho, igual ao da planilha de carga. O envio ao Mercado Livre continua sendo o botão “Enviar selecionados” em Cadastro via API, sob as duas travas de escrita.</div></div>
-    <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div>${(() => { const rev = l.filter((i) => i.status === 'under_review' || (i.status === 'inactive' && !String(i.sub_status || '').includes('deleted'))).length, neg = l.filter((i) => i.margem != null && i.margem < 0).length;
-      return `<div class="kpi ${rev ? 'ruim' : ''}"><span>Em revisão / inativos</span><strong>${n(rev)}</strong></div><div class="kpi ${neg ? 'ruim' : ''}"><span>Margem negativa</span><strong>${n(neg)}</strong></div>`; })()}</div>
+    <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div>${(() => { const rev = l.filter((i) => i.status === 'under_review' || (i.status === 'inactive' && !String(i.sub_status || '').includes('deleted'))).length, neg = l.filter((i) => i.margem != null && i.margem < 0).length, fora = l.filter(foraDoPortal).length;
+      return `<div class="kpi ${rev ? 'ruim' : ''}"><span>Em revisão / inativos</span><strong>${n(rev)}</strong></div><div class="kpi ${neg ? 'ruim' : ''}"><span>Margem negativa</span><strong>${n(neg)}</strong></div>
+      <div class="kpi ${fora ? 'ruim' : ''}"><span>Preço mexido fora do portal</span><strong>${n(fora)}</strong><small>${fora ? 'o ML está diferente do que o portal mandou' : 'tudo igual ao que o portal mandou'}</small></div>`; })()}</div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
       <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
     <div class="bloco"><div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
@@ -3142,6 +3143,9 @@ function blocoSync(sy) {
       <td>${s.liberada ? `<button class="btn" data-acao="sync" data-loja="${esc(s.loja)}">Sincronizar agora</button>` : '<span class="pill">aguardando liberação</span>'}</td></tr>`).join('')}
   </tbody></table></div><small>Só leitura. A fila respeita o limite de chamadas do ML, então uma sincronização completa leva alguns minutos.</small></div>`;
 }
+// preco_portal = último preço que o portal mandou. Diferença dos dois = alguém mexeu no preço fora do portal
+// (painel do ML, campanha, automatização). O portal só mostra: não devolve o preço dele por cima.
+const foraDoPortal = (i) => i.preco_portal != null && Math.abs(Number(i.preco) - Number(i.preco_portal)) >= 0.01;
 function linhaAnuncio(i, sel) {
   const lucro = i.margem == null ? `<span class="pill alerta">${i.custo == null ? 'sem custo' : 'sem peso'}</span>` : `<span class="${i.margem < 0 ? 'neg' : ''}"><strong>${brl(i.margem)}</strong></span><br><small>${String(i.margem_pct ?? '').replace('.', ',')}% do preço</small>`;
   return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id + ' ' + (i.codigo || '')).toLowerCase())}" data-st="${esc(i.status)}">
@@ -3149,7 +3153,7 @@ function linhaAnuncio(i, sel) {
     <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''}${i.descricao_em && i.descricao_tam === 0 ? ' · <b>sem descrição</b>' : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small>
       ${sel ? '' : `<br><button class="btn peq" type="button" data-acao="editar-anun" data-j="${esc(JSON.stringify({ id: i.id, sku: i.sku, titulo: i.titulo, preco: i.preco ?? '', estoque: i.estoque ?? '', situacao: i.status === 'active' ? 'active' : 'paused', vendidos: i.vendidos || 0, fotos_urls: i.fotos_urls || [] }))}">Editar</button>`}</td>
     <td><small>${esc(i.sku)}${i.codigo ? `<br>cód. ${esc(i.codigo)}${i.peso != null ? ` · ${String(i.peso).replace('.', ',')} kg` : ''}` : ''}</small></td>
-    <td><strong>${brl(i.preco)}</strong></td>
+    <td><strong>${brl(i.preco)}</strong>${foraDoPortal(i) ? `<br><span class="pill alerta" title="O portal mandou ${brl(i.preco_portal)}${i.preco_portal_em ? ' em ' + dt(i.preco_portal_em) : ''}">mexido fora do portal</span><br><small class="suave">portal: ${brl(i.preco_portal)}</small>` : ''}</td>
     <td>${brl(i.tarifa)}<br><small>${String(i.tarifa_pct ?? '').replace('.', ',')}%</small></td>
     <td>${i.frete == null ? '—' : brl(i.frete)}<br><small>${esc(i.frete_regra || '')}</small></td>
     <td>${brl(i.embalagem)}</td>

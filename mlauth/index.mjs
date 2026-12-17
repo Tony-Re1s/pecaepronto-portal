@@ -693,8 +693,12 @@ async function worker() {
         const status = it && it.status ? String(it.status) : env.status ? String(env.status) : null;
         const sub = it && Array.isArray(it.sub_status) ? it.sub_status.join(',') : null;
         const atualizado = it && it.last_updated ? String(it.last_updated) : null;
+        // preco_portal guarda o último preço que o portal mandou. A sincronização depois sobrescreve `preco` com o que
+        // o ML informa, então uma diferença entre os dois quer dizer que o preço foi mexido fora do portal.
         await sql`update ml_itens set preco=coalesce(${preco}::numeric, preco), estoque=coalesce(${estoque}::int, estoque),
             status=coalesce(${status}::text, status), sub_status=coalesce(${sub}::text, sub_status),
+            preco_portal=coalesce(${preco}::numeric, preco_portal),
+            preco_portal_em=case when ${preco}::numeric is null then preco_portal_em else now() end,
             atualizado=coalesce(${atualizado}::timestamptz, atualizado), sincronizado_em=now()
           where id=${j.referencia} and ml_user_id=${j.ml_user_id}`;
         extra += '\n--portal atualizado: ' + [preco != null ? 'preço ' + preco : null, estoque != null ? 'estoque ' + estoque : null, status ? 'status ' + status : null].filter(Boolean).join(', ');
