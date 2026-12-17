@@ -4,6 +4,7 @@ const MOCK = 'https://claude.ai/artifact/WmUS8b3kWbtGDNQa6Bj6gK';
 
 const guardar = { get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} }, del(k) { try { localStorage.removeItem(k); } catch {} } };
+const MASSA_MAX = 500; // mesmo teto da rota /api/massa na API
 let TOKEN = guardar.get('pp_token');
 let EU = null;
 
@@ -1469,7 +1470,7 @@ const TELAS = {
       return `<div class="kpi ${rev ? 'ruim' : ''}"><span>Em revisão / inativos</span><strong>${n(rev)}</strong></div><div class="kpi ${neg ? 'ruim' : ''}"><span>Margem negativa</span><strong>${n(neg)}</strong></div>`; })()}</div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
       <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
-    <div class="bloco"><div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="0">todos</option></select></label>
+    <div class="bloco"><div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
       <span id="anun-pag-status" class="suave"></span>
       <button class="btn peq" type="button" data-acao="anun-pag-ant">‹ Anterior</button>
       <button class="btn peq" type="button" data-acao="anun-pag-prox">Próxima ›</button></div>
@@ -1533,7 +1534,13 @@ const TELAS = {
       <label>Valor<input name="valor" inputmode="decimal" placeholder="ex.: 5 ou -3"></label><button class="btn primario">Colocar na fila</button><div id="mmassa"></div>
       <div class="sub-titulo">Margem fixa: o portal calcula o preço de cada anúncio para dar esse lucro, pela mesma conta das colunas abaixo — custo do produto, frete da faixa, embalagem e tarifa do tipo do anúncio (Premium ou Clássico). A margem é sobre o preço de venda. Antes de ir para a fila, aparece a prévia com o antes e o depois.</div></form></div>
     <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar…" autocomplete="off"><select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option></select> <label><input type="checkbox" id="massa-todos"> marcar os visíveis</label></div>
-    <div class="bloco"><div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>30 dias · atualizado em</small></th><th>Status</th></tr></thead><tbody>
+    <div class="bloco"><div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
+      <span id="anun-pag-status" class="suave"></span>
+      <button class="btn peq" type="button" data-acao="anun-pag-ant">‹ Anterior</button>
+      <button class="btn peq" type="button" data-acao="anun-pag-prox">Próxima ›</button>
+      <span id="massa-marcados" class="suave"></span></div>
+      <div class="sub-titulo">“Marcar os visíveis” marca só as linhas desta página, já filtradas. Cada envio à fila leva no máximo ${MASSA_MAX} anúncios, então para o catálogo inteiro vá por páginas.</div>
+      <div class="tabela"><table id="tab-anun"><thead><tr><th></th><th>Anúncio</th><th>SKU / código</th><th>Preço</th><th>Tarifa ML</th><th>Frete</th><th>Embalagem</th><th>Líquido</th><th>Custo produto</th><th>Custo total</th><th>Lucro</th><th>Estoque</th><th>Visitas<br><small>30 dias · atualizado em</small></th><th>Status</th></tr></thead><tbody>
       ${l.map((i) => linhaAnuncio(i, true)).join('') || `<tr><td colspan="13" class="vazio">Nenhum anúncio. ${semDados()}</td></tr>`}
     </tbody></table></div></div>`;
   },
@@ -3257,6 +3264,12 @@ function paginarRascunhos() {
   if (prox) prox.disabled = tam <= 0 || pag >= paginas;
   contarMarcadosRasc();
 }
+function contarMarcadosMassa() {
+  const el = document.getElementById('massa-marcados'); if (!el) return;
+  const m = document.querySelectorAll('#tab-anun tbody .massa-sel:checked').length;
+  // acima do teto a fila recusa: avisa aqui, na hora de marcar, e não depois de enviar
+  el.innerHTML = !m ? '' : m > MASSA_MAX ? `<span class="pill alerta">${m} marcados — ${MASSA_MAX} é o máximo por envio</span>` : `${m} marcado(s)`;
+}
 function contarMarcadosRasc() {
   const el = document.getElementById('rasc-marcados'); if (!el) return;
   const m = document.querySelectorAll('#tab-rasc tbody .rasc-sel:checked').length;
@@ -3350,6 +3363,7 @@ async function lerPlanilhaProdutos(arq) {
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun') filtrarTabela(); });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-rasc') filtrarRascunhos(); });
 document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('rasc-sel')) contarMarcadosRasc(); });
+document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('massa-sel')) contarMarcadosMassa(); });
 function filtrarProdutos() {
   const g = (id) => document.getElementById(id)?.value || '';
   const t = g('filtro-prod').toLowerCase().trim(), fo = g('pf-forn'), si = g('pf-sit'), pr = g('pf-prop'), au = g('pf-auto'), an = g('pf-anun'), ca = g('pf-cad'), ve = g('pf-vend');
@@ -3386,7 +3400,7 @@ document.addEventListener('change', async (ev) => {
   if (el.name === 'produto' && el.form && el.form.id === 'fanun') return aplicarProdutoAnuncio();
   if (el.form && el.form.id === 'fanun') atualizarPreviaAnuncio();
   if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
-  if (el.id === 'massa-todos') document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked));
+  if (el.id === 'massa-todos') { document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosMassa(); }
   // marca só o que está na tela agora (filtro + página), nunca a lista inteira escondida
   if (el.id === 'rasc-todos') { document.querySelectorAll('#tab-rasc tbody tr:not([hidden]) .rasc-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosRasc(); }
   if (el.id === 'rasc-fase' || el.id === 'rasc-lote') filtrarRascunhos();
@@ -3479,6 +3493,7 @@ document.addEventListener('submit', async (ev) => {
     await enviar('/api/produtos', { itens }, 'mncm'); }
   if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('.massa-sel:checked')].map((c) => c.value);
     if (!itens.length) return msg('mmassa', 'Marque os anúncios na lista.');
+    if (itens.length > MASSA_MAX) return msg('mmassa', `Você marcou ${itens.length} anúncios e cada envio leva no máximo ${MASSA_MAX}. Desmarque o excedente ou vá por páginas — lembre que as marcações de outras páginas continuam valendo.`);
     // margem fixa recalcula preço por anúncio: mostra a prévia antes de deixar mandar para a fila
     if (d.acao === 'margem') {
       msg('mmassa', 'Calculando o preço de cada anúncio…', true);
@@ -3912,6 +3927,7 @@ async function rotear() {
     if (rota === 'produtos') iniciarProdutos();
     if (rota === 'anuncios') { window.__ANUN_PAG = 1; const s = document.getElementById('af-tam'); if (s) s.value = String(window.__ANUN_TAM ?? 20); paginarAnuncios(); }
     // a tela de rascunhos abre já filtrada em "A enviar", que é onde se trabalha
+    if (rota === 'massa') { window.__ANUN_PAG = 1; const s = document.getElementById('af-tam'); if (s) s.value = String(window.__ANUN_TAM ?? 20); paginarAnuncios(); contarMarcadosMassa(); }
     if (rota === 'cadastro') { window.__RASC_PAG = 1; const s = document.getElementById('rasc-tam'); if (s) s.value = String(window.__RASC_TAM ?? 20); filtrarRascunhos(); }
     if (rota === 'compat') cvMostrar();
     if (rota === 'raiox' && window.__RAIOX) raioX(window.__RAIOX);
