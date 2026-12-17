@@ -1530,7 +1530,9 @@ const ROTAS = {
   // dados de um pedido do ML para pré-preencher a nota de venda (itens, valores e dados fiscais do produto)
   async 'GET /api/nfe/pedido'(u, url) {
     const ids = await idsNivel({ ...u, loja: null }, 3);
-    const [p] = await q(`select p.id::text id, p.ml_user_id::text loja, p.itens, p.total::float total, p.criado, p.status, l.empresa_id::text empresa, l.dono_id::text dono, coalesce(l.apelido,'') apelido
+    const [p] = await q(`select p.id::text id, p.ml_user_id::text loja, p.itens, p.total::float total, p.criado, p.status, l.empresa_id::text empresa, l.dono_id::text dono, coalesce(l.apelido,'') apelido,
+        coalesce((select sum((x->>'total_pago')::numeric) from jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) x where x->>'status'='approved'), p.pago)::float pago,
+        coalesce((select sum((x->>'frete_pago')::numeric) from jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) x where x->>'status'='approved'), (p.dados->'envio'->>'custo_cliente')::numeric, 0)::float frete_comprador
         from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id where p.id::text=$1 and p.ml_user_id = any($2::bigint[])`, [String(url.searchParams.get('id') || '').replace(/\D/g, ''), ids]);
     if (!p) return { erro: 'Pedido não encontrado nas suas lojas.' };
     const itens = [], regrasV = p.empresa ? await regrasDa(p.empresa) : REGRAS_PADRAO;
@@ -1570,7 +1572,14 @@ const ROTAS = {
       await q(`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, referencia, status) select 'sync_fat_pedido','GET',$1,$2::bigint,$3,'pendente'
         where not exists (select 1 from ml_jobs where tipo in ('sync_fat_pedido','sync_fat_comprador') and referencia=$3 and status in ('pendente','executando'))`, ['/orders/' + p.id, p.loja, p.id]);
     }
-    return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, itens, nota_existente: nota || null, dest, aguardando };
+    // Valor pago pelo comprador: a nota de venda tem de fechar com ele (frete pago pelo comprador entra; cupom/desconto abate).
+    // Fontes: pagamentos aprovados do pedido (total_pago e frete_pago) e, na falta deles, o valor pago do pedido e o custo do envio cobrado do comprador.
+    const somaItens = r2(itens.reduce((s, i) => s + Number(i.qtd || 0) * Number(i.vUn || 0), 0));
+    // pago zerado é pedido cancelado ou pagamento ainda não sincronizado: trata como sem informação, para não sugerir desconto errado
+    const frete = r2(p.frete_comprador), pago = p.pago > 0 ? r2(p.pago) : null;
+    const desconto = pago == null ? 0 : Math.max(0, r2(somaItens + frete - pago));
+    const acrescimo = pago == null ? 0 : Math.max(0, r2(pago - somaItens - frete));
+    return { pedido: p.id, loja: p.loja, apelido: p.apelido, empresa: p.empresa, total: p.total, pago, frete, desconto, acrescimo, itens, nota_existente: nota || null, dest, aguardando };
   },
   // ---------- financeiro: contas a pagar e a receber, contas (bancos/caixas), transferências, conciliação e fluxo de caixa ----------
   async 'GET /api/financeiro'(u, url) {
@@ -1896,7 +1905,7 @@ const ROTAS = {
       if (!(i.qtd > 0) || !(i.vUn > 0)) return { erro: `Item ${k + 1} (${i.cProd}): quantidade e valor.` };
       if (i.cfop.length !== 4 && tipo === 'avulsa') return { erro: `Item ${k + 1} (${i.cProd}): CFOP.` }; // venda e devoluções: o CFOP vem da regra quando falta
     }
-    let finNFe = 1, tpNF = 1, natOp = String(b.natOp || '').trim(), refNFe = null, intermed = null, modFrete = Number.isInteger(+b.modFrete) ? +b.modFrete : 9;
+    let finNFe = 1, tpNF = 1, natOp = String(b.natOp || '').trim(), refNFe = null, intermed = null, pagoPedido = null, modFrete = Number.isInteger(+b.modFrete) ? +b.modFrete : 9;
     const regras = await regrasDa(emp.id);
     if (tipo === 'venda') {
       // CFOP de venda: o do item (vem do cadastro do produto) ou o automático da regra "venda"; tem de ser de saída (5/6)
@@ -1934,6 +1943,9 @@ const ROTAS = {
       // nota que ficou em "erro" (conexão caiu) pode ter sido autorizada na SEFAZ sem o portal saber: emitir outra duplicaria a venda. Não passa nem com "forçar"; resolve com "Consultar na SEFAZ".
       const [pend] = await q(`select numero, serie from nfe where pedido_id=$1 and tipo='venda' and status='erro' and ambiente=$2 and empresa_id=$3 order by id desc limit 1`, [String(b.pedido), amb, emp.id]);
       if (pend) return { erro: `O pedido ${b.pedido} tem a nota ${pend.serie}/${pend.numero} em erro (sem resposta da SEFAZ). Ela pode ter sido autorizada. Consulte na SEFAZ (botão na lista de notas) antes de emitir de novo.`, pendente_consulta: true };
+      // valor pago pelo comprador, para conferir contra o total da nota antes de emitir
+      const [pg] = await q(`select coalesce((select sum((x->>'total_pago')::numeric) from jsonb_array_elements(coalesce(dados->'pagamentos','[]'::jsonb)) x where x->>'status'='approved'), pago)::float pago from ml_pedidos where id=$1::bigint`, [String(b.pedido)]);
+      if (pg && pg.pago > 0) pagoPedido = r2(pg.pago); // zerado (cancelado ou ainda sem sincronizar) não serve de referência
     }
     // série e número
     const usoSerie = tipo === 'devolucao' || tipo === 'devolucao_fornecedor' ? 'devolucao' : tipo === 'avulsa' ? 'avulsa' : 'venda';
@@ -1945,6 +1957,12 @@ const ROTAS = {
     const nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete: compra ? 0 : Number(b.frete || 0), desconto: compra ? 0 : Number(b.desconto || 0), intermed, refNFe, modFrete, regras, compra: !!compra, indFinal: compra ? 0 : 1,
       infCpl: [b.infCpl, refNFe && tipo === 'devolucao' ? `Devolucao referente a NF-e ${refNFe}` : '', compra ? `Devolucao de compra referente a NF-e ${compra.numero}/${compra.serie} chave ${compra.chave}` : '', b.pedido ? `Pedido Mercado Livre ${b.pedido}` : ''].filter(Boolean).join(' | '), pag: b.pag };
     const { chave, corpo, vNF } = montarNota(e, nota, numero, serie, amb);
+    // A nota de venda tem de fechar com o valor pago pelo comprador (frete pago por ele incluído). Nota abaixo do pago fica
+    // devendo NF-e complementar ao Mercado Livre e, acima do limite, tem a importação recusada e o envio travado.
+    if (pagoPedido != null && !b.forcar_valor) {
+      const dif = r2(vNF - pagoPedido);
+      if (Math.abs(dif) > 0.009) return { erro: `O total da nota (R$ ${vNF.toFixed(2)}) não fecha com o valor pago pelo comprador no pedido ${b.pedido} (R$ ${pagoPedido.toFixed(2)}): diferença de R$ ${dif.toFixed(2)}. Confira o frete e o desconto antes de emitir.`, divergencia_valor: true, vNF, pago: pagoPedido };
+    }
     const key = (await decifrar(cr.chave_cifrada)).toString('utf8');
     const icp = (await cfg('sefaz_ca_pem')) || '';
     const cred = { key, cert: cr.cadeia_pem, ca: icp ? [...tls.rootCertificates, icp] : undefined };
