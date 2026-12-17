@@ -274,6 +274,27 @@ async function enviarAvisos() {
   }
   return n;
 }
+// Regra permanente de margem: quando um custo muda, quem tem a regra ligada é avisado no Telegram.
+// O aviso só conta o que mudou e manda abrir o portal — nada é reprecificado, por decisão do Tony.
+// A conta de margem continua só na API; aqui não há cópia da fórmula.
+async function avisoMargem(ml) {
+  const [r] = await sql`select margem_min from regras_margem where ml_user_id=${ml} and ativa`;
+  if (!r) return;
+  const [loja] = await sql`select dono_id from lojas where ml_user_id=${ml}`;
+  if (!loja) return;
+  const [m] = await sql`select count(*)::int produtos, count(*) filter (where custo_depois > custo_antes)::int subiram, max(em) ultimo
+    from produtos_custo_hist where dono_id=${loja.dono_id} and custo_antes is not null and em > now() - interval '24 hours'`;
+  if (!m || !m.produtos) return;
+  const [an] = await sql`select count(*)::int n from pp_codigo pc join ml_itens i on upper(split_part(i.sku, '_', 1)) = upper(pc.pp)
+    where pc.dono_id=${loja.dono_id} and i.ml_user_id=${ml} and i.status='active'
+      and pc.codigo in (select codigo from produtos_custo_hist where dono_id=${loja.dono_id} and custo_antes is not null and em > now() - interval '24 hours')`;
+  const chave = 'margem:' + ml + ':' + new Date(m.ultimo).toISOString().slice(0, 13);
+  await aviso(ml, 'margem', chave,
+    `💰 <b>Custo mudou</b>\n${m.produtos} produto(s) mudaram de custo nas últimas 24 h${m.subiram ? `, <b>${m.subiram} para cima</b>` : ''}.\n`
+    + `${an ? an.n : 0} anúncio(s) ativos dependem desses códigos.\n\n`
+    + `Sua regra pede no mínimo <b>${String(r.margem_min).replace('.', ',')}%</b> de margem. Abra <b>Anúncios › Edição em massa</b> para ver a prévia e decidir.\n`
+    + `<i>Nada foi reprecificado.</i>`);
+}
 async function avisosPerguntas(ml, lista) {
   for (const x of lista) if (x.status === 'UNANSWERED' && x.id) {
     const [it] = await sql`select titulo from ml_itens where id=${x.item_id}`;
@@ -542,6 +563,7 @@ async function agendarSync() {
   const rapidas = String((await cfg('sync_rapido_lojas')) || '3858226365').split(',').map((x) => x.trim()).filter(Boolean);
   for (const ml of lojas) {
     if (rapidas.includes(String(ml))) { try { await rotinaDiaria(ml); } catch (e) { console.error('rotinaDiaria', e.message); } }
+    try { await avisoMargem(ml); } catch (e) { console.error('avisoMargem', e.message); }
     const intervalo = rapidas.includes(String(ml)) ? '1 hour' : '6 hours';
     const [rec] = await sql`select 1 from ml_jobs where ml_user_id=${ml} and tipo='sync_pedidos' and criado_em > now() - ${intervalo}::interval limit 1`;
     if (rec) continue;
