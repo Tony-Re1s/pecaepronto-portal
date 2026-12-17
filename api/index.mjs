@@ -3070,7 +3070,7 @@ Responda só com o texto da resposta.`;
     const freteReal = {}; for (const f of fr) freteReal[f.item] = f;
     return { regras: R, itens: itens.map((i) => { const base = info[i.dono_id + '|' + limpaSku(i.sku)], f = freteReal[i.id];
       const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
-      return { ...i, dono_id: undefined, ...decomporPreco(i.preco, i.tipo_anuncio, inf, R) }; }) };
+      return { ...i, dono_id: undefined, vendas90: vendas90[i.id] || 0, ...decomporPreco(i.preco, i.tipo_anuncio, inf, R) }; }) };
   },
   async 'GET /api/sync'(u) {
     const ids = await idsNivel(u, 1);
@@ -3130,6 +3130,10 @@ Responda só com o texto da resposta.`;
       const fr = await q(`select x->>'id' item, round(avg(p.frete_vendedor),2) m, count(*)::int n from ml_pedidos p, jsonb_array_elements(p.itens) x
           where p.ml_user_id = any($1::bigint[]) and p.status<>'cancelled' and p.frete_vendedor is not null and p.criado > now() - interval '120 days' group by 1`, [ids]);
       const freteReal = Object.fromEntries(fr.map((f) => [f.item, f]));
+    // vendas dos últimos 90 dias por anúncio: serve para filtrar o que vende do que está parado antes de reprecificar
+    const vd = await q(`select x->>'id' item, sum(coalesce((x->>'qtd')::int, 1))::int qtd from ml_pedidos p, jsonb_array_elements(p.itens) x
+        where p.ml_user_id = any($1::bigint[]) and p.status<>'cancelled' and p.criado > now() - interval '90 days' group by 1`, [ids]);
+    const vendas90 = Object.fromEntries(vd.map((v) => [v.item, v.qtd]));
       const linhas = im.map((i) => {
         const base = info[i.dono_id + '|' + limpaSku(i.sku)], f = freteReal[i.id];
         const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;

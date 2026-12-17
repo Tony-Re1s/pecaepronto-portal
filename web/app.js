@@ -1469,8 +1469,7 @@ const TELAS = {
     <div class="grade"><div class="kpi"><span>Ativos</span><strong>${n(st('active'))}</strong></div><div class="kpi"><span>Pausados</span><strong>${n(st('paused'))}</strong></div>${(() => { const rev = l.filter((i) => i.status === 'under_review' || (i.status === 'inactive' && !String(i.sub_status || '').includes('deleted'))).length, neg = l.filter((i) => i.margem != null && i.margem < 0).length, fora = l.filter(foraDoPortal).length;
       return `<div class="kpi ${rev ? 'ruim' : ''}"><span>Em revisão / inativos</span><strong>${n(rev)}</strong></div><div class="kpi ${neg ? 'ruim' : ''}"><span>Margem negativa</span><strong>${n(neg)}</strong></div>
       <div class="kpi ${fora ? 'ruim' : ''}"><span>Preço mexido fora do portal</span><strong>${n(fora)}</strong><small>${fora ? 'o ML está diferente do que o portal mandou' : 'tudo igual ao que o portal mandou'}</small></div>`; })()}</div>
-    <div class="bloco filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
-      <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
+    <div class="bloco">${filtrosAnuncios(l)}</div>
     <div class="bloco"><div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
       <span id="anun-pag-status" class="suave"></span>
       <button class="btn peq" type="button" data-acao="anun-pag-ant">‹ Anterior</button>
@@ -1536,7 +1535,7 @@ const TELAS = {
     return `<div><h1>Edição em massa</h1><div class="sub-titulo">Três etapas: escolher os anúncios, juntar nos selecionados e conferir a mudança, e só então mandar ao Mercado Livre. Nada sai do portal antes da etapa 3.</div></div>
     <div id="massa-aviso"></div>
     <div class="bloco"><h2>1 · Todos os anúncios</h2>
-      <div class="filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off"><select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option></select> <label><input type="checkbox" id="massa-todos"> marcar os visíveis</label></div>
+      ${filtrosAnuncios(l, '<label><input type="checkbox" id="massa-todos"> marcar os visíveis</label>')}
       <div class="filtros-linha"><label>Mostrar <select id="af-tam"><option value="20">20 por página</option><option value="30">30 por página</option><option value="50">50 por página</option><option value="100">100 por página</option><option value="500">500 por página</option><option value="0">todos</option></select></label>
         <span id="anun-pag-status" class="suave"></span>
         <button class="btn peq" type="button" data-acao="anun-pag-ant">‹ Anterior</button>
@@ -3151,7 +3150,10 @@ function blocoSync(sy) {
 const foraDoPortal = (i) => i.preco_portal != null && Math.abs(Number(i.preco) - Number(i.preco_portal)) >= 0.01;
 function linhaAnuncio(i, sel) {
   const lucro = i.margem == null ? `<span class="pill alerta">${i.custo == null ? 'sem custo' : 'sem peso'}</span>` : `<span class="${i.margem < 0 ? 'neg' : ''}"><strong>${brl(i.margem)}</strong></span><br><small>${String(i.margem_pct ?? '').replace('.', ',')}% do preço</small>`;
-  return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id + ' ' + (i.codigo || '')).toLowerCase())}" data-st="${esc(i.status)}">
+  return `<tr data-busca="${esc((i.titulo + ' ' + (i.sku || '') + ' ' + i.id + ' ' + (i.codigo || '')).toLowerCase())}" data-st="${esc(i.status)}"
+    data-tipo="${i.tipo_anuncio === 'gold_pro' ? 'premium' : 'classico'}" data-loja="${esc(i.loja || '')}" data-preco="${Number(i.preco) || 0}"
+    data-margem="${i.margem_pct == null ? '' : i.margem_pct}" data-custo="${i.custo == null ? 'nao' : 'sim'}" data-estoque="${Number(i.estoque) || 0}"
+    data-vendas="${Number(i.vendas90) || 0}" data-fora="${foraDoPortal(i) ? 'sim' : 'nao'}">
     <td>${sel ? `<input type="checkbox" class="massa-sel" value="${esc(i.id)}">` : i.thumb ? `<img src="${esc(https(i.thumb))}" alt="" width="44" height="44" loading="lazy">` : ''}</td>
     <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${i.tipo_anuncio === 'gold_pro' ? 'Premium' : 'Clássico'}${i.perguntas_abertas ? ` · <a href="#perguntas">${i.perguntas_abertas} pergunta(s)</a>` : ''}${i.descricao_em && i.descricao_tam === 0 ? ' · <b>sem descrição</b>' : ''} · <a href="#raiox" data-acao="ir-raiox" data-id="${esc(i.id)}">raio-X</a></small>
       ${sel ? '' : `<br><button class="btn peq" type="button" data-acao="editar-anun" data-j="${esc(JSON.stringify({ id: i.id, sku: i.sku, titulo: i.titulo, preco: i.preco ?? '', estoque: i.estoque ?? '', situacao: i.status === 'active' ? 'active' : 'paused', vendidos: i.vendidos || 0, fotos_urls: i.fotos_urls || [] }))}">Editar</button>`}</td>
@@ -3222,6 +3224,63 @@ async function consultar(tipo, extra, alvo) {
   }
   if (el) el.innerHTML = '<div class="aviso">A fila está ocupada. Tente de novo em alguns minutos.</div>';
   return null;
+}
+// Filtros das tabelas de anúncios, usados tanto na tela de Anúncios quanto na etapa 1 da Edição em massa.
+// Tudo que eles comparam já está no data- de cada linha, então filtrar não consulta o ML nem o banco.
+function filtrosAnuncios(l, extra = '') {
+  const lojas = [...new Set((l || []).map((i) => i.loja).filter(Boolean))];
+  const nomeLoja = (v) => (EU?.lojas || []).find((x) => String(x.id) === String(v))?.apelido || v;
+  return `<div class="filtros"><input id="filtro-anun" class="filtro" placeholder="Filtrar por título, SKU ou MLB…" autocomplete="off">
+      <select id="filtro-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select>
+      ${extra}</div>
+    <div class="filtros-linha">
+      ${lojas.length > 1 ? `<label>Loja <select id="af-loja"><option value="">todas (${lojas.length})</option>${lojas.map((v) => `<option value="${esc(v)}">${esc(nomeLoja(v))}</option>`).join('')}</select></label>` : ''}
+      <label>Tipo <select id="af-tipo"><option value="">todos</option><option value="premium">Premium</option><option value="classico">Clássico</option></select></label>
+      <label>Margem atual <select id="af-margem"><option value="">todas</option><option value="neg">negativa</option><option value="-15">abaixo de 15%</option><option value="-20">abaixo de 20%</option><option value="-30">abaixo de 30%</option><option value="20-30">de 20% a 30%</option><option value="+30">acima de 30%</option><option value="sem">sem margem calculada</option></select></label>
+      <label>Preço de <input id="af-pde" class="filtro" inputmode="decimal" placeholder="R$" style="width:90px"></label>
+      <label>até <input id="af-pate" class="filtro" inputmode="decimal" placeholder="R$" style="width:90px"></label>
+      <label>Custo <select id="af-custo"><option value="">todos</option><option value="sim">com custo</option><option value="nao">sem custo</option></select></label>
+      <label>Estoque <select id="af-estoque"><option value="">todos</option><option value="com">com estoque</option><option value="sem">sem estoque</option><option value="baixo">abaixo de 5</option></select></label>
+      <label>Vendas 90 dias <select id="af-vendas"><option value="">todas</option><option value="vendeu">vendeu</option><option value="parado">parado</option><option value="10">mais de 10</option></select></label>
+      <label>Preço <select id="af-fora"><option value="">tanto faz</option><option value="nao">igual ao do portal</option><option value="sim">mexido fora do portal</option></select></label>
+      <button class="btn peq" type="button" data-acao="filtros-limpar">Limpar filtros</button>
+    </div>`;
+}
+const FILTROS_IDS = ['af-loja', 'af-tipo', 'af-margem', 'af-pde', 'af-pate', 'af-custo', 'af-estoque', 'af-vendas', 'af-fora'];
+// cada filtro devolve true quando a linha passa; linha sem o dado (tabela de produtos) nunca é escondida por ele
+function passaFiltrosAnuncio(tr) {
+  const g = (id) => document.getElementById(id)?.value || '';
+  const d = tr.dataset;
+  if (d.tipo === undefined) return true;
+  const loja = g('af-loja'); if (loja && d.loja !== loja) return false;
+  const tipo = g('af-tipo'); if (tipo && d.tipo !== tipo) return false;
+  const custo = g('af-custo'); if (custo && d.custo !== custo) return false;
+  const fora = g('af-fora'); if (fora && d.fora !== fora) return false;
+  const num = (v) => { const t = String(v ?? '').trim(); if (!t) return null; const x = Number(t.replace(',', '.')); return Number.isFinite(x) ? x : null; };
+  const pde = num(g('af-pde')), pate = num(g('af-pate')), preco = Number(d.preco);
+  if (pde !== null && preco < pde) return false;
+  if (pate !== null && preco > pate) return false;
+  const est = g('af-estoque'), e = Number(d.estoque);
+  if (est === 'com' && !(e > 0)) return false;
+  if (est === 'sem' && e > 0) return false;
+  if (est === 'baixo' && !(e < 5)) return false;
+  const ven = g('af-vendas'), v = Number(d.vendas);
+  if (ven === 'vendeu' && !(v > 0)) return false;
+  if (ven === 'parado' && v > 0) return false;
+  if (ven === '10' && !(v > 10)) return false;
+  const m = g('af-margem');
+  if (m) {
+    if (d.margem === '') return m === 'sem';
+    if (m === 'sem') return false;
+    const mg = Number(d.margem);
+    if (m === 'neg' && !(mg < 0)) return false;
+    if (m === '-15' && !(mg < 15)) return false;
+    if (m === '-20' && !(mg < 20)) return false;
+    if (m === '-30' && !(mg < 30)) return false;
+    if (m === '20-30' && !(mg >= 20 && mg <= 30)) return false;
+    if (m === '+30' && !(mg > 30)) return false;
+  }
+  return true;
 }
 // Etapa 2: o cesto. Junta anúncios de filtros e páginas diferentes, guardado por pessoa no banco.
 // Nada aqui foi enviado ao ML: o envio é a etapa 3, e só do que estiver marcado neste bloco.
@@ -3321,7 +3380,7 @@ function filtrarTabela() {
   const t = (document.getElementById('filtro-anun')?.value || document.getElementById('filtro-prod')?.value || '').toLowerCase().trim();
   const st = document.getElementById('filtro-st')?.value || '';
   document.querySelectorAll('#tab-anun tbody tr[data-busca], #tab-prod tbody tr[data-busca]').forEach((tr) => {
-    const fora = (t && !tr.dataset.busca.includes(t)) || (st && tr.dataset.st !== st);
+    const fora = (t && !tr.dataset.busca.includes(t)) || (st && tr.dataset.st !== st) || !passaFiltrosAnuncio(tr);
     tr.dataset.filtrado = fora ? '1' : '';
     tr.hidden = !!fora;
   });
@@ -3464,7 +3523,7 @@ async function lerPlanilhaProdutos(arq) {
   return linhas;
 }
 
-document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun') filtrarTabela(); });
+document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun' || ev.target.id === 'af-pde' || ev.target.id === 'af-pate') filtrarTabela(); });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-rasc') filtrarRascunhos(); });
 document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('rasc-sel')) contarMarcadosRasc(); });
 document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('massa-sel')) contarMarcadosMassa(); });
@@ -3492,7 +3551,7 @@ document.addEventListener('change', async (ev) => {
 });
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
-  if (el.id === 'filtro-st') filtrarTabela();
+  if (el.id === 'filtro-st' || FILTROS_IDS.includes(el.id)) filtrarTabela();
   if (el.id === 'sel-dias') { window.__DIAS = Number(el.value); rotear(); }
   if (el.id === 'sel-sim') { window.__SIM = el.value; rotear(); }
   if (el.id === 'sel-top') { window.__TOPN = Number(el.value); rotear(); }
@@ -3837,6 +3896,10 @@ document.addEventListener('click', async (ev) => {
   if (a === 'prod-pag-prox') { window.__PROD_PAG = (window.__PROD_PAG || 1) + 1; paginarProdutos(); }
   if (a === 'rasc-pag-ant') { window.__RASC_PAG = Math.max(1, (window.__RASC_PAG || 1) - 1); paginarRascunhos(); }
   if (a === 'rasc-pag-prox') { window.__RASC_PAG = (window.__RASC_PAG || 1) + 1; paginarRascunhos(); }
+  if (a === 'filtros-limpar') {
+    for (const id of [...FILTROS_IDS, 'filtro-st', 'filtro-anun']) { const el = document.getElementById(id); if (el) el.value = ''; }
+    filtrarTabela();
+  }
   if (a === 'cesto-juntar') {
     const itens = [...document.querySelectorAll('#tab-anun .massa-sel:checked')].map((c) => c.value);
     if (!itens.length) return msg('massa-aviso', 'Marque os anúncios na etapa 1 antes de adicionar.');
