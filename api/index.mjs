@@ -167,6 +167,9 @@ async function estoquesDo(uid) {
       order by (e.usuario_id=$1) desc, e.nome`, [uid]);
 }
 const numQtd = (v) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && Math.abs(n) < 1e7 ? Math.round(n * 1000) / 1000 : null; };
+// Campo opcional: em branco quer dizer "não informado". numQtd devolve 0 para string vazia
+// (Number('') é 0), então usar numQtd direto num campo opcional transforma "em branco" em zero.
+const numOpcional = (v) => (String(v ?? '').trim() === '' ? null : numQtd(v));
 const limpaSku = (v) => String(v || '').trim().toUpperCase().slice(0, 60);
 
 // ---------- estoque: lançamento e recálculo ----------
@@ -3139,9 +3142,9 @@ Responda só com o texto da resposta.`;
     const acao = b.acao, v = numQtd(b.valor);
     // opções de segurança e de agendamento, valem para qualquer ação de preço
     const arredondar = MODOS_ARREDONDAR.includes(String(b.arredondar || '')) ? String(b.arredondar) : null;
-    const pisoMargem = numQtd(b.piso_margem);
+    const pisoMargem = numOpcional(b.piso_margem);
     if (pisoMargem !== null && !(pisoMargem >= 0 && pisoMargem <= 90)) return { erro: 'Margem mínima inválida (de 0 a 90%).' };
-    const travaPct = numQtd(b.trava_pct);
+    const travaPct = numOpcional(b.trava_pct);
     if (travaPct !== null && !(travaPct > 0 && travaPct <= 500)) return { erro: 'Trava de variação inválida (maior que 0 e até 500%).' };
     // agendamento: a fila já respeita tentar_apos, então agendar é só nascer com a data no job
     let quando = null;
@@ -3263,7 +3266,7 @@ Responda só com o texto da resposta.`;
     if (b.desligar) { await q(`update regras_margem set ativa=false, atualizado_em=now(), usuario_id=$2 where ml_user_id=$1::bigint`, [ml, u.uid]); return { ok: true, ativa: false }; }
     const margem = numQtd(b.margem_min);
     if (margem === null || !(margem > 0 && margem <= 90)) return { erro: 'Informe a margem mínima em % (maior que 0 e até 90).' };
-    const piso = numQtd(b.piso_margem), trava = numQtd(b.trava_pct);
+    const piso = numOpcional(b.piso_margem), trava = numOpcional(b.trava_pct);
     if (piso !== null && !(piso >= 0 && piso <= 90)) return { erro: 'Piso de margem inválido (de 0 a 90%).' };
     if (trava !== null && !(trava > 0 && trava <= 500)) return { erro: 'Trava de variação inválida (maior que 0 e até 500%).' };
     const arred = MODOS_ARREDONDAR.includes(String(b.arredondar || '')) ? String(b.arredondar) : null;
