@@ -681,6 +681,25 @@ async function worker() {
       extra = '\n--PAUSA ' + p.status + ': ' + (await p.text()).slice(0, 2000);
     }
     if (r.ok && j.tipo.startsWith('sync_')) { try { extra = '\n--' + await posSync(j, JSON.parse(txt)); } catch (e) { console.error('sync', e.message); extra = '\n--falha ao gravar: ' + String(e.message).slice(0, 300); } }
+    // Edição em massa aceita pelo ML: grava no portal o que o anúncio passou a ter. Sem isso ml_itens fica com o preço
+    // velho e a próxima rodada de margem calcula em cima dele — aplicando o aumento duas vezes. O valor vem da resposta
+    // do próprio ML (o PUT devolve o anúncio), e só cai no que foi enviado se a resposta não trouxer o campo.
+    if (r.ok && String(j.tipo || '').startsWith('massa_') && j.referencia) {
+      try {
+        let it = null; try { it = JSON.parse(txt); } catch { it = null; }
+        const env = j.corpo || {};
+        const preco = it && it.price != null ? Number(it.price) : env.price != null ? Number(env.price) : null;
+        const estoque = it && it.available_quantity != null ? Number(it.available_quantity) : env.available_quantity != null ? Number(env.available_quantity) : null;
+        const status = it && it.status ? String(it.status) : env.status ? String(env.status) : null;
+        const sub = it && Array.isArray(it.sub_status) ? it.sub_status.join(',') : null;
+        const atualizado = it && it.last_updated ? String(it.last_updated) : null;
+        await sql`update ml_itens set preco=coalesce(${preco}::numeric, preco), estoque=coalesce(${estoque}::int, estoque),
+            status=coalesce(${status}::text, status), sub_status=coalesce(${sub}::text, sub_status),
+            atualizado=coalesce(${atualizado}::timestamptz, atualizado), sincronizado_em=now()
+          where id=${j.referencia} and ml_user_id=${j.ml_user_id}`;
+        extra += '\n--portal atualizado: ' + [preco != null ? 'preço ' + preco : null, estoque != null ? 'estoque ' + estoque : null, status ? 'status ' + status : null].filter(Boolean).join(', ');
+      } catch (e) { console.error('massa', e.message); extra += '\n--falha ao atualizar o portal: ' + String(e.message).slice(0, 300); }
+    }
     // Raio-X: guarda no banco o resultado da consulta (anúncio e visitas), para não consultar o ML de novo sem precisar
     if (r.ok && j.tipo === 'consulta' && syncOk.includes(String(j.ml_user_id))) { try { await gravarRaioX(j, JSON.parse(txt)); } catch (e) { console.error('raiox', e.message); } }
     // estoque enviado: anota no portal o que o ML passou a ter, para a previa nao repetir o envio.
