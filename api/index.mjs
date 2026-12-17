@@ -1531,7 +1531,8 @@ const ROTAS = {
   async 'GET /api/nfe/pedido'(u, url) {
     const ids = await idsNivel({ ...u, loja: null }, 3);
     const [p] = await q(`select p.id::text id, p.ml_user_id::text loja, p.itens, p.total::float total, p.criado, p.status, l.empresa_id::text empresa, l.dono_id::text dono, coalesce(l.apelido,'') apelido,
-        coalesce((select sum((x->>'total_pago')::numeric) from jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) x where x->>'status'='approved'), p.pago)::float pago,
+        coalesce((select sum(coalesce((x->>'total_pago')::numeric, (x->>'valor')::numeric + coalesce((x->>'frete_pago')::numeric, 0)))
+          from jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) x where x->>'status'='approved'), p.pago)::float pago,
         coalesce((select sum((x->>'frete_pago')::numeric) from jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) x where x->>'status'='approved'), (p.dados->'envio'->>'custo_cliente')::numeric, 0)::float frete_comprador
         from ml_pedidos p join lojas l on l.ml_user_id=p.ml_user_id where p.id::text=$1 and p.ml_user_id = any($2::bigint[])`, [String(url.searchParams.get('id') || '').replace(/\D/g, ''), ids]);
     if (!p) return { erro: 'Pedido não encontrado nas suas lojas.' };
@@ -1573,7 +1574,8 @@ const ROTAS = {
         where not exists (select 1 from ml_jobs where tipo in ('sync_fat_pedido','sync_fat_comprador') and referencia=$3 and status in ('pendente','executando'))`, ['/orders/' + p.id, p.loja, p.id]);
     }
     // Valor pago pelo comprador: a nota de venda tem de fechar com ele (frete pago pelo comprador entra; cupom/desconto abate).
-    // Fontes: pagamentos aprovados do pedido (total_pago e frete_pago) e, na falta deles, o valor pago do pedido e o custo do envio cobrado do comprador.
+    // Fontes: pagamentos aprovados do pedido (total_pago, ou valor + frete_pago) e, na falta deles, o valor pago do pedido e o custo do envio cobrado do comprador.
+    // Vale o valor pago na compra, sem descontar reembolso posterior: `pago` do pedido já vem líquido de reembolso e faria a nota sair menor que a venda.
     const somaItens = r2(itens.reduce((s, i) => s + Number(i.qtd || 0) * Number(i.vUn || 0), 0));
     // pago zerado é pedido cancelado ou pagamento ainda não sincronizado: trata como sem informação, para não sugerir desconto errado
     const frete = r2(p.frete_comprador), pago = p.pago > 0 ? r2(p.pago) : null;
@@ -1944,7 +1946,8 @@ const ROTAS = {
       const [pend] = await q(`select numero, serie from nfe where pedido_id=$1 and tipo='venda' and status='erro' and ambiente=$2 and empresa_id=$3 order by id desc limit 1`, [String(b.pedido), amb, emp.id]);
       if (pend) return { erro: `O pedido ${b.pedido} tem a nota ${pend.serie}/${pend.numero} em erro (sem resposta da SEFAZ). Ela pode ter sido autorizada. Consulte na SEFAZ (botão na lista de notas) antes de emitir de novo.`, pendente_consulta: true };
       // valor pago pelo comprador, para conferir contra o total da nota antes de emitir
-      const [pg] = await q(`select coalesce((select sum((x->>'total_pago')::numeric) from jsonb_array_elements(coalesce(dados->'pagamentos','[]'::jsonb)) x where x->>'status'='approved'), pago)::float pago from ml_pedidos where id=$1::bigint`, [String(b.pedido)]);
+      const [pg] = await q(`select coalesce((select sum(coalesce((x->>'total_pago')::numeric, (x->>'valor')::numeric + coalesce((x->>'frete_pago')::numeric, 0)))
+        from jsonb_array_elements(coalesce(dados->'pagamentos','[]'::jsonb)) x where x->>'status'='approved'), pago)::float pago from ml_pedidos where id=$1::bigint`, [String(b.pedido)]);
       if (pg && pg.pago > 0) pagoPedido = r2(pg.pago); // zerado (cancelado ou ainda sem sincronizar) não serve de referência
     }
     // série e número
