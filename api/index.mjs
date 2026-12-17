@@ -3245,6 +3245,29 @@ Responda só com o texto da resposta.`;
     return { ok: true, jobs: jobs.length, lote, recusados: recusados.slice(0, 50), fora: recusados.length,
       aviso: ((await cfg('fila_escrita_ativa')) === 'sim' ? (quando ? 'Agendado na fila.' : 'Na fila.') : 'Na fila, mas a trava de escrita está desligada: nada muda no ML até liberar no Admin.') };
   },
+  async 'GET /api/custos/mudancas'(u, url) {
+    // custos que mudaram e os anúncios que dependem deles. O histórico é gravado por gatilho no banco,
+    // então pega qualquer caminho de escrita: edição na tela, importação de planilha ou kit recalculado.
+    const ids = await idsNivel(u, 3);
+    const donos = await donosDo(u.uid, 3);
+    if (!ids.length || !donos.length) return { mudancas: [], anuncios: 0 };
+    const dias = Math.min(365, Math.max(1, Number(url.searchParams.get('dias')) || 30));
+    const h = await q(`select h.codigo, h.custo_antes::float antes, h.custo_depois::float depois, h.em, p.nome,
+        round(((h.custo_depois - h.custo_antes) / nullif(h.custo_antes,0) * 100)::numeric, 1)::float var_pct
+      from produtos_custo_hist h left join produtos p on p.dono_id=h.dono_id and p.codigo=h.codigo
+      where h.dono_id = any($1::bigint[]) and h.custo_antes is not null and h.em > now() - make_interval(days => $2::int)
+      order by h.em desc limit 500`, [donos, dias]);
+    if (!h.length) return { mudancas: [], anuncios: 0, dias };
+    // de-para do código para os anúncios: o SKU do anúncio começa pelo código PP
+    const codigos = [...new Set(h.map((x) => x.codigo))];
+    const an = await q(`select pc.codigo, i.id, i.titulo, i.preco
+      from pp_codigo pc join ml_itens i on upper(split_part(i.sku, '_', 1)) = upper(pc.pp)
+      where pc.dono_id = any($1::bigint[]) and pc.codigo = any($2::text[]) and i.ml_user_id = any($3::bigint[]) and i.status='active'`, [donos, codigos, ids]);
+    const porCodigo = {};
+    for (const a of an) (porCodigo[a.codigo] = porCodigo[a.codigo] || []).push(a.id);
+    return { dias, anuncios: an.length,
+      mudancas: h.map((x) => ({ ...x, anuncios: (porCodigo[x.codigo] || []).length, itens: (porCodigo[x.codigo] || []).slice(0, 500) })) };
+  },
   async 'GET /api/massa/cesto'(u) {
     // etapa 2: os anúncios que o usuário juntou para mudar. Fica guardado por pessoa e sobrevive a fechar a tela.
     const ids = await idsNivel(u, 3);
