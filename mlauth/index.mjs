@@ -129,6 +129,8 @@ async function enfileirar(tipo, ml, caminho, ref = null) {
 // Envio do ML (drop_off, xd_drop_off, cross_docking...) só libera a etiqueta quando o XML da nota entra pelo próprio envio (docs: /shipments/{id}/invoice_data).
 // Só enfileira quando o envio está ready_to_ship + invoice_pending e já existe nota de venda autorizada em produção para o pedido. Não emite nota nova.
 const MODOS_NF_ENVIO = ['drop_off', 'xd_drop_off', 'cross_docking', 'fulfillment', 'xd_same_day'];
+// Quantas vezes o portal tenta mandar o XML da nota ao ML antes de desistir e avisar.
+const NF_TENTATIVAS = 3;
 async function agendarNfEnvio(ml, pedidoId, envioId) {
   const [nf] = await sql`select id from nfe where pedido_id=${String(pedidoId)} and ambiente=1 and status='autorizada' and tipo='venda' order by id desc limit 1`;
   if (!nf) return false;
@@ -614,7 +616,12 @@ async function worker() {
       const [nf] = await sql`select xml_enviado, xml_retorno, status from nfe where id=${(j.corpo || {}).nfe_id}::bigint`;
       const NSF = 'http://www.portalfiscal.inf.br/nfe';
       const prot = ((nf && nf.xml_retorno || '').match(/<protNFe[\s\S]*?<\/protNFe>/) || [])[0] || '';
-      if (!nf || nf.status !== 'autorizada' || !prot) { await sql`update ml_jobs set status='erro', resposta='nota não autorizada ou sem protocolo', concluido_em=now() where id=${j.id}`; erro++; continue; }
+      if (!nf || nf.status !== 'autorizada' || !prot) {
+        await sql`update ml_jobs set status='erro', resposta='nota não autorizada ou sem protocolo', concluido_em=now() where id=${j.id}`;
+        // repetir não resolve (é estado da nota no portal, não recusa do ML), então avisa de uma vez
+        if (j.referencia) { try { await aviso(j.ml_user_id, 'nf_ml', 'nfml:' + j.referencia + ':' + j.id, `⚠️ <b>Nota fiscal não enviada ao Mercado Livre</b>\nPedido ${j.referencia}\nA nota não está autorizada ou está sem protocolo da SEFAZ.`); } catch (e) { console.error('aviso nf', e.message); } }
+        erro++; continue;
+      }
       const proc = `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="${NSF}" versao="4.00">${nf.xml_enviado}${prot.replace(/^<protNFe(?![^>]*xmlns=)/, `<protNFe xmlns="${NSF}"`)}</nfeProc>`;
       if (j.tipo === 'nf_envio') { init.headers = { authorization: 'Bearer ' + t.access_token, 'content-type': 'application/xml' }; init.body = proc; }
       else {
@@ -700,10 +707,15 @@ async function worker() {
     const semDado = semDesc || (!r.ok && r.status === 404 && (j.tipo === 'sync_performance' || j.tipo === 'sync_moderacao'));
     if (semDado && j.tipo === 'sync_performance') await q(`insert into ml_itens_qualidade (item_id, ml_user_id, perf_em, perf_404) values ($1,$2,now(),true) on conflict (item_id) do update set perf_em=now(), perf_404=true`, [j.referencia, j.ml_user_id]);
     if (semDado && j.tipo === 'sync_moderacao') await q(`insert into ml_itens_qualidade (item_id, ml_user_id, mod_em) values ($1,$2,now()) on conflict (item_id) do update set mod_em=now()`, [j.referencia, j.ml_user_id]);
-    await sql`update ml_jobs set status=${r.ok || semDado ? 'ok' : 'erro'}, http_status=${r.status}, resposta=${(j.tipo.startsWith('sync_') && r.ok ? extra.trim() : txt + extra).slice(0, 200000)}, concluido_em=now() where id=${j.id}`;
-    // XML da nota que não chegou ao ML: avisa na hora, para não aparecer só quando for gerar a etiqueta
-    if (!r.ok && (j.tipo === 'nf_ml' || j.tipo === 'nf_envio') && j.referencia) {
-      try { await aviso(j.ml_user_id, 'nf_ml', 'nfml:' + j.referencia + ':' + j.id, `⚠️ <b>Nota fiscal não chegou ao Mercado Livre</b>\nPedido ${j.referencia}\nResposta ${r.status}\nReenvie em Notas fiscais, no bloco de pendentes.`); } catch (e) { console.error('aviso nf', e.message); }
+    // XML da nota que falhou: o portal tenta de novo sozinho, espaçado, antes de desistir. Boa parte das recusas é
+    // passageira e passa na segunda. Só avisa quando desiste, senão o Telegram vira spam a cada tentativa.
+    const nfFalhou = !r.ok && !semDado && (j.tipo === 'nf_ml' || j.tipo === 'nf_envio') && !!j.referencia;
+    const tentativaNf = Number(j.tentativas || 0) + 1;
+    const vaiRepetir = nfFalhou && tentativaNf < NF_TENTATIVAS;
+    if (vaiRepetir) await sql`update ml_jobs set status='pendente', tentativas=${tentativaNf}, tentar_apos=now()+make_interval(mins=>${tentativaNf * 5}), http_status=${r.status}, resposta=${(txt + extra).slice(0, 200000)} where id=${j.id}`;
+    else await sql`update ml_jobs set status=${r.ok || semDado ? 'ok' : 'erro'}, http_status=${r.status}, resposta=${(j.tipo.startsWith('sync_') && r.ok ? extra.trim() : txt + extra).slice(0, 200000)}, concluido_em=now() where id=${j.id}`;
+    if (nfFalhou && !vaiRepetir) {
+      try { await aviso(j.ml_user_id, 'nf_ml', 'nfml:' + j.referencia + ':' + j.id, `⚠️ <b>Nota fiscal não chegou ao Mercado Livre</b>\nPedido ${j.referencia}\nResposta ${r.status} após ${tentativaNf} tentativa(s)\nReenvie em Notas fiscais, no bloco de pendentes.`); } catch (e) { console.error('aviso nf', e.message); }
     }
     if (escrita) await sql`insert into auditoria(ml_user_id,usuario_id,origem,job_id,metodo,caminho,antes,depois,corpo,http_status)
         values(${j.ml_user_id},${j.usuario_id},${j.tipo},${j.id},${j.metodo},${j.caminho},${jsonOuNulo(antes)}::jsonb,${r.ok ? jsonOuNulo(txt) : null}::jsonb,${j.corpo ? JSON.stringify(j.corpo) : null}::jsonb,${r.status})`;
