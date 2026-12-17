@@ -717,7 +717,18 @@ function montarNota(e, nota, numero, serie, amb) {
   const transp = `<transp>${t('modFrete', nota.modFrete ?? 9)}</transp>`;
   const p = nota.pag || {};
   const tPag = nota.finNFe === 4 || nota.finNFe === 3 ? '90' : (p.tPag || '99');
-  const pag = `<pag><detPag>${tPag === '90' ? '' : t('indPag', 0)}${t('tPag', tPag)}${tPag === '99' ? t('xPag', semAcento(p.xPag || 'Mercado Pago', 60)) : ''}${t('vPag', tPag === '90' ? z : f2(vNF))}</detPag></pag>`;
+  // Grupo de cartão (NT 2025.001): obrigatório em pagamento com cartão de crédito (03) ou débito (04).
+  // CNPJ, tBand e cAut só podem ser informados com tpIntegra 1 (pagamento integrado). Sem bandeira ou sem código
+  // de autorização — pedido sincronizado antes de o portal guardar esses campos — sai tpIntegra 2, que é válido
+  // e não arrisca a rejeição 443 (bandeira inexistente) nem campo obrigatório vazio.
+  const tBand = /^\d{2}$/.test(String(p.tBand || '')) ? String(p.tBand) : null;
+  const cAut = semAcento(p.cAut, 128);
+  const card = ['03', '04'].includes(tPag)
+    ? `<card>${tBand && cAut ? `${t('tpIntegra', 1)}${t('CNPJ', ML_INTERMED_CNPJ)}${t('tBand', tBand)}${t('cAut', cAut)}` : t('tpIntegra', 2)}</card>`
+    : '';
+  // vTroco só existe quando o comprador pagou mais que a nota (rejeição 869). Com a nota pelo valor exato pago, é zero.
+  const vTroco = r2(p.vTroco) > 0 ? t('vTroco', f2(r2(p.vTroco))) : '';
+  const pag = `<pag><detPag>${tPag === '90' ? '' : t('indPag', 0)}${t('tPag', tPag)}${tPag === '99' ? t('xPag', semAcento(p.xPag || 'Mercado Pago', 60)) : ''}${t('vPag', tPag === '90' ? z : f2(vNF))}${card}</detPag>${vTroco}</pag>`;
   const inter = intermed ? `<infIntermed>${t('CNPJ', ML_INTERMED_CNPJ)}${t('idCadIntTran', semAcento(nota.intermed.id || e.xFant || e.xNome, 60))}</infIntermed>` : '';
   const adic = nota.infCpl ? `<infAdic>${t('infCpl', semAcento(nota.infCpl, 2000))}</infAdic>` : '';
   const resp = `<infRespTec>${t('CNPJ', e.cnpj)}${t('xContato', semAcento(e.contato || e.xNome, 60))}${t('email', e.email)}${t('fone', soDig(e.fone, 14))}</infRespTec>`;
@@ -1033,6 +1044,22 @@ async function aguardarEnvioNf(pd, pedidoId, modo) {
   await q(`insert into ml_jobs(tipo, metodo, caminho, ml_user_id, referencia, status) select 'sync_envio_det','GET',$1,$2::bigint,$3,'pendente'
     where not exists (select 1 from ml_jobs where caminho=$1 and ml_user_id=$2::bigint and status in ('pendente','executando'))`, ['/shipments/' + pd.envio, pd.loja, String(pedidoId)]);
   return 'aguardando o envio (' + modo + ') liberar a nota no Mercado Livre; o portal envia o XML sozinho';
+}
+// Forma de pagamento da nota (tPag) a partir do meio de pagamento do pedido no ML, e bandeira do cartão (tBand)
+// a partir do payment_method_id. Códigos conforme as tabelas do Portal Nacional da NF-e; o que não estiver nelas
+// sai como 99 (Outros) com a descrição em xPag, que é o que o portal fazia para tudo até aqui.
+const TPAG_POR_METODO = { credit_card: '03', debit_card: '04', bank_transfer: '17', account_money: '18', ticket: '15' };
+const TBAND_POR_BANDEIRA = { visa: '01', debvisa: '01', master: '02', debmaster: '02', amex: '03', sorocred: '04', diners: '05', elo: '06', debelo: '06', hipercard: '07', hiper: '17', aura: '08', cabal: '09' };
+// Lê o pagamento aprovado do pedido para montar o grupo de pagamento da nota. Não altera valor nenhum.
+async function pagDoPedido(pedidoId) {
+  const [x] = await q(`select x->>'metodo' metodo, x->>'bandeira' bandeira, x->>'autorizacao' autorizacao
+      from ml_pedidos p, jsonb_array_elements(coalesce(p.dados->'pagamentos','[]'::jsonb)) x
+      where p.id::text=$1 and x->>'status'='approved' order by (x->>'valor')::numeric desc nulls last limit 1`, [String(pedidoId)]);
+  if (!x) return null;
+  const tPag = TPAG_POR_METODO[String(x.metodo || '')] || '99';
+  const tBand = TBAND_POR_BANDEIRA[String(x.bandeira || '').toLowerCase()] || (['03', '04'].includes(tPag) ? '99' : null);
+  // xPag só vai com tPag 99: diz qual meio do ML era, para a contabilidade identificar depois
+  return { tPag, tBand, cAut: x.autorizacao || null, xPag: 'Mercado Pago' + (x.metodo ? ' - ' + String(x.metodo).replace(/_/g, ' ') : '') };
 }
 // Por onde a nota de venda entra no ML, conforme o modo de envio do pedido:
 // ESPERA  — o ML só aceita quando pede (ready_to_ship + invoice_pending); quem enfileira é o mlauth ao ler o envio.
@@ -1977,8 +2004,10 @@ const ROTAS = {
     const numero = await proximoNumero(emp.id, amb, serie);
     const dest = { doc, xNome: String(dd.xNome || '').trim(), ie: soDig(dd.ie, 14), email: String(dd.email || '').trim().slice(0, 60), end: { ...de, UF: String(de.UF).toUpperCase(), cMun: soDig(de.cMun, 7) } };
     if (dest.xNome.length < 2) return { erro: 'Nome do destinatário.' };
+    // grupo de pagamento: em venda de pedido do ML vem do próprio pagamento aprovado (cartão: bandeira e autorização)
+    const pagNota = b.pag || (tipo === 'venda' && b.pedido ? await pagDoPedido(b.pedido) : null);
     const nota = { tipo, natOp, finNFe, tpNF, dest, itens, frete: compra ? 0 : Number(b.frete || 0), desconto: compra ? 0 : Number(b.desconto || 0), intermed, refNFe, modFrete, regras, compra: !!compra, indFinal: compra ? 0 : 1,
-      infCpl: [b.infCpl, refNFe && tipo === 'devolucao' ? `Devolucao referente a NF-e ${refNFe}` : '', compra ? `Devolucao de compra referente a NF-e ${compra.numero}/${compra.serie} chave ${compra.chave}` : '', b.pedido ? `Pedido Mercado Livre ${b.pedido}` : ''].filter(Boolean).join(' | '), pag: b.pag };
+      infCpl: [b.infCpl, refNFe && tipo === 'devolucao' ? `Devolucao referente a NF-e ${refNFe}` : '', compra ? `Devolucao de compra referente a NF-e ${compra.numero}/${compra.serie} chave ${compra.chave}` : '', b.pedido ? `Pedido Mercado Livre ${b.pedido}` : ''].filter(Boolean).join(' | '), pag: pagNota };
     const { chave, corpo, vNF } = montarNota(e, nota, numero, serie, amb);
     // A nota de venda tem de fechar com o valor pago pelo comprador (frete pago por ele incluído). Nota abaixo do pago fica
     // devendo NF-e complementar ao Mercado Livre e, acima do limite, tem a importação recusada e o envio travado.
