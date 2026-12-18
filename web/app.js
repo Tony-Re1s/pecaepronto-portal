@@ -3346,17 +3346,23 @@ function blocoCesto(c) {
       <label>Agendar para<input name="quando" type="datetime-local"><small class="suave" style="font-weight:400">Em branco manda agora. Agendado, fica na fila esperando a hora.</small></label>
       <button class="btn primario">Enviar ao Mercado Livre</button><div id="mmassa"></div>
       <div class="sub-titulo">Margem fixa: o portal calcula o preço de cada anúncio para dar esse lucro, pela mesma conta das colunas da etapa 1 — custo do produto, frete da faixa, embalagem e tarifa do tipo do anúncio. A margem é sobre o preço de venda. Antes de sair daqui, aparece a prévia com o antes e o depois.</div></form>
-    <div class="filtros"><label><input type="checkbox" id="cesto-todos" checked> marcar todos</label>
+    ${filtrosCesto(c)}
+    <div class="filtros"><label><input type="checkbox" id="cesto-todos" ${c.length <= MASSA_MAX ? 'checked' : ''}> marcar os que aparecem</label>
       <span id="cesto-marcados" class="suave"></span>
+      <button class="btn peq" type="button" data-acao="cesto-marcar500">Marcar só os primeiros ${MASSA_MAX}</button>
+      <button class="btn peq" type="button" data-acao="cesto-desmarcar">Desmarcar todos</button>
       <button class="btn peq" type="button" data-acao="cesto-tirar">Tirar dos selecionados</button>
-      <button class="btn peq" type="button" data-acao="cesto-limpar">Esvaziar</button>
-      <span class="suave" style="font-size:13px">Cada envio leva no máximo ${MASSA_MAX} anúncios.</span></div>
-    <div class="tabela"><table id="tab-cesto" class="sem-ordem"><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Tipo</th><th>Preço hoje</th><th>Estoque</th><th>Status</th><th>Entrou</th></tr></thead><tbody>
-      ${c.map((i) => `<tr><td><input type="checkbox" class="cesto-sel" value="${esc(i.id)}" checked></td>
+      <button class="btn peq" type="button" data-acao="cesto-limpar">Esvaziar tudo</button>
+      <span class="suave" style="font-size:13px">Cada envio leva no máximo ${MASSA_MAX} anúncios. Só vale o que está marcado e aparecendo na lista.</span></div>
+    ${c.length > MASSA_MAX ? `<div class="aviso">Você tem ${n(c.length)} anúncios nos selecionados. A tela abriu com os primeiros ${MASSA_MAX} marcados; depois de enviar, os outros continuam aqui para a próxima leva.</div>` : ''}
+    <div class="tabela"><table id="tab-cesto" class="sem-ordem"><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Tipo</th><th>Preço hoje</th><th>Estoque</th><th>Status</th><th>Já mexido?</th><th>Entrou</th></tr></thead><tbody>
+      ${c.map((i, k) => `<tr data-busca="${esc(`${i.titulo || ''} ${i.sku || ''} ${i.id}`.toLowerCase())}" data-st="${esc(i.status || '')}" data-loja="${esc(i.loja || '')}" data-tipo="${i.tipo_anuncio === 'gold_pro' ? 'premium' : i.tipo_anuncio ? 'classico' : ''}" data-envio="${esc(i.envio || 'nunca')}" data-preco="${Number(i.preco) || 0}" data-estoque="${i.estoque == null ? '' : Number(i.estoque)}">
+        <td><input type="checkbox" class="cesto-sel" value="${esc(i.id)}" ${k < MASSA_MAX ? 'checked' : ''}></td>
         <td><small>${esc(i.titulo || '(anúncio não sincronizado)')}</small><br><small class="suave">${esc(i.id)}</small></td>
         <td><small>${esc(i.sku || '')}</small></td><td><small>${i.tipo_anuncio === 'gold_pro' ? 'Premium' : i.tipo_anuncio ? 'Clássico' : '—'}</small></td>
         <td>${brl(i.preco)}</td><td>${i.estoque == null ? '—' : n(i.estoque)}</td>
         <td>${i.status ? `<span class="pill ${i.status === 'active' ? 'ok' : ''}">${esc(i.status === 'active' ? 'ativo' : i.status === 'paused' ? 'pausado' : i.status)}</span>` : '—'}</td>
+        <td>${i.envio ? `<small>${esc(ROTULO_ENVIO_CESTO[i.envio] || i.envio)}<br><span class="suave">${esc(ROTULO_ACAO_CESTO[i.envio_tipo] || i.envio_tipo || '')} · ${dt(i.envio_em)}</span></small>` : '<small class="suave">nunca</small>'}</td>
         <td><small class="suave">${dt(i.criado_em)}</small></td></tr>`).join('')}
     </tbody></table></div>`}</div>`;
 }
@@ -3376,9 +3382,48 @@ function blocoFila(f) {
         <td>${n(i.tentativas)}</td></tr>`).join('')}
     </tbody></table></div>${itens.length > 300 ? `<small class="suave">Mostrando 300 de ${n(itens.length)}.</small>` : ''}</div>`;
 }
+const ROTULO_ENVIO_CESTO = { enviado: 'já enviado', fila: 'na fila', erro: 'deu erro', desfeito: 'desfeito' };
+const ROTULO_ACAO_CESTO = { preco_pct: 'preço %', preco: 'preço', margem: 'margem', estoque: 'estoque', pausar: 'pausar', ativar: 'ativar', desfazer: 'desfazer' };
+// Filtros dos selecionados (etapa 2). Ids com prefixo cf- para não misturar com os filtros da etapa 1.
+const FILTROS_CESTO_IDS = ['cf-busca', 'cf-st', 'cf-loja', 'cf-tipo', 'cf-envio', 'cf-estoque', 'cf-pde', 'cf-pate'];
+function filtrosCesto(c) {
+  const lojas = [...new Set((c || []).map((i) => i.loja).filter(Boolean))];
+  const nomeLoja = (v) => (EU?.lojas || []).find((x) => String(x.id) === String(v))?.apelido || v;
+  return `<div class="filtros"><input id="cf-busca" class="filtro" placeholder="Filtrar os selecionados por título, SKU ou MLB…" autocomplete="off">
+      <select id="cf-envio"><option value="">já mexido: tanto faz</option><option value="nunca">ainda não enviados</option><option value="mexido">já enviados ou na fila</option><option value="enviado">só já enviados</option><option value="fila">só na fila</option><option value="erro">só com erro</option><option value="desfeito">só desfeitos</option></select>
+      <select id="cf-st"><option value="">todos os status</option><option value="active">ativos</option><option value="paused">pausados</option><option value="under_review">em revisão</option><option value="closed">finalizados</option></select></div>
+    <div class="filtros-linha">
+      ${lojas.length > 1 ? `<label>Loja <select id="cf-loja"><option value="">todas (${lojas.length})</option>${lojas.map((v) => `<option value="${esc(v)}">${esc(nomeLoja(v))}</option>`).join('')}</select></label>` : ''}
+      <label>Tipo <select id="cf-tipo"><option value="">todos</option><option value="premium">Premium</option><option value="classico">Clássico</option></select></label>
+      <label>Estoque <select id="cf-estoque"><option value="">todos</option><option value="com">com estoque</option><option value="sem">sem estoque</option><option value="baixo">abaixo de 5</option></select></label>
+      <label>Preço de <input id="cf-pde" class="filtro" inputmode="decimal" placeholder="R$" style="width:90px"></label>
+      <label>até <input id="cf-pate" class="filtro" inputmode="decimal" placeholder="R$" style="width:90px"></label>
+      <button class="btn peq" type="button" data-acao="cesto-filtros-limpar">Limpar filtros</button>
+      <span id="cf-vis" class="suave"></span></div>`;
+}
+// esconde as linhas que não passam; o que está escondido nunca conta como marcado nem é enviado
+function filtrarCesto() {
+  const g = (id) => document.getElementById(id)?.value || '';
+  const num = (v) => { const t = String(v ?? '').trim(); if (!t) return null; const x = Number(t.replace(',', '.')); return Number.isFinite(x) ? x : null; };
+  const t = g('cf-busca').toLowerCase().trim(), st = g('cf-st'), loja = g('cf-loja'), tipo = g('cf-tipo'), env = g('cf-envio'), est = g('cf-estoque'), pde = num(g('cf-pde')), pate = num(g('cf-pate'));
+  let vis = 0, tot = 0;
+  document.querySelectorAll('#tab-cesto tbody tr[data-busca]').forEach((tr) => {
+    const d = tr.dataset, preco = Number(d.preco), e = d.estoque === '' ? NaN : Number(d.estoque);
+    const fora = (t && !d.busca.includes(t)) || (st && d.st !== st) || (loja && d.loja !== loja) || (tipo && d.tipo !== tipo)
+      || (env === 'mexido' ? !['enviado', 'fila'].includes(d.envio) : env && d.envio !== env)
+      || (est === 'com' && !(e > 0)) || (est === 'sem' && e > 0) || (est === 'baixo' && !(e < 5))
+      || (pde !== null && preco < pde) || (pate !== null && preco > pate);
+    tr.hidden = !!fora; tot++; if (!fora) vis++;
+  });
+  const el = document.getElementById('cf-vis');
+  if (el) el.textContent = vis === tot ? '' : `${n(vis)} de ${n(tot)} aparecendo`;
+  contarMarcadosCesto();
+}
+// só conta o que está marcado E aparecendo: linha escondida pelo filtro não vai no envio
+const marcadosCesto = () => [...document.querySelectorAll('#tab-cesto tbody tr:not([hidden]) .cesto-sel:checked')].map((c) => c.value);
 function contarMarcadosCesto() {
   const el = document.getElementById('cesto-marcados'); if (!el) return;
-  const m = document.querySelectorAll('#tab-cesto .cesto-sel:checked').length;
+  const m = marcadosCesto().length;
   el.innerHTML = !m ? '' : m > MASSA_MAX ? `<span class="pill alerta">${m} marcados — ${MASSA_MAX} é o máximo por envio</span>` : `${m} marcado(s)`;
 }
 // Histórico da edição em massa: um lote por envio, com o valor anterior guardado para desfazer.
@@ -3577,6 +3622,7 @@ async function lerPlanilhaProdutos(arq) {
   return linhas;
 }
 
+document.addEventListener('input', (ev) => { if (ev.target.id === 'cf-busca' || ev.target.id === 'cf-pde' || ev.target.id === 'cf-pate') filtrarCesto(); });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-anun' || ev.target.id === 'af-pde' || ev.target.id === 'af-pate') filtrarTabela(); });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'filtro-rasc') filtrarRascunhos(); });
 document.addEventListener('change', (ev) => { if (ev.target.classList?.contains('rasc-sel')) contarMarcadosRasc(); });
@@ -3619,7 +3665,8 @@ document.addEventListener('change', async (ev) => {
   if (el.form && el.form.id === 'fanun') atualizarPreviaAnuncio();
   if (el.id === 'selperg') { window.__PERG = el.value; rotear(); }
   if (el.id === 'massa-todos') { document.querySelectorAll('#tab-anun tbody tr:not([hidden]) .massa-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosMassa(); }
-  if (el.id === 'cesto-todos') { document.querySelectorAll('#tab-cesto .cesto-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosCesto(); }
+  if (el.id === 'cesto-todos') { document.querySelectorAll('#tab-cesto tbody tr:not([hidden]) .cesto-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosCesto(); }
+  if (FILTROS_CESTO_IDS.includes(el.id) && el.tagName === 'SELECT') filtrarCesto();
   // marca só o que está na tela agora (filtro + página), nunca a lista inteira escondida
   if (el.id === 'rasc-todos') { document.querySelectorAll('#tab-rasc tbody tr:not([hidden]) .rasc-sel').forEach((c) => (c.checked = el.checked)); contarMarcadosRasc(); }
   if (el.id === 'rasc-fase' || el.id === 'rasc-lote') filtrarRascunhos();
@@ -3715,11 +3762,11 @@ document.addEventListener('submit', async (ev) => {
     if (r.erro) return msg('mregra-' + ml, r.erro);
     await rotear();
     return msg('massa-aviso', 'Regra salva. A partir de agora, mudança de custo vira aviso no Telegram. Nenhum preço foi alterado.', true); }
-  if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = [...document.querySelectorAll('#tab-cesto .cesto-sel:checked')].map((c) => c.value);
+  if (id === 'fmassa') { ev.preventDefault(); const d = corpo(); const itens = marcadosCesto();
     // datetime-local não tem fuso: converte aqui, no horário de quem está olhando a tela
     if (d.quando) { const q = new Date(d.quando); if (isNaN(q.getTime())) return msg('mmassa', 'Data do agendamento inválida.'); d.quando = q.toISOString(); }
     if (!itens.length) return msg('mmassa', 'Marque os anúncios nos selecionados.');
-    if (itens.length > MASSA_MAX) return msg('mmassa', `Você marcou ${itens.length} anúncios e cada envio leva no máximo ${MASSA_MAX}. Desmarque o excedente ou vá por páginas — lembre que as marcações de outras páginas continuam valendo.`);
+    if (itens.length > MASSA_MAX) return msg('mmassa', `Você marcou ${itens.length} anúncios e cada envio leva no máximo ${MASSA_MAX}. Use “Marcar só os primeiros ${MASSA_MAX}”; os outros ficam nos selecionados para a próxima leva.`);
     // margem fixa recalcula preço por anúncio: mostra a prévia antes de deixar mandar para a fila
     if (d.acao === 'margem') {
       msg('mmassa', 'Calculando o preço de cada anúncio…', true);
@@ -3987,13 +4034,20 @@ document.addEventListener('click', async (ev) => {
     msg('massa-aviso', `${n(r.juntados)} anúncio(s) adicionados aos selecionados. Agora são ${n(r.total)}.${r.fora ? ` ${n(r.fora)} ficaram de fora (loja sem acesso).` : ''}`, true);
   }
   if (a === 'cesto-tirar') {
-    const itens = [...document.querySelectorAll('#tab-cesto .cesto-sel:checked')].map((c) => c.value);
+    const itens = marcadosCesto();
     if (!itens.length) return msg('mmassa', 'Marque o que quer tirar dos selecionados.');
     const r = await api('/api/massa/cesto', { method: 'POST', body: JSON.stringify({ acao: 'tirar', itens }) });
     if (r.erro) return msg('mmassa', r.erro);
     await rotear();
     msg('massa-aviso', `${n(r.tirados)} tirado(s) dos selecionados. Agora são ${n(r.total)}.`, true);
   }
+  if (a === 'cesto-marcar500') {
+    let k = 0;
+    document.querySelectorAll('#tab-cesto tbody tr').forEach((tr) => { const c = tr.querySelector('.cesto-sel'); if (c) c.checked = !tr.hidden && k < MASSA_MAX && !!++k; });
+    contarMarcadosCesto();
+  }
+  if (a === 'cesto-desmarcar') { document.querySelectorAll('#tab-cesto .cesto-sel').forEach((c) => (c.checked = false)); contarMarcadosCesto(); }
+  if (a === 'cesto-filtros-limpar') { for (const id of FILTROS_CESTO_IDS) { const el = document.getElementById(id); if (el) el.value = ''; } filtrarCesto(); }
   if (a === 'cesto-limpar') {
     if (!(await confirmarTela(`Esvaziar os selecionados (${n((window.__CESTO || []).length)} anúncio(s))?\n\nNada foi enviado ao Mercado Livre, então isso só limpa a sua lista.`, 'Esvaziar'))) return;
     const r = await api('/api/massa/cesto', { method: 'POST', body: JSON.stringify({ acao: 'limpar' }) });
