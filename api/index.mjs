@@ -1058,7 +1058,7 @@ function montarCorpoAnuncio(l, cat) {
     description: { plain_text: String(l.descricao || '').slice(0, 50000) },
     shipping: { mode: 'me2', local_pick_up: false, free_shipping: /gr[aá]tis/i.test(l.frete || '') },
     sale_terms: [at('WARRANTY_TYPE', l.garantia_tipo), l.garantia_tempo ? at('WARRANTY_TIME', l.garantia_tempo + ' ' + (l.garantia_unid || 'dias')) : null].filter(Boolean),
-    attributes: [at('BRAND', l.marca), at('PART_NUMBER', l.part_number || sku), at('SELLER_SKU', sku), at('MATERIAL', l.material), at('ORIGIN', l.origem),
+    attributes: [at('BRAND', l.marca), at('PART_NUMBER', l.part_number || sku), at('SELLER_SKU', sku), at('MATERIAL', l.material), at('ORIGIN', l.origem), at('VEHICLE_PLACEMENT_SITE', l.lugar),
       comp ? { id: 'LENGTH', value_name: comp + ' ' + (l.comprimento_unid && l.comprimento_unid !== 'Selecionar' ? l.comprimento_unid : 'm') } : null, at('ITEM_CONDITION', 'Novo')].filter(Boolean),
   };
   return { sku, titulo, preco, fotos, corpo };
