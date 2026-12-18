@@ -3315,6 +3315,17 @@ Responda só com o texto da resposta.`;
     const itens = await q(`select c.item_id id, c.criado_em, c.ml_user_id::text loja, i.titulo, i.sku, i.preco, i.estoque, i.status, i.tipo_anuncio
       from massa_cesto c left join ml_itens i on i.id=c.item_id
       where c.usuario_id=$1 and c.ml_user_id = any($2::bigint[]) order by c.criado_em desc, c.item_id limit 2000`, [u.uid, ids]);
+    // o que já aconteceu com cada anúncio numa edição em massa anterior (último job de edição em massa, com ou sem lote), só para filtrar e avisar na tela
+    if (itens.length) {
+      const ult = await q(`select distinct on (referencia) referencia, status, tipo, coalesce(concluido_em, criado_em) em from ml_jobs
+        where left(tipo, 6) = 'massa_' and referencia = any($1::text[]) order by referencia, id desc`, [itens.map((i) => i.id)]);
+      const por = new Map(ult.map((x) => [x.referencia, x]));
+      for (const i of itens) {
+        const x = por.get(i.id); if (!x) continue;
+        i.envio = x.tipo === 'massa_desfazer' && x.status === 'ok' ? 'desfeito' : x.status === 'ok' ? 'enviado' : ['pendente', 'executando', 'bloqueado'].includes(x.status) ? 'fila' : x.status === 'erro' ? 'erro' : null;
+        i.envio_tipo = String(x.tipo).replace(/^massa_/, ''); i.envio_em = x.em;
+      }
+    }
     return { itens };
   },
   async 'POST /api/massa/cesto'(u, url, req) {
