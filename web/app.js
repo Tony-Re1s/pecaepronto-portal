@@ -3532,7 +3532,7 @@ async function lerPlanilhaCarga(arq) {
     const col = (re) => cab.findIndex((c) => re.test(c));
     const c = { titulo: col(/^t[ií]tulo/), fotos: col(/^fotos/), sku: col(/^sku$/), estoque: col(/^estoque/), preco: col(/^pre[cç]o/), descricao: col(/^descri/), tipo: col(/^tipo de an/), frete: col(/^custo de envio/),
       condicao: col(/^condi/), garantia_tipo: col(/^tipo de garantia/), garantia_tempo: col(/^tempo de garantia/), garantia_unid: col(/^unidade de tempo de garantia/), marca: col(/^marca$/), part_number: col(/^n[uú]mero de pe/),
-      material: col(/^material$/), comprimento: col(/^comprimento$/), comprimento_unid: col(/^unidade de comprimento/), origem: col(/^origem$/) };
+      material: col(/^material$/), comprimento: col(/^comprimento$/), comprimento_unid: col(/^unidade de comprimento/), origem: col(/^origem$/), lugar: col(/^lugar de coloca/) };
     if (c.titulo < 0 || c.sku < 0 || c.preco < 0) continue;
     for (const row of m.slice(6)) {
       if (!String(row[c.titulo] || '').trim()) continue;
