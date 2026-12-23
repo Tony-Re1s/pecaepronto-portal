@@ -1595,14 +1595,12 @@ const TELAS = {
     const c = clnEstado();
     const d = await api('/api/clonar' + (c.origem && c.destino ? `?origem=${encodeURIComponent(c.origem)}&destino=${encodeURIComponent(c.destino)}` : ''));
     c.dados = d; c.lojas = d.lojas || c.lojas;
-    const cab = `<div><h1>Clonar anúncios</h1><div class="sub-titulo">Copia anúncios de uma loja para outra, dentro do portal. O anúncio clonado vira um rascunho completo da loja de destino (fotos, ficha, descrição, compatibilidade e fiscal) e aparece em Anúncios › Cadastro via API, de onde é enviado. Nada vai ao Mercado Livre por esta tela.</div></div>${clnSeletor(d)}`;
+    const cab = `<div><h1>Clonar anúncios</h1><div class="sub-titulo">Copia anúncios de uma loja para outra, dentro do portal, quando as duas estão 100% cadastradas. O anúncio clonado vira um rascunho completo da loja de destino (fotos, ficha, descrição, compatibilidade e fiscal) e aparece em Anúncios › Cadastro via API, de onde é enviado. Nada vai ao Mercado Livre por esta tela.</div></div>${clnSeletor(d)}`;
     if (d.erro) return cab + `<div class="aviso">${esc(d.erro)}</div>`;
     if (!d.itens) return cab + '<div class="aviso">Escolha a loja de origem e a loja de destino.</div>';
-    const it = d.itens, nome = clnNome(d, d.destino), fora = (d.sync || []).filter((x) => !x.ok);
+    const it = d.itens, nome = clnNome(d, d.destino), fora = (d.cadastro || []).filter((x) => !x.ok);
     const semProd = it.filter((i) => i.completo && !i.no_destino && !i.clone && !i.produto_destino);
-    return cab + (fora.length ? `<div class="aviso"><strong>Clonar anúncios só fica liberado com as duas lojas 100% sincronizadas.</strong>
-      ${fora.map((x) => `<div class="acoes"><span>${esc(x.apelido)}: ${esc(x.motivo)}.</span>${x.na_lista ? `<button class="btn" data-acao="sync" data-loja="${esc(x.id)}">Sincronizar agora</button>` : ''}</div>`).join('')}
-      <small>Depois de pedir, espere a fila terminar (Conta › Fila e histórico) e abra esta tela de novo.</small></div>` : '')
+    return cab + clnQuadro(d)
     + (semProd.length ? `<div class="aviso"><strong>${n(semProd.length)} anúncio(s) estão sem o produto no cadastro de ${esc(nome)}.</strong> Anúncio só é clonado depois do produto. <a href="#clonarprod">Clonar os produtos primeiro</a>.</div>` : '')
     + `<div class="grade">
       <div class="kpi"><span>Anúncios na origem</span><strong>${n(it.length)}</strong><small>ativos e pausados</small></div>
@@ -1619,15 +1617,15 @@ const TELAS = {
   },
   async clonarprod() {
     const c = clnEstado();
-    const lj = await api('/api/clonar'); c.lojas = lj.lojas || c.lojas;
+    const lj = await api('/api/clonar' + (c.origem && c.destino ? `?so=cadastro&origem=${encodeURIComponent(c.origem)}&destino=${encodeURIComponent(c.destino)}` : '')); c.lojas = lj.lojas || c.lojas;
     const cab = `<div><h1>Clonar produtos</h1><div class="sub-titulo">Primeiro passo do clone: copia produtos do cadastro de uma loja para o cadastro de outra, com custo, peso, dados fiscais e os vínculos de SKU. O anúncio só pode ser clonado depois que o produto dele está no cadastro da loja de destino. Nada vai ao Mercado Livre por esta tela.</div></div>${clnSeletor(lj)}`;
     if (!c.origem || !c.destino) return cab + '<div class="aviso">Escolha a loja de origem e a loja de destino.</div>';
     const d = await api(`/api/clonar/produtos?origem=${encodeURIComponent(c.origem)}&destino=${encodeURIComponent(c.destino)}`);
     c.prods = d.produtos || [];
     if (d.erro) return cab + `<div class="aviso">${esc(d.erro)}</div>`;
-    if (d.mesmo_dono) return cab + '<div class="aviso ok">As duas lojas são do mesmo dono e já usam o mesmo cadastro de produtos. Não há o que clonar: o produto cadastrado vale para as duas. <a href="#clonar">Ir para Clonar anúncios</a>.</div>';
+    if (d.mesmo_dono) return cab + clnQuadro(lj) + '<div class="aviso ok">As duas lojas são do mesmo dono e já usam o mesmo cadastro de produtos. Não há o que clonar: o produto cadastrado vale para as duas. <a href="#clonar">Ir para Clonar anúncios</a>.</div>';
     const nome = clnNome(lj, c.destino);
-    return cab + `<div class="grade"><div class="kpi"><span>Produtos na origem</span><strong>${n(c.prods.length)}</strong><small>cadastro do dono da loja</small></div>
+    return cab + clnQuadro(lj) + `<div class="grade"><div class="kpi"><span>Produtos na origem</span><strong>${n(c.prods.length)}</strong><small>cadastro do dono da loja</small></div>
       <div class="kpi"><span>Faltam no destino</span><strong>${n(c.prods.filter((p) => !p.no_destino).length)}</strong><small>ainda não estão em ${esc(nome)}</small></div></div>
     <div class="bloco"><h2>Escolher os produtos</h2>
       <div class="filtros-linha"><label class="largo">Buscar <input id="clp-busca" class="filtro" placeholder="código, nome, fornecedor ou PP…" autocomplete="off" value="${esc(c.pbusca || '')}"></label>
@@ -4367,6 +4365,22 @@ function clnSeletor(d) {
     <label>Loja de destino <select id="cln-destino">${op(dest, c.destino)}</select></label></div>
     <small>Origem: lojas que você gerencia. Destino: só lojas em que você é dono ou sócio. Loja nova entra em Conta › Empresas e lojas, no botão “Conectar conta do Mercado Livre”.</small></div>`;
 }
+// quadro "loja 100% cadastrada": anúncios, vendas e produtos de cada loja; clonar anúncio só libera com tudo verde nas duas
+function clnQuadro(d) {
+  const L = d?.cadastro || []; if (!L.length) return '';
+  const nivel = (id) => ((d.lojas || []).find((l) => l.id === id) || {}).nivel || 0;
+  const cel = (x, parte, botao) => `<td>${x[parte].ok ? '<span class="pill ok">ok</span>' : `<span class="pill erro">falta</span><br><small>${esc(x[parte].motivo)}</small>${botao ? '<br>' + botao : ''}`}</td>`;
+  const tudo = L.every((x) => x.ok);
+  return `<div class="bloco"><h2>Loja 100% cadastrada</h2>
+    <div class="sub-titulo">${tudo ? 'As duas lojas estão com anúncios, vendas e produtos em dia. Clonar anúncios está liberado.' : 'Clonar anúncios só fica liberado quando as duas lojas estão com anúncios, vendas e produtos 100% no portal. Financeiro e DRE não entram nesta conta.'}</div>
+    <div class="tabela"><table><thead><tr><th>Loja</th><th>Anúncios</th><th>Vendas</th><th>Produtos</th></tr></thead><tbody>
+    ${L.map((x) => `<tr><td><strong>${esc(x.apelido)}</strong><br><small>${n(x.total_anuncios)} anúncios ativos e pausados</small></td>
+      ${cel(x, 'anuncios', x.na_lista ? `<button class="btn peq" data-acao="sync" data-loja="${esc(x.id)}">Sincronizar agora</button>` : '')}
+      ${cel(x, 'vendas', x.na_lista ? `<button class="btn peq" data-acao="sync" data-loja="${esc(x.id)}">Sincronizar agora</button>` : '')}
+      ${cel(x, 'produtos', x.sem_produto && nivel(x.id) >= 5 ? `<button class="btn peq" data-acao="cln-volta" data-loja="${esc(x.id)}">Cadastrar produtos a partir dos anúncios</button>` : '')}</tr>`).join('')}
+    </tbody></table></div><div id="cln-quadro-msg">${avisoFixo('__MCLQ')}</div>
+    ${tudo ? '' : '<small>Depois de pedir a sincronização, espere a fila terminar (Conta › Fila e histórico) e abra esta tela de novo. Anúncio sem SKU precisa ganhar SKU no Mercado Livre.</small>'}</div>`;
+}
 const CLN_SIT = { rascunho: ['rascunho a enviar', 'alerta'], 'na fila': ['na fila', 'alerta'], enviado: ['enviado', 'ok'], erro: ['erro no envio', 'erro'] };
 const clnPode = (i) => !!i.completo && !i.no_destino && !!i.produto_destino && (!i.clone || i.clone === 'rascunho');
 function clnFiltrados() {
@@ -4434,6 +4448,16 @@ document.addEventListener('click', async (ev) => {
   if (b.disabled) return;
   b.disabled = true;
   try {
+    if (acao === 'cln-volta') {
+      const loja = b.dataset.loja;
+      const s = await post('/api/clonar/produtos-dos-anuncios', { loja, simular: true }); if (s.erro) return msg('cln-quadro-msg', s.erro);
+      if (!s.skus) return msg('cln-quadro-msg', `Nenhum anúncio com SKU está sem produto em ${s.loja}.` + (s.sem_sku ? ` ${n(s.sem_sku)} anúncio(s) estão sem SKU no Mercado Livre.` : ''));
+      const resumo = `Cadastrar os produtos de ${s.loja} a partir dos anúncios (${n(s.skus)} SKU(s)):\n\n• ${n(s.anuncios_casam)} anúncio(s) casam com peça que já está cadastrada: aproveitam ${n(s.produtos_aproveitados)} produto(s), com custo, peso e fiscal.\n• ${n(s.anuncios_novos)} anúncio(s) viram ${n(s.produtos_novos)} produto(s) novo(s), sem custo, para preencher depois${s.exemplos_novos.length ? ' (ex.: ' + s.exemplos_novos.slice(0, 3).join(', ') + ')' : ''}.`
+        + (s.sem_sku ? `\n• ${n(s.sem_sku)} anúncio(s) sem SKU ficam de fora.` : '') + '\n\nO SKU dos anúncios não muda. Nada vai ao Mercado Livre.';
+      if (!(await confirmarTela(resumo, 'Cadastrar produtos'))) return;
+      msg('cln-quadro-msg', 'Cadastrando…', true);
+      const r = await post('/api/clonar/produtos-dos-anuncios', { loja }); return r.erro ? msg('cln-quadro-msg', r.erro) : fim('__MCLQ', r.aviso, true);
+    }
     if (acao === 'cln-copiar') {
       const ids = [...c.sel]; if (!ids.length) return msg('cln-msg', 'Marque os anúncios que quer clonar.');
       // em blocos de 300: primeiro só confere, depois clona
@@ -4459,6 +4483,6 @@ document.addEventListener('click', async (ev) => {
       const r = await post('/api/clonar/produtos', { produtos }); if (r.erro) return msg('clp-msg', r.erro);
       c.psel.clear(); return fim('__MCLP', r.aviso + ' Agora dá para clonar os anúncios desses produtos, em Clonar › 2. Clonar anúncios.', true);
     }
-  } catch (e) { if (e.message !== 'login') msg(acao.startsWith('clp') ? 'clp-msg' : 'cln-msg', e.message || 'Não consegui concluir agora. Tente de novo.'); }
+  } catch (e) { if (e.message !== 'login') msg(acao.startsWith('clp') ? 'clp-msg' : acao === 'cln-volta' ? 'cln-quadro-msg' : 'cln-msg', e.message || 'Não consegui concluir agora. Tente de novo.'); }
   finally { b.disabled = false; }
 });

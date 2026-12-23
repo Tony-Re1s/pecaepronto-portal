@@ -1373,21 +1373,6 @@ const alvoRascunho = async () => ((await garantirRascunhoPorLoja()) ? `(dono_id,
 const CRIADOS_SQL = `tipo in ('criar_pausado','criar_ativo') and status='ok'`;
 const ITEM_DA_RESPOSTA = `substring(resposta from '"id":"(MLB[0-9]+)"')`;
 const DIAS_SINCRONIZADA = 3;
-// loja 100% sincronizada: está na lista de sincronização, não tem varredura em andamento e nenhum anúncio ativo ou pausado
-// está sem leitura há mais de 3 dias. Loja sem anúncio nenhum só conta depois de uma varredura.
-async function situacaoSync(lojas) {
-  const lista = await lojasSyncPortal();
-  const r = await q(`select l.ml_user_id::text id, coalesce(l.apelido, l.ml_user_id::text) apelido,
-      (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id and i.status in ('active','paused')) anuncios,
-      (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id and i.status in ('active','paused') and coalesce(i.sincronizado_em, 'epoch') < now() - make_interval(days => ${DIAS_SINCRONIZADA})) atrasados,
-      (select count(*)::int from ml_jobs j where j.ml_user_id=l.ml_user_id and j.tipo in ('sync_itens_ids','sync_itens_limpar') and j.status in ('pendente','executando')) varrendo,
-      exists (select 1 from app_config c where c.chave = 'sync_varredura_' || l.ml_user_id) varreu
-    from lojas l where l.ml_user_id = any($1::bigint[])`, [lojas]);
-  return r.map((x) => { const naLista = lista.includes(x.id);
-    const motivo = !naLista ? 'a loja ainda não está liberada para sincronizar' : x.varrendo ? 'a sincronização está em andamento' : x.atrasados ? `${x.atrasados} anúncio(s) sem leitura há mais de ${DIAS_SINCRONIZADA} dias`
-      : !x.anuncios && !x.varreu ? 'a loja ainda não foi sincronizada' : '';
-    return { ...x, na_lista: naLista, ok: !motivo, motivo }; });
-}
 // origem e destino: lê na origem com nível de gerente; clona para o destino só dono/sócio
 async function parClone(u, origem, destino) {
   origem = String(origem || '').replace(/\D/g, ''); destino = String(destino || '').replace(/\D/g, '');
@@ -1406,6 +1391,71 @@ const PRODUTO_DO_SKU = (dono, sku) => `(select p.codigo from produtos p where p.
     (select c.codigo from pp_codigo c where c.dono_id=${dono} and upper(c.pp)=upper(split_part(${sku},'_',1)) limit 1),
     (select c.codigo from pp_codigo c where c.dono_id=${dono} and upper(c.pp)=upper(${sku}) limit 1),
     (select m.codigo from sku_mapa m where m.dono_id=${dono} and upper(m.sku)=upper(${sku}) limit 1), ${sku})) limit 1)`;
+const HORAS_VENDAS = 24;
+// Loja 100% cadastrada (regra do dono, 22/12/2026): para clonar anúncios, a loja precisa ter no portal tudo o que tem no
+// Mercado Livre em três frentes — anúncios, vendas e produtos. Financeiro e DRE ficam fora da trava.
+//  anúncios: na lista de sincronização, sem varredura em andamento e nenhum ativo/pausado sem leitura há mais de 3 dias;
+//  vendas:   última leitura de vendas nas últimas 24 horas e nada parado na fila;
+//  produtos: todo anúncio ativo ou pausado amarrado a um produto do cadastro do dono da loja.
+async function cadastroLojas(lojas) {
+  const lista = await lojasSyncPortal();
+  const r = await q(`select l.ml_user_id::text id, l.dono_id::text dono, coalesce(l.apelido, l.ml_user_id::text) apelido,
+      (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id and i.status in ('active','paused')) anuncios,
+      (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id and i.status in ('active','paused') and coalesce(i.sincronizado_em, 'epoch') < now() - make_interval(days => ${DIAS_SINCRONIZADA})) atrasados,
+      (select count(*)::int from ml_jobs j where j.ml_user_id=l.ml_user_id and j.tipo in ('sync_itens_ids','sync_itens_limpar') and j.status in ('pendente','executando')) varrendo,
+      exists (select 1 from app_config c where c.chave = 'sync_varredura_' || l.ml_user_id) varreu,
+      (select max(j.concluido_em) from ml_jobs j where j.ml_user_id=l.ml_user_id and j.tipo='sync_pedidos' and j.status='ok') vendas_em,
+      (select count(*)::int from ml_jobs j where j.ml_user_id=l.ml_user_id and j.tipo in ('sync_pedidos','sync_pedido') and j.status in ('pendente','executando')) vendas_fila,
+      (select count(*)::int from ml_itens i where i.ml_user_id=l.ml_user_id and i.status in ('active','paused') and coalesce(trim(i.sku),'')='') sem_sku,
+      (select coalesce(sum(s.n),0)::int from (select i.sku, count(*) n from ml_itens i where i.ml_user_id=l.ml_user_id and i.status in ('active','paused') and coalesce(trim(i.sku),'')<>'' group by i.sku) s
+        where ${PRODUTO_DO_SKU('l.dono_id', 's.sku')} is null) sem_produto
+    from lojas l where l.ml_user_id = any($1::bigint[])`, [lojas]);
+  return r.map((x) => { const naLista = lista.includes(x.id);
+    const an = !naLista ? 'a loja ainda não está liberada para sincronizar' : x.varrendo ? 'a sincronização está em andamento' : x.atrasados ? `${x.atrasados} anúncio(s) sem leitura há mais de ${DIAS_SINCRONIZADA} dias`
+      : !x.anuncios && !x.varreu ? 'a loja ainda não foi sincronizada' : '';
+    const ve = !naLista ? 'a loja ainda não está liberada para sincronizar' : x.vendas_fila ? 'a leitura de vendas está em andamento'
+      : !x.vendas_em || Date.now() - new Date(x.vendas_em).getTime() > HORAS_VENDAS * 3600e3 ? `vendas sem leitura há mais de ${HORAS_VENDAS} horas` : '';
+    const pr = x.sem_produto || x.sem_sku ? [x.sem_produto ? `${x.sem_produto} anúncio(s) sem produto no cadastro` : '', x.sem_sku ? `${x.sem_sku} anúncio(s) sem SKU no Mercado Livre` : ''].filter(Boolean).join(' e ') : '';
+    return { id: x.id, apelido: x.apelido, na_lista: naLista, total_anuncios: x.anuncios, sem_produto: x.sem_produto, sem_sku: x.sem_sku, vendas_em: x.vendas_em,
+      anuncios: { ok: !an, motivo: an }, vendas: { ok: !ve, motivo: ve }, produtos: { ok: !pr, motivo: pr }, ok: !an && !ve && !pr,
+      motivo: [an && 'anúncios: ' + an, ve && 'vendas: ' + ve, pr && 'produtos: ' + pr].filter(Boolean).join('; ') }; });
+}
+const soAlfaNum = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// A "volta": monta o cadastro de produtos a partir dos anúncios da loja que ainda não têm produto.
+// O SKU do anúncio não muda; o portal só amarra o SKU a um produto (vínculo de SKU).
+//  - peça de fornecedor que já está cadastrada em alguma loja que a pessoa gerencia (mesmo número de peça): aproveita o código do fornecedor;
+//  - peça que não existe em cadastro nenhum: produto novo, código = número de peça do anúncio (ou o SKU, se não houver), fornecedor = marca do anúncio, sem custo.
+async function planoProdutosDosAnuncios(uid, loja, donoLoja) {
+  const anuncios = await q(`select i.sku, count(*)::int n, min(i.titulo) titulo,
+      (array_remove(array_agg((select x->>'v' from jsonb_array_elements(case when jsonb_typeof(i.dados->'attributes')='array' then i.dados->'attributes' else '[]'::jsonb end) x where x->>'id'='PART_NUMBER' limit 1)), null))[1] pn,
+      (array_remove(array_agg((select x->>'v' from jsonb_array_elements(case when jsonb_typeof(i.dados->'attributes')='array' then i.dados->'attributes' else '[]'::jsonb end) x where x->>'id'='GTIN' limit 1)), null))[1] gtin,
+      (array_remove(array_agg((select x->>'v' from jsonb_array_elements(case when jsonb_typeof(i.dados->'attributes')='array' then i.dados->'attributes' else '[]'::jsonb end) x where x->>'id'='BRAND' limit 1)), null))[1] marca
+    from ml_itens i where i.ml_user_id=$1 and i.status in ('active','paused') and coalesce(trim(i.sku),'')<>'' and ${PRODUTO_DO_SKU('$2::bigint', 'i.sku')} is null group by i.sku order by i.sku`, [loja, donoLoja]);
+  const donos = [...new Set([String(donoLoja), ...(await donosDo(uid, 3))])];
+  const prods = await q(`select dono_id::text dono, fornecedor, codigo, marca from produtos where dono_id = any($1::bigint[])`, [donos]);
+  // o cadastro do próprio dono vem primeiro: se a peça já está nele, só falta o vínculo
+  prods.sort((a, b) => (a.dono === String(donoLoja) ? 0 : 1) - (b.dono === String(donoLoja) ? 0 : 1));
+  const porCodigo = new Map(), fornDaMarca = new Map();
+  for (const p of prods) { const k = soAlfaNum(p.codigo); if (k && !porCodigo.has(k)) porCodigo.set(k, p); const m = soAlfaNum(p.marca); if (m && !fornDaMarca.has(m)) fornDaMarca.set(m, p.fornecedor); }
+  const vinculos = [], copiar = new Map(), novos = new Map();
+  let anunciosCasam = 0, anunciosNovos = 0;
+  for (const a of anuncios) {
+    const achado = a.pn ? porCodigo.get(soAlfaNum(a.pn)) : null;
+    if (achado) {
+      anunciosCasam += a.n;
+      if (achado.dono !== String(donoLoja)) copiar.set(achado.dono + '\u0001' + achado.fornecedor + '\u0001' + achado.codigo, achado);
+      vinculos.push({ sku: a.sku, codigo: achado.codigo, fornecedor: achado.fornecedor, titulo: a.titulo });
+    } else {
+      anunciosNovos += a.n;
+      const codigo = String(a.pn || a.sku).trim().slice(0, 60), marca = String(a.marca || '').trim().slice(0, 80);
+      const fornecedor = (fornDaMarca.get(soAlfaNum(marca)) || marca || 'Sem fornecedor').slice(0, 80);
+      const k = fornecedor + '\u0001' + codigo;
+      if (!novos.has(k)) novos.set(k, { fornecedor, codigo, nome: String(a.titulo || codigo).slice(0, 200), marca: marca || null, ean: /^\d{8,14}$/.test(String(a.gtin || '')) ? a.gtin : null });
+      vinculos.push({ sku: a.sku, codigo, fornecedor, titulo: a.titulo });
+    }
+  }
+  return { skus: anuncios.length, anuncios_casam: anunciosCasam, anuncios_novos: anunciosNovos, vinculos, copiar: [...copiar.values()], novos: [...novos.values()] };
+}
 // monta, para cada anúncio da origem criado pelo portal, o rascunho completo: corpo do anúncio e o que vai depois dele
 async function montarClones(origem, ids) {
   const itens = await q(`select id, titulo, sku, preco, estoque, tipo_anuncio, frete_gratis from ml_itens where ml_user_id=$1 and id = any($2::text[]) and status in ('active','paused')`, [origem, ids]);
@@ -4246,7 +4296,8 @@ Responda só com o texto da resposta.`;
     if (!url.searchParams.get('origem') || !url.searchParams.get('destino')) return base;
     const p = await parClone(u, url.searchParams.get('origem'), url.searchParams.get('destino'));
     if (p.erro) return { ...base, erro: p.erro };
-    const sync = await situacaoSync([p.origem, p.destino]);
+    const cadastro = await cadastroLojas([p.origem, p.destino]);
+    if (url.searchParams.get('so') === 'cadastro') return { ...base, origem: p.origem, destino: p.destino, mesmo_dono: p.o.dono === p.d.dono, cadastro };
     const itens = await q(`with cri as (select distinct ${ITEM_DA_RESPOSTA} item from ml_jobs where ml_user_id=$1 and ${CRIADOS_SQL}),
         dst as (select distinct lower(sku) sku from ml_itens where ml_user_id=$2 and status in ('active','paused','under_review') and sku is not null)
       select i.id, i.titulo, i.sku, i.preco, i.status, i.estoque, i.vendidos, i.permalink, (cri.item is not null) completo, (dst.sku is not null) no_destino,
@@ -4255,15 +4306,15 @@ Responda só com o texto da resposta.`;
           from rascunhos r where r.dono_id=$3::bigint and r.sku=i.sku and r.dados->>'loja'=$2::text limit 1) clone
       from ml_itens i left join cri on cri.item=i.id left join dst on dst.sku=lower(i.sku)
       where i.ml_user_id=$1 and i.status in ('active','paused') order by i.titulo limit 10000`, [p.origem, p.destino, p.d.dono, p.o.dono]);
-    return { ...base, origem: p.origem, destino: p.destino, mesmo_dono: p.o.dono === p.d.dono, sync, itens };
+    return { ...base, origem: p.origem, destino: p.destino, mesmo_dono: p.o.dono === p.d.dono, cadastro, itens };
   },
-  // clona os anúncios marcados como rascunhos da loja de destino. Regras: as duas lojas 100% sincronizadas e o produto do anúncio já no cadastro do destino.
+  // clona os anúncios marcados como rascunhos da loja de destino. Regras: as duas lojas 100% cadastradas e o produto do anúncio já no cadastro do destino.
   async 'POST /api/clonar/anuncios'(u, url, req) {
     const b = await req.json().catch(() => ({}));
     const p = await parClone(u, b.origem, b.destino);
     if (p.erro) return { erro: p.erro };
-    const fora = (await situacaoSync([p.origem, p.destino])).filter((s) => !s.ok);
-    if (fora.length) return { erro: 'Clonar anúncios só fica liberado com as duas lojas 100% sincronizadas. ' + fora.map((s) => `${s.apelido}: ${s.motivo}`).join('; ') + '.' };
+    const fora = (await cadastroLojas([p.origem, p.destino])).filter((s) => !s.ok);
+    if (fora.length) return { erro: 'Clonar anúncios só fica liberado com as duas lojas 100% cadastradas (anúncios, vendas e produtos). ' + fora.map((s) => `${s.apelido} — ${s.motivo}`).join('. ') + '.' };
     const ids = [...new Set((Array.isArray(b.itens) ? b.itens : []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)))].slice(0, 500);
     if (!ids.length) return { erro: 'Marque os anúncios que quer clonar.' };
     const montados = await montarClones(p.origem, ids);
@@ -4293,6 +4344,43 @@ Responda só com o texto da resposta.`;
     }
     r.produtos_faltando = [...faltam].slice(0, 200);
     return { ok: true, simulacao: !!b.simular, destino: p.d.apelido, ...r };
+  },
+  async 'POST /api/clonar/produtos-dos-anuncios'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const loja = String(b.loja || '').replace(/\D/g, '');
+    if ((await nivelLoja(u.uid, loja)) < 5) return { erro: 'Só dono ou sócio da loja cadastra os produtos dela.' };
+    const [lj] = await q(`select dono_id::text dono, coalesce(apelido, ml_user_id::text) apelido from lojas where ml_user_id=$1`, [loja]);
+    if (!lj) return { erro: 'Loja não encontrada.' };
+    const pl = await planoProdutosDosAnuncios(u.uid, loja, lj.dono);
+    const [ss] = await q(`select count(*)::int n from ml_itens where ml_user_id=$1 and status in ('active','paused') and coalesce(trim(sku),'')=''`, [loja]);
+    const resumo = { loja: lj.apelido, skus: pl.skus, anuncios_casam: pl.anuncios_casam, anuncios_novos: pl.anuncios_novos, produtos_aproveitados: new Set(pl.vinculos.filter((v) => !pl.novos.some((n) => n.codigo === v.codigo && n.fornecedor === v.fornecedor)).map((v) => v.fornecedor + '|' + v.codigo)).size,
+      produtos_novos: pl.novos.length, sem_sku: ss.n, exemplos_novos: pl.novos.slice(0, 5).map((n) => `${n.codigo} (${n.fornecedor})`) };
+    if (b.simular) return { ok: true, simulacao: true, ...resumo };
+    if (!pl.vinculos.length) return { erro: 'Nenhum anúncio com SKU está sem produto nesta loja.' };
+    // 1) peças que já existem no cadastro de outra loja: copia o produto (e o fornecedor) como está, com custo, peso e fiscal
+    for (const dono of [...new Set(pl.copiar.map((c) => c.dono))]) {
+      const cs = pl.copiar.filter((c) => c.dono === dono), forn = cs.map((c) => c.fornecedor), cod = cs.map((c) => c.codigo);
+      await q(`insert into fornecedores(dono_id, nome, estoque_auto, api_tipo, api_base, obs) select $2, f.nome, f.estoque_auto, f.api_tipo, f.api_base, f.obs from fornecedores f
+          where f.dono_id=$1 and f.nome = any($3::text[]) on conflict (dono_id, nome) do nothing`, [dono, lj.dono, [...new Set(forn)]]);
+      await q(`insert into produtos(dono_id, codigo, fornecedor, nome, marca, linha, grupo, custo, estoque_fornecedor, multiplo, peso_kg, medidas, ean, ncm, cfop, origem, fotos, atualizado_em, estoque_auto, estoque_fornecedor_em, csosn, cest, tipo, composicao)
+          select $2, p.codigo, p.fornecedor, p.nome, p.marca, p.linha, p.grupo, p.custo, p.estoque_fornecedor, p.multiplo, p.peso_kg, p.medidas, p.ean, p.ncm, p.cfop, p.origem, p.fotos, now(), p.estoque_auto, p.estoque_fornecedor_em, p.csosn, p.cest, p.tipo, p.composicao
+          from produtos p join unnest($3::text[], $4::text[]) s(fornecedor, codigo) on s.fornecedor=p.fornecedor and s.codigo=p.codigo where p.dono_id=$1
+          on conflict (dono_id, fornecedor, codigo) do nothing`, [dono, lj.dono, forn, cod]);
+    }
+    // 2) peças que não existem em cadastro nenhum: produto novo, sem custo
+    if (pl.novos.length) {
+      await q(`insert into fornecedores(dono_id, nome) select $1, x from unnest($2::text[]) x on conflict (dono_id, nome) do nothing`, [lj.dono, [...new Set(pl.novos.map((n) => n.fornecedor))]]);
+      await q(`insert into produtos(dono_id, fornecedor, codigo, nome, marca, ean, tipo, atualizado_em)
+          select $1, s.fornecedor, s.codigo, s.nome, s.marca, s.ean, 'simples', now() from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) s(fornecedor, codigo, nome, marca, ean)
+          on conflict (dono_id, fornecedor, codigo) do nothing`, [lj.dono, pl.novos.map((n) => n.fornecedor), pl.novos.map((n) => n.codigo), pl.novos.map((n) => n.nome), pl.novos.map((n) => n.marca), pl.novos.map((n) => n.ean)]);
+    }
+    // 3) amarra cada SKU ao produto (o SKU do anúncio fica como está no Mercado Livre)
+    const vinc = await q(`insert into sku_mapa(dono_id, sku, codigo, fornecedor, titulo, origem) select $1, s.sku, s.codigo, s.fornecedor, left(s.titulo, 200), 'anúncio'
+        from unnest($2::text[], $3::text[], $4::text[], $5::text[]) s(sku, codigo, fornecedor, titulo) on conflict (dono_id, sku) do nothing returning sku`,
+      [lj.dono, pl.vinculos.map((v) => v.sku), pl.vinculos.map((v) => v.codigo), pl.vinculos.map((v) => v.fornecedor), pl.vinculos.map((v) => String(v.titulo || ''))]);
+    const [falta] = await cadastroLojas([loja]);
+    return { ok: true, ...resumo, vinculos: vinc.length, ainda_sem_produto: falta ? falta.sem_produto : null,
+      aviso: `${pl.anuncios_casam + pl.anuncios_novos} anúncio(s) de ${lj.apelido} amarrados a produto: ${resumo.produtos_aproveitados} produto(s) aproveitados do cadastro que já existe e ${resumo.produtos_novos} produto(s) novos, sem custo.${ss.n ? ` ${ss.n} anúncio(s) continuam sem SKU no Mercado Livre e não têm como ser amarrados.` : ''}` };
   },
   // produtos: o cadastro é por dono. Lojas do mesmo dono já usam o mesmo cadastro; para outro dono, copia produto, fornecedor e os vínculos de SKU.
   async 'GET /api/clonar/produtos'(u, url) {
