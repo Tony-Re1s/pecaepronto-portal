@@ -113,7 +113,7 @@ const GRUPOS = [
   ['Comunicação', [['Perguntas (IA)', 'perguntas'], ['Respostas e automações', 'respostas'], ['Mensagens e reclamações', 'reclamacoes']]],
   ['Produtos', [['Produtos e fornecedores', 'produtos'], ['Estoque e compras', 'estoque'], ['Estoque → Mercado Livre', 'estoqueml'], ['Notas recebidas (compras)', 'compras'], ['Empréstimos de estoque', 'emprestimos'], ['Kits', 'kits'], ['Fotos e capas', 'capas'], ['Etiquetas (bot)', 'etiquetas']]],
   ['Anúncios', [['Anúncios', 'anuncios'], ['Cadastro via API', 'cadastro'], ['Edição em massa', 'massa'], ['Compatibilidade', 'compat'], ['Promoções e Ads', 'promocoes'], ['Infrações e qualidade', 'qualidade']]],
-  ['Clonar', [['Clonar anúncios', 'clonar'], ['Clonar produtos', 'clonarprod']]],
+  ['Clonar', [['1. Clonar produtos', 'clonarprod'], ['2. Clonar anúncios', 'clonar']]],
   ['Financeiro', [['Financeiro (contas a pagar e receber)', 'financeiro'], ['DRE', 'dre'], ['Notas fiscais', 'notas'], ['Fiscal (NCM)', 'fiscal'], ['Certificado digital (A1)', 'certificado']]],
   ['Métricas', [['Raio-X do anúncio', 'raiox'], ['Concorrência e mercado', 'concorrencia'], ['Relatórios', 'relatorios']]],
   ['Conta', [['Empresas e lojas', 'empresas'], ['Fila e histórico', 'fila'], ['Domínios', 'dominios'], ['Acessos e convites', 'acessos'], ['Admin (parâmetros)', 'admin'], ['FAQ e links oficiais', 'faq']]],
@@ -126,7 +126,7 @@ const MIN_TELA = {
   'Painel do dia': 2, 'Despachar': 2, 'Estoque → Mercado Livre': 3, 'Vendas': 2, 'Perguntas': 3, 'Devoluções': 2,
   'Expedição': 2, 'Devoluções': 2, 'Fotos e capas': 2,
   'Perguntas (IA)': 3, 'Respostas e automações': 3, 'Mensagens e reclamações': 3, 'Produtos e fornecedores': 3, 'Kits': 3,
-  'Cadastro via API': 3, 'Edição em massa': 3, 'Compatibilidade': 3, 'Clonar anúncios': 5, 'Clonar produtos': 5, 'Promoções e Ads': 3, 'Infrações e qualidade': 3,
+  'Cadastro via API': 3, 'Edição em massa': 3, 'Compatibilidade': 3, '1. Clonar produtos': 5, '2. Clonar anúncios': 5, 'Promoções e Ads': 3, 'Infrações e qualidade': 3,
   'Financeiro e DRE': 3, 'DRE': 3, 'Financeiro (contas a pagar e receber)': 3, 'Notas fiscais': 3, 'Notas recebidas (compras)': 3, 'Fiscal (NCM)': 3,
   'Domínios': 9, 'Admin (parâmetros)': 9,
 };
@@ -1522,7 +1522,7 @@ const TELAS = {
       <div class="tabela"><table id="tab-rasc"><thead><tr><th></th><th>SKU</th><th>Título</th><th>Preço</th><th>Estoque</th><th>Ficha</th><th>Fotos</th><th>Lote</th><th>Situação</th></tr></thead><tbody>
       ${l.map((r) => `<tr data-busca="${esc(((r.sku || '') + ' ' + (r.titulo || '') + ' ' + (r.grupo || '')).toLowerCase())}" data-fase="${faseRasc(r)}" data-lote="${esc(r.grupo || '')}"><td><input type="checkbox" class="rasc-sel" value="${esc(r.id)}" ${r.job_id ? `data-job="${esc(r.job_id)}"` : ''} ${r.job_status === 'ok' ? 'data-enviado="1"' : ''}></td><td>${esc(r.sku)}</td><td>${esc(r.titulo)}<br><small>${n((r.titulo || '').length)} caracteres</small></td><td>${brl(r.preco)}</td><td>${n(r.estoque ?? 0)}</td>
         <td><small>${esc(r.marca || 'sem marca')} · peça ${esc(r.part_number || '—')}<br>${r.tipo === 'gold_pro' ? 'Premium' : 'Clássico'} · ${r.frete_gratis ? 'frete grátis' : 'frete pago'} · ${r.descricao_tam ? 'com descrição' : 'sem descrição'}</small></td>
-        <td>${/^https:\/\//.test(r.capa_url || '') ? `<img src="${esc(r.capa_url)}" alt="capa" loading="lazy" style="width:56px;height:56px;object-fit:cover;border-radius:8px;display:block">` : ''}<small>${n(r.fotos || 0)} foto(s)</small></td><td><small>${esc(r.grupo)}</small></td>
+        <td>${/^https:\/\//.test(r.capa_url || '') ? `<img src="${esc(r.capa_url)}" alt="capa" loading="lazy" style="width:56px;height:56px;object-fit:cover;border-radius:8px;display:block">` : ''}<small>${n(r.fotos || 0)} foto(s)</small></td><td><small>${esc(r.grupo)}${r.loja ? `<br>para ${esc(r.loja_nome || r.loja)}${r.clone_veiculos != null ? ` · ${n(r.clone_veiculos)} veículo(s)` : ''}` : ''}</small></td>
         <td>${r.job_status ? pillStatus(r.job_status) : `<span class="pill">${esc(r.situacao)}</span>`}${r.job_erro ? `<br><small>Resposta do ML: ${esc(r.job_erro)}</small>` : ''}</td></tr>`).join('') || '<tr><td colspan="9" class="vazio">Nenhum rascunho. Importe a planilha de carga.</td></tr>'}
     </tbody></table></div></div>`;
     })()}`;
@@ -1595,47 +1595,37 @@ const TELAS = {
     const c = clnEstado();
     const d = await api('/api/clonar' + (c.origem && c.destino ? `?origem=${encodeURIComponent(c.origem)}&destino=${encodeURIComponent(c.destino)}` : ''));
     c.dados = d; c.lojas = d.lojas || c.lojas;
-    const cab = `<div><h1>Clonar anúncios</h1><div class="sub-titulo">Copia anúncios de uma loja conectada para outra. O portal cria um anúncio novo na loja de destino, pausado, com as mesmas fotos, ficha, compatibilidade, descrição e dados fiscais. Tudo passa pela fila e pelas travas de escrita.</div></div>${clnSeletor(d)}`;
+    const cab = `<div><h1>Clonar anúncios</h1><div class="sub-titulo">Copia anúncios de uma loja para outra, dentro do portal. O anúncio clonado vira um rascunho completo da loja de destino (fotos, ficha, descrição, compatibilidade e fiscal) e aparece em Anúncios › Cadastro via API, de onde é enviado. Nada vai ao Mercado Livre por esta tela.</div></div>${clnSeletor(d)}`;
     if (d.erro) return cab + `<div class="aviso">${esc(d.erro)}</div>`;
     if (!d.itens) return cab + '<div class="aviso">Escolha a loja de origem e a loja de destino.</div>';
-    const it = d.itens, cp = d.copias || [], nome = clnNome(d, d.destino);
-    const pode = it.filter((i) => i.base && !i.no_destino && !i.copia).length;
-    const conta = (f) => cp.filter(f).length;
-    const prep = conta((x) => !x.job_status), fila = conta((x) => x.job_status === 'pendente' || x.job_status === 'executando'), criados = conta((x) => x.job_status === 'ok'),
-      semCompl = conta((x) => x.job_status === 'ok' && !x.complementos_em), falhas = conta((x) => x.job_status && !['ok', 'pendente', 'executando'].includes(x.job_status));
-    return cab + `<div class="grade">
+    const it = d.itens, nome = clnNome(d, d.destino), fora = (d.sync || []).filter((x) => !x.ok);
+    const semProd = it.filter((i) => i.completo && !i.no_destino && !i.clone && !i.produto_destino);
+    return cab + (fora.length ? `<div class="aviso"><strong>Clonar anúncios só fica liberado com as duas lojas 100% sincronizadas.</strong>
+      ${fora.map((x) => `<div class="acoes"><span>${esc(x.apelido)}: ${esc(x.motivo)}.</span>${x.na_lista ? `<button class="btn" data-acao="sync" data-loja="${esc(x.id)}">Sincronizar agora</button>` : ''}</div>`).join('')}
+      <small>Depois de pedir, espere a fila terminar (Conta › Fila e histórico) e abra esta tela de novo.</small></div>` : '')
+    + (semProd.length ? `<div class="aviso"><strong>${n(semProd.length)} anúncio(s) estão sem o produto no cadastro de ${esc(nome)}.</strong> Anúncio só é clonado depois do produto. <a href="#clonarprod">Clonar os produtos primeiro</a>.</div>` : '')
+    + `<div class="grade">
       <div class="kpi"><span>Anúncios na origem</span><strong>${n(it.length)}</strong><small>ativos e pausados</small></div>
-      <div class="kpi"><span>Podem ser copiados</span><strong>${n(pode)}</strong><small>ainda não estão em ${esc(nome)}</small></div>
-      <div class="kpi"><span>Já estão no destino</span><strong>${n(it.filter((i) => i.no_destino).length)}</strong><small>mesmo SKU no ar</small></div>
-      <div class="kpi"><span>Cópias criadas</span><strong>${n(criados)}</strong><small>${n(prep)} preparadas · ${n(fila)} na fila</small></div>
+      <div class="kpi"><span>Prontos para clonar</span><strong>${n(it.filter(clnPode).length)}</strong><small>completos e com produto em ${esc(nome)}</small></div>
+      <div class="kpi"><span>Falta o produto</span><strong>${n(semProd.length)}</strong><small>clone o produto antes</small></div>
+      <div class="kpi"><span>Já estão em ${esc(nome)}</span><strong>${n(it.filter((i) => i.no_destino || i.clone).length)}</strong><small>publicados ou em rascunho</small></div>
     </div>
-    <div class="bloco"><h2>1. Escolher os anúncios</h2>
+    <div class="bloco"><h2>Escolher os anúncios</h2>
       <div class="filtros-linha"><label class="largo">Buscar <input id="cln-busca" class="filtro" placeholder="título, SKU ou MLB…" autocomplete="off" value="${esc(c.busca || '')}"></label>
-        <label>Mostrar <select id="cln-filtro">${[['pode', 'Que podem ser copiados'], ['todos', 'Todos'], ['copiados', 'Já copiados por aqui'], ['destino', 'Já estão no destino'], ['semdados', 'Sem dados para copiar']].map(([v, t]) => `<option value="${v}" ${c.filtro === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+        <label>Mostrar <select id="cln-filtro">${[['pode', 'Prontos para clonar'], ['todos', 'Todos'], ['semprod', 'Falta o produto no destino'], ['clonados', 'Já clonados (rascunho)'], ['destino', 'Já publicados no destino'], ['incompleto', 'Não criados pelo portal']].map(([v, t]) => `<option value="${v}" ${c.filtro === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
       <div class="acoes"><button class="btn" data-acao="cln-marcar">Marcar os filtrados</button><button class="btn" data-acao="cln-limpar">Limpar marcação</button><strong id="cln-cont"></strong>
-        <button class="btn primario" data-acao="cln-copiar">Copiar marcados para ${esc(nome)}</button></div>
-      <div id="cln-msg">${avisoFixo('__MCLN')}</div><div id="cln-tab"></div></div>
-    <div class="bloco"><h2>2. Cópias em ${esc(nome)}</h2>
-      <div class="sub-titulo">${n(prep)} preparada(s), ${n(fila)} na fila, ${n(criados)} criada(s)${falhas ? `, ${n(falhas)} com erro ou travada(s)` : ''}. Preparar não envia nada ao Mercado Livre: o anúncio só é criado quando você clicar em “Criar no Mercado Livre”.</div>
-      ${d.trava ? `<div class="aviso">Envio travado: ${esc(d.trava)}</div>` : ''}
-      <div class="acoes"><button class="btn primario" data-acao="cln-enviar" ${prep ? '' : 'disabled'}>Criar no Mercado Livre (${n(prep)}, pausados)</button>
-        <button class="btn" data-acao="cln-compl" ${semCompl ? '' : 'disabled'}>Gravar descrição, compatibilidade e fiscal (${n(semCompl)})</button>
-        <button class="btn" data-acao="cln-descartar" ${prep + falhas ? '' : 'disabled'}>Descartar o que não foi criado (${n(prep + falhas)})</button></div>
-      <div id="cln-msg2">${avisoFixo('__MCLN2')}</div>
-      <div class="tabela"><table><thead><tr><th>Anúncio</th><th>SKU</th><th>Preço</th><th>Veículos</th><th>Situação</th><th>Anúncio novo</th></tr></thead><tbody>
-      ${cp.slice(0, 200).map((x) => `<tr><td>${esc(x.titulo)}<br><small>origem ${esc(x.origem_item)}${x.base === 'anuncio' ? ' · montado da última leitura do anúncio' : ''}</small></td><td>${esc(x.sku)}</td><td>${brl(x.preco)}</td><td>${n(x.veiculos)}</td>
-        <td>${!x.job_status ? '<span class="pill">preparado</span>' : x.job_status === 'ok' ? `<span class="pill ok">${x.complementos_em ? 'criado e completo' : 'criado'}</span>` : pillStatus(x.job_status)}${x.job_erro ? `<br><small>${esc(x.job_erro)}</small>` : ''}</td><td>${esc(x.novo || '—')}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma cópia ainda.</td></tr>'}
-      </tbody></table></div>${cp.length > 200 ? `<small>Mostrando 200 de ${n(cp.length)}.</small>` : ''}</div>`;
+        <button class="btn primario" data-acao="cln-copiar" ${fora.length ? 'disabled' : ''}>Clonar marcados para ${esc(nome)}</button></div>
+      <div id="cln-msg">${avisoFixo('__MCLN')}</div><div id="cln-tab"></div></div>`;
   },
   async clonarprod() {
     const c = clnEstado();
     const lj = await api('/api/clonar'); c.lojas = lj.lojas || c.lojas;
-    const cab = `<div><h1>Clonar produtos</h1><div class="sub-titulo">Copia produtos do cadastro de uma loja para o cadastro de outra, com custo, peso, dados fiscais e os vínculos de SKU. Sem o produto no cadastro, o anúncio copiado fica sem custo e sem estoque automático. Nada vai ao Mercado Livre por esta tela.</div></div>${clnSeletor(lj)}`;
+    const cab = `<div><h1>Clonar produtos</h1><div class="sub-titulo">Primeiro passo do clone: copia produtos do cadastro de uma loja para o cadastro de outra, com custo, peso, dados fiscais e os vínculos de SKU. O anúncio só pode ser clonado depois que o produto dele está no cadastro da loja de destino. Nada vai ao Mercado Livre por esta tela.</div></div>${clnSeletor(lj)}`;
     if (!c.origem || !c.destino) return cab + '<div class="aviso">Escolha a loja de origem e a loja de destino.</div>';
     const d = await api(`/api/clonar/produtos?origem=${encodeURIComponent(c.origem)}&destino=${encodeURIComponent(c.destino)}`);
     c.prods = d.produtos || [];
     if (d.erro) return cab + `<div class="aviso">${esc(d.erro)}</div>`;
-    if (d.mesmo_dono) return cab + '<div class="aviso ok">As duas lojas são do mesmo dono e já usam o mesmo cadastro de produtos. Não há o que copiar: o produto cadastrado vale para as duas.</div>';
+    if (d.mesmo_dono) return cab + '<div class="aviso ok">As duas lojas são do mesmo dono e já usam o mesmo cadastro de produtos. Não há o que clonar: o produto cadastrado vale para as duas. <a href="#clonar">Ir para Clonar anúncios</a>.</div>';
     const nome = clnNome(lj, c.destino);
     return cab + `<div class="grade"><div class="kpi"><span>Produtos na origem</span><strong>${n(c.prods.length)}</strong><small>cadastro do dono da loja</small></div>
       <div class="kpi"><span>Faltam no destino</span><strong>${n(c.prods.filter((p) => !p.no_destino).length)}</strong><small>ainda não estão em ${esc(nome)}</small></div></div>
@@ -1643,7 +1633,7 @@ const TELAS = {
       <div class="filtros-linha"><label class="largo">Buscar <input id="clp-busca" class="filtro" placeholder="código, nome, fornecedor ou PP…" autocomplete="off" value="${esc(c.pbusca || '')}"></label>
         <label>Mostrar <select id="clp-filtro"><option value="faltam" ${c.pfiltro !== 'todos' ? 'selected' : ''}>Que faltam no destino</option><option value="todos" ${c.pfiltro === 'todos' ? 'selected' : ''}>Todos</option></select></label></div>
       <div class="acoes"><button class="btn" data-acao="clp-marcar">Marcar os filtrados</button><button class="btn" data-acao="clp-limpar">Limpar marcação</button><strong id="clp-cont"></strong>
-        <button class="btn primario" data-acao="clp-copiar">Copiar marcados para ${esc(nome)}</button></div>
+        <button class="btn primario" data-acao="clp-copiar">Clonar marcados para ${esc(nome)}</button></div>
       <div id="clp-msg">${avisoFixo('__MCLP')}</div><div id="clp-tab"></div></div>`;
   },
   async promocoes() {
@@ -4377,26 +4367,29 @@ function clnSeletor(d) {
     <label>Loja de destino <select id="cln-destino">${op(dest, c.destino)}</select></label></div>
     <small>Origem: lojas que você gerencia. Destino: só lojas em que você é dono ou sócio. Loja nova entra em Conta › Empresas e lojas, no botão “Conectar conta do Mercado Livre”.</small></div>`;
 }
-const CLN_SIT = { preparado: ['preparado', ''], 'na fila': ['na fila', 'alerta'], criado: ['criado', 'ok'], completo: ['criado e completo', 'ok'], travado: ['travado', ''], erro: ['erro', 'erro'] };
+const CLN_SIT = { rascunho: ['rascunho a enviar', 'alerta'], 'na fila': ['na fila', 'alerta'], enviado: ['enviado', 'ok'], erro: ['erro no envio', 'erro'] };
+const clnPode = (i) => !!i.completo && !i.no_destino && !!i.produto_destino && (!i.clone || i.clone === 'rascunho');
 function clnFiltrados() {
   const c = clnEstado(), t = (c.busca || '').toLowerCase().trim();
   return ((c.dados && c.dados.itens) || []).filter((i) => {
     if (t && !((i.titulo || '') + ' ' + (i.sku || '') + ' ' + i.id).toLowerCase().includes(t)) return false;
-    if (c.filtro === 'pode') return i.base && !i.no_destino && !i.copia;
-    if (c.filtro === 'copiados') return !!i.copia;
+    if (c.filtro === 'pode') return clnPode(i) && !i.clone;
+    if (c.filtro === 'semprod') return i.completo && !i.no_destino && !i.clone && !i.produto_destino;
+    if (c.filtro === 'clonados') return !!i.clone;
     if (c.filtro === 'destino') return i.no_destino;
-    if (c.filtro === 'semdados') return !i.base;
+    if (c.filtro === 'incompleto') return !i.completo;
     return true; });
 }
-const clnPode = (i) => !!i.base && !i.no_destino && (!i.copia || i.copia === 'preparado');
 function clnDesenhar() {
   const el = document.getElementById('cln-tab'); if (!el) return;
   const c = clnEstado(), V = clnFiltrados();
-  el.innerHTML = `<div class="tabela"><table><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Preço</th><th>Situação</th><th>No destino</th></tr></thead><tbody>
+  const sit = (i) => i.clone ? `<span class="pill ${CLN_SIT[i.clone]?.[1] || ''}">${esc(CLN_SIT[i.clone]?.[0] || i.clone)}</span>` : i.no_destino ? '<span class="pill ok">já publicado</span>'
+    : !i.completo ? '<span class="pill">não criado pelo portal</span>' : !i.produto_destino ? '<span class="pill erro">falta o produto</span>' : '<span class="pill ok">pronto para clonar</span>';
+  el.innerHTML = `<div class="tabela"><table><thead><tr><th></th><th>Anúncio</th><th>SKU</th><th>Produto</th><th>Preço</th><th>Na origem</th><th>No destino</th></tr></thead><tbody>
     ${V.slice(0, 200).map((i) => `<tr><td>${clnPode(i) ? `<input type="checkbox" class="cln-sel" value="${esc(i.id)}" ${c.sel.has(i.id) ? 'checked' : ''} aria-label="Marcar">` : ''}</td>
-      <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${n(i.vendidos || 0)} vendidos · estoque ${n(i.estoque || 0)}</small></td><td>${esc(i.sku || '—')}</td><td>${brl(i.preco)}</td><td>${pillStatus(i.status)}</td>
-      <td>${i.copia ? `<span class="pill ${CLN_SIT[i.copia]?.[1] || ''}">${esc(CLN_SIT[i.copia]?.[0] || i.copia)}</span>` : i.no_destino ? '<span class="pill ok">já está no ar</span>' : !i.base ? '<span class="pill">sem dados para copiar</span>' : i.base === 'anuncio' ? '<small>não criado pelo portal: vai sem compatibilidade</small>' : '—'}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhum anúncio neste filtro.</td></tr>'}
-    </tbody></table></div>${V.length > 200 ? `<small>Mostrando 200 de ${n(V.length)}. “Marcar os filtrados” marca todos os ${n(V.length)}; use a busca para ver os outros.</small>` : ''}`;
+      <td><a href="${esc(i.permalink)}" target="_blank" rel="noopener">${esc(i.titulo)}</a><br><small>${esc(i.id)} · ${n(i.vendidos || 0)} vendidos · estoque ${n(i.estoque || 0)}</small></td><td>${esc(i.sku || '—')}</td>
+      <td>${esc(i.produto_destino || i.produto_origem || '—')}${!i.produto_destino && i.produto_origem ? '<br><small>só na origem</small>' : ''}</td><td>${brl(i.preco)}</td><td>${pillStatus(i.status)}</td><td>${sit(i)}</td></tr>`).join('') || '<tr><td colspan="7" class="vazio">Nenhum anúncio neste filtro.</td></tr>'}
+    </tbody></table></div>${V.length > 200 ? `<small>Mostrando 200 de ${n(V.length)}. “Marcar os filtrados” marca todos os que estão prontos; use a busca para ver os outros.</small>` : ''}`;
   if (typeof rotularTabelas === 'function') rotularTabelas();
   const cont = document.getElementById('cln-cont'); if (cont) cont.textContent = c.sel.size ? `${n(c.sel.size)} marcado(s)` : '';
 }
@@ -4442,45 +4435,30 @@ document.addEventListener('click', async (ev) => {
   b.disabled = true;
   try {
     if (acao === 'cln-copiar') {
-      const ids = [...c.sel]; if (!ids.length) return msg('cln-msg', 'Marque os anúncios que quer copiar.');
-      // em blocos de 300: primeiro só confere, depois prepara
-      const somar = async (simular) => { const t = { preparados: 0, ja_no_destino: 0, ja_copiados: 0, sem_dados: 0, sem_compatibilidade: 0, motivos: [] };
-        for (let k = 0; k < ids.length; k += 300) { msg('cln-msg', `${simular ? 'Conferindo' : 'Preparando'} ${n(Math.min(k + 300, ids.length))} de ${n(ids.length)}…`, true);
+      const ids = [...c.sel]; if (!ids.length) return msg('cln-msg', 'Marque os anúncios que quer clonar.');
+      // em blocos de 300: primeiro só confere, depois clona
+      const somar = async (simular) => { const t = { clonados: 0, sem_produto: 0, ja_no_destino: 0, ja_clonados: 0, incompletos: 0, sem_compatibilidade: 0, conflito: 0, produtos_faltando: [] };
+        for (let k = 0; k < ids.length; k += 300) { msg('cln-msg', `${simular ? 'Conferindo' : 'Clonando'} ${n(Math.min(k + 300, ids.length))} de ${n(ids.length)}…`, true);
           const r = await post('/api/clonar/anuncios', { itens: ids.slice(k, k + 300), simular }); if (r.erro) throw new Error(r.erro);
-          for (const x of ['preparados', 'ja_no_destino', 'ja_copiados', 'sem_dados', 'sem_compatibilidade']) t[x] += r[x] || 0; t.motivos.push(...(r.motivos || [])); } return t; };
+          for (const x of ['clonados', 'sem_produto', 'ja_no_destino', 'ja_clonados', 'incompletos', 'sem_compatibilidade', 'conflito']) t[x] += r[x] || 0; t.produtos_faltando.push(...(r.produtos_faltando || [])); } return t; };
       const s = await somar(true);
-      const resumo = `${n(s.preparados)} anúncio(s) serão preparados para ${nome}.` + (s.ja_no_destino ? `\n${n(s.ja_no_destino)} já estão no ar lá (mesmo SKU) e ficam de fora.` : '') + (s.ja_copiados ? `\n${n(s.ja_copiados)} já foram copiados antes.` : '')
-        + (s.sem_dados ? `\n${n(s.sem_dados)} sem dados para copiar${s.motivos.length ? ' (' + s.motivos.slice(0, 3).join('; ') + ')' : ''}.` : '') + (s.sem_compatibilidade ? `\n${n(s.sem_compatibilidade)} vão sem compatibilidade de veículos (a origem não tem compatibilidade gravada pelo portal).` : '');
-      if (!s.preparados) return msg('cln-msg', resumo.replace(/\n/g, ' '));
-      if (!(await confirmarTela(resumo + '\n\nNada é enviado ao Mercado Livre neste passo.', 'Preparar cópias'))) return msg('cln-msg', 'Nada foi preparado.');
+      const resumo = `${n(s.clonados)} anúncio(s) serão clonados para ${nome}, como rascunho.` + (s.sem_produto ? `\n${n(s.sem_produto)} ficam de fora: o produto não está no cadastro de ${nome} (${[...new Set(s.produtos_faltando)].slice(0, 8).join(', ')}).` : '')
+        + (s.ja_no_destino ? `\n${n(s.ja_no_destino)} já estão publicados lá (mesmo SKU).` : '') + (s.ja_clonados ? `\n${n(s.ja_clonados)} já foram clonados e enviados.` : '') + (s.incompletos ? `\n${n(s.incompletos)} não foram criados pelo portal e não dá para clonar completo.` : '')
+        + (s.sem_compatibilidade ? `\n${n(s.sem_compatibilidade)} não têm compatibilidade de veículos na origem e vão sem ela.` : '');
+      if (!s.clonados) return msg('cln-msg', resumo.replace(/\n/g, ' '));
+      if (!(await confirmarTela(resumo + '\n\nNada é enviado ao Mercado Livre.', 'Clonar'))) return msg('cln-msg', 'Nada foi clonado.');
       const r = await somar(false); c.sel.clear();
-      return fim('__MCLN', `${n(r.preparados)} cópia(s) preparada(s) para ${nome}. Confira no bloco 2 e clique em “Criar no Mercado Livre”.`, true);
-    }
-    if (acao === 'cln-enviar') {
-      const s = await post('/api/clonar/enviar', { simular: true }); if (s.erro) return msg('cln-msg2', s.erro);
-      if (s.trava) return msg('cln-msg2', 'Nada foi enviado: ' + s.trava);
-      if (!(await confirmarTela(`${n(s.para_enviar)} anúncio(s) novos serão criados em ${nome}, pausados.\n\nIsto grava no Mercado Livre, pela fila.`, 'Criar no Mercado Livre'))) return;
-      const r = await post('/api/clonar/enviar', {}); return r.erro ? msg('cln-msg2', r.erro) : fim('__MCLN2', r.aviso + ' Acompanhe em Conta › Fila e histórico; depois de criados, grave descrição, compatibilidade e fiscal.', true);
-    }
-    if (acao === 'cln-compl') {
-      const s = await post('/api/clonar/complementos', { simular: true }); if (s.erro) return msg('cln-msg2', s.erro);
-      if (s.trava) return msg('cln-msg2', 'Nada foi enviado: ' + s.trava);
-      if (!(await confirmarTela(`${n(s.anuncios)} anúncio(s) de ${nome} recebem: ${n(s.descricoes)} descrição(ões), compatibilidade em ${n(s.compatibilidades)} (${n(s.veiculos)} veículos) e ${n(s.fiscais)} cadastro(s) fiscal(is).\n\nSão ${n(s.chamadas)} gravações no Mercado Livre, pela fila.`, 'Gravar'))) return;
-      const r = await post('/api/clonar/complementos', {}); return r.erro ? msg('cln-msg2', r.erro) : fim('__MCLN2', r.aviso, true);
-    }
-    if (acao === 'cln-descartar') {
-      if (!(await confirmarTela(`Tirar da lista as cópias de ${nome} que não viraram anúncio (preparadas, travadas ou com erro)?\n\nO que já foi criado no Mercado Livre não é tocado.`, 'Descartar'))) return;
-      const r = await post('/api/clonar/descartar', {}); return r.erro ? msg('cln-msg2', r.erro) : fim('__MCLN2', `${n(r.descartados)} cópia(s) descartada(s).`, true);
+      return fim('__MCLN', `${n(r.clonados)} anúncio(s) clonados para ${nome}${r.conflito ? `; ${n(r.conflito)} não puderam ser gravados porque o SKU já tem rascunho nesse cadastro` : ''}. Eles estão em Anúncios › Cadastro via API, na situação “A enviar”, lote “Clone de …”.`, true);
     }
     if (acao === 'clp-copiar') {
       const nomeP = clnNome(null, c.destino);
-      const produtos = [...c.psel].map((k) => ({ fornecedor: k.split('\u0001')[0], codigo: k.split('\u0001')[1] })); if (!produtos.length) return msg('clp-msg', 'Marque os produtos que quer copiar.');
+      const produtos = [...c.psel].map((k) => ({ fornecedor: k.split('\u0001')[0], codigo: k.split('\u0001')[1] })); if (!produtos.length) return msg('clp-msg', 'Marque os produtos que quer clonar.');
       const s = await post('/api/clonar/produtos', { produtos, simular: true }); if (s.erro) return msg('clp-msg', s.erro);
       if (!s.para_copiar) return msg('clp-msg', 'Os produtos marcados já existem no cadastro de destino.');
-      if (!(await confirmarTela(`${n(s.para_copiar)} produto(s) serão copiados para o cadastro de ${nomeP}, com custo, peso, dados fiscais e vínculos de SKU.` + (s.ja_no_destino ? `\n${n(s.ja_no_destino)} já existem lá e não são alterados.` : ''), 'Copiar produtos'))) return;
+      if (!(await confirmarTela(`${n(s.para_copiar)} produto(s) serão clonados para o cadastro de ${nomeP}, com custo, peso, dados fiscais e vínculos de SKU.` + (s.componentes ? `\nInclui ${n(s.componentes)} produto(s) que compõem os kits marcados.` : '') + (s.ja_no_destino ? `\n${n(s.ja_no_destino)} já existem lá e não são alterados.` : ''), 'Clonar produtos'))) return;
       const r = await post('/api/clonar/produtos', { produtos }); if (r.erro) return msg('clp-msg', r.erro);
-      c.psel.clear(); return fim('__MCLP', r.aviso, true);
+      c.psel.clear(); return fim('__MCLP', r.aviso + ' Agora dá para clonar os anúncios desses produtos, em Clonar › 2. Clonar anúncios.', true);
     }
-  } catch (e) { if (e.message !== 'login') msg(acao.startsWith('clp') ? 'clp-msg' : acao === 'cln-copiar' ? 'cln-msg' : 'cln-msg2', e.message || 'Não consegui concluir agora. Tente de novo.'); }
+  } catch (e) { if (e.message !== 'login') msg(acao.startsWith('clp') ? 'clp-msg' : 'cln-msg', e.message || 'Não consegui concluir agora. Tente de novo.'); }
   finally { b.disabled = false; }
 });
