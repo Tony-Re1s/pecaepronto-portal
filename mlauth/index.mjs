@@ -8,6 +8,13 @@ async function q(query, params = []) {
 function sql(strings, ...vals) { let s = strings[0]; vals.forEach((v, i) => { s += '$' + (i + 1) + strings[i + 1]; }); return q(s, vals.map(v => v === null || v === undefined ? null : String(v))); }
 const cfg = async (k) => (await sql`select valor from app_config where chave=${k}`)[0]?.valor;
 
+// Trabalho que continua depois da resposta. O runtime do Neon publica o waitUntil em NEON_REQUEST_CONTEXT
+// (é o que o pacote @neon/functions chama por baixo); fora dele, a promessa roda do mesmo jeito, só não é acompanhada.
+const temDepois = () => typeof globalThis.NEON_REQUEST_CONTEXT?.waitUntil === 'function';
+const depois = (p) => { try { globalThis.NEON_REQUEST_CONTEXT?.waitUntil?.(p); } catch { /* segue sem acompanhar */ } return p; };
+const dorme = (ms) => new Promise((r) => setTimeout(r, ms));
+const verdade = (v) => v === true || v === 't' || v === 'true';
+
 // ---------- segredos ----------
 // Chaves e tokens NAO ficam no banco: cada um e uma variavel secreta da funcao no Neon.
 // O banco (app_config) so e consultado como ponte enquanto a migracao nao termina;
@@ -68,7 +75,9 @@ async function tokenValido(userId, incluirDesconectada = false) {
   return { user_id: j.user_id, access_token: j.access_token };
 }
 
-// Fila de chamadas à API do ML: os jobs entram pelo banco (ml_jobs) e o /worker (cron a cada minuto) executa em ritmo controlado.
+// Fila de chamadas à API do ML: os jobs entram pelo banco (ml_jobs) e o motor da fila executa em ritmo controlado.
+// O motor acorda por evento (notificação do ML, portal ou bot que acabou de enfileirar) e o cron do /worker é só a
+// rede de segurança. Sem nada para fazer ninguém consulta o banco, e ele pode dormir (ver motor(), mais abaixo).
 // Desconectar loja: revoga a autorização no ML (DELETE /users/{id}/applications/{app}) e apaga os tokens.
 // Só roda se a loja continuar desconectada (se o dono reconectou antes, não revoga a conexão nova).
 async function revogar(j) {
@@ -614,11 +623,16 @@ async function complementosDoClone(j, novo) {
   }
   return 'clone: na fila ' + (feito.join(', ') || 'nada');
 }
-async function worker() {
-  try { await agendarSync(); } catch (e) { console.error('agendarSync', e.message); }
-  try { await avisosRotina(); await enviarAvisos(); } catch (e) { console.error('avisos', e.message); }
-  const lote = Number((await cfg('fila_lote_por_minuto')) || 30);
+// Uma passada da fila. sync: transforma notificações em leituras e roda as rotinas periódicas. teto: quantas chamadas
+// ainda cabem no minuto (quem calcula é o motor); sem teto, vale o lote inteiro de app_config.fila_lote_por_minuto.
+async function worker({ sync = true, teto = null } = {}) {
+  if (sync) {
+    try { await agendarSync(); } catch (e) { console.error('agendarSync', e.message); }
+    try { await avisosRotina(); await enviarAvisos(); } catch (e) { console.error('avisos', e.message); }
+  }
+  const lote = teto ?? Number((await cfg('fila_lote_por_minuto')) || 30);
   await sql`update ml_jobs set status='pendente' where status='executando' and iniciado_em < now() - interval '10 minutes'`;
+  if (lote <= 0) return { executados: 0 };
   const jobs = await sql`update ml_jobs set status='executando', iniciado_em=now() where id in (
       select id from ml_jobs where status='pendente' and (tentar_apos is null or tentar_apos<=now()) order by (tipo in ('consulta','responder')) desc, (tipo='sync_itens_ids') desc, id limit ${lote} for update skip locked) returning *`;
   if (!jobs.length) return { executados: 0 };
@@ -797,6 +811,84 @@ async function worker() {
   return { executados: jobs.length, ok, erro };
 }
 
+// ---------- motor da fila ----------
+// Antes o cron chamava o /worker a cada minuto, o dia inteiro, e por isso o banco nunca dormia. Agora quem dispara é o
+// evento. Um motor por vez (trava em app_config.fila_motor): ele roda passadas enquanto houver notificação sem tratar
+// ou chamada pronta, respeitando o mesmo limite de chamadas por minuto de sempre (janela móvel de 60 s), e para assim
+// que a fila esvazia. Chamada agendada para logo (nova tentativa de nota, espera de 429) ele aguarda sem tocar no banco.
+const MOTOR = { orcamentoMs: 13 * 60e3, esperaMaxSeg: 14 * 60, vaziasMax: 6 };
+async function motorPegar(id) {
+  const r = await q(`insert into app_config(chave, valor) values('fila_motor', $1 || '|' || now()::text)
+      on conflict (chave) do update set valor = excluded.valor
+      where coalesce(app_config.valor, '') = '' or split_part(app_config.valor, '|', 2)::timestamptz < now() - interval '5 minutes'
+      returning chave`, [id]);
+  return r.length > 0;
+}
+const motorBater = async (id) => (await q(`update app_config set valor = $1 || '|' || now()::text where chave='fila_motor' and valor like $1 || '|%' returning chave`, [id])).length > 0;
+const motorSoltar = (id) => q(`update app_config set valor='' where chave='fila_motor' and valor like $1 || '|%'`, [id]).catch((e) => console.error('motor soltar', e.message));
+async function filaSituacao() {
+  const lojas = await lojasSync();
+  const [r] = await q(`select
+      exists(select 1 from ml_jobs where status='pendente' and (tentar_apos is null or tentar_apos <= now())) prontos,
+      exists(select 1 from ml_eventos where not coalesce(processado,false) and user_id::text = any($1::text[])) eventos,
+      (select ceil(extract(epoch from min(tentar_apos) - now()))::int from ml_jobs where status='pendente' and tentar_apos > now()) espera,
+      (select count(*)::int from ml_jobs where iniciado_em > now() - interval '60 seconds') usados`, ['{' + lojas.join(',') + '}']);
+  return { prontos: verdade(r.prontos), eventos: verdade(r.eventos), espera: r.espera == null ? null : Number(r.espera), usados: Number(r.usados || 0) };
+}
+async function motor(base) {
+  const id = crypto.randomUUID(), t0 = Date.now();
+  let passes = 0, executados = 0, vazias = 0, ultSync = 0, primeira = true;
+  for (;;) {
+    if (!(await motorPegar(id))) return { ocupado: true, passes, executados };
+    let fim = 'sem trabalho', dormir = 0;
+    try {
+      for (;;) {
+        if (Date.now() - t0 > MOTOR.orcamentoMs) { fim = 'orcamento'; break; }
+        const s = await filaSituacao();
+        if (!primeira && !s.prontos && !s.eventos) {
+          if (s.espera != null && s.espera <= MOTOR.esperaMaxSeg) {
+            if (Date.now() - t0 + s.espera * 1000 < MOTOR.orcamentoMs) { fim = 'espera'; dormir = s.espera; } else fim = 'orcamento';
+          }
+          break;
+        }
+        const sync = primeira || s.eventos || Date.now() - ultSync >= 55e3;
+        const teto = Math.max(0, Number((await cfg('fila_lote_por_minuto')) || 30) - s.usados);
+        primeira = false;
+        // o minuto já está cheio e não há notificação para tratar: espera a janela andar
+        if (!sync && teto <= 0) { await dorme(10e3); if (!(await motorBater(id))) return { perdeu: true, passes, executados }; continue; }
+        let r;
+        try { r = await worker({ sync, teto }); } catch (e) { console.error('worker', e.message); r = { executados: 0 }; }
+        passes++; executados += r.executados || 0;
+        if (sync) ultSync = Date.now();
+        if (r.executados > 0) vazias = 0; else if (teto > 0) vazias++;
+        if (!(await motorBater(id))) return { perdeu: true, passes, executados };
+        // havia vaga e nada andou, várias vezes seguidas: sai e deixa o cron tentar depois, em vez de girar em falso
+        if (vazias >= MOTOR.vaziasMax) { fim = 'vazio'; break; }
+        await dorme(r.executados > 0 ? 2e3 : 5e3);
+      }
+    } finally { await motorSoltar(id); }
+    if (fim === 'espera') { await dorme(dormir * 1000 + 500); continue; }
+    if (fim === 'vazio') return { passes, executados, fim };
+    // conferência depois de soltar a trava: pega o que entrou enquanto este motor terminava (o chute de quem entrou achou a trava ocupada)
+    let resta = false;
+    try { const s = await filaSituacao(); resta = s.prontos || s.eventos || (fim === 'orcamento' && s.espera != null && s.espera <= MOTOR.esperaMaxSeg); } catch (e) { console.error('motor conferencia', e.message); }
+    if (!resta) return { passes, executados, fim };
+    if (fim !== 'orcamento') continue;
+    // acabou o tempo desta invocação e ainda há fila: passa o bastão para uma invocação nova
+    try {
+      const chave = await seg('admin_key');
+      if (chave && base) await Promise.race([fetch(base + '/worker', { headers: { 'x-admin-key': chave } }).then((x) => x.body?.cancel()), dorme(3000)]);
+    } catch (e) { console.error('motor bastao', e.message); }
+    return { passes, executados, fim, continua: true };
+  }
+}
+// De madrugada (0h às 6h de Brasília) o cron só passa na hora cheia. Notificação do ML e uso do portal continuam
+// acordando o motor na hora; isto só vale para a chamada do agendador.
+function cronPulaAgora() {
+  const sp = new Date(Date.now() - 3 * 3600e3);
+  return sp.getUTCHours() < 6 && sp.getUTCMinutes() >= 15;
+}
+
 export default async function handler(req) {
   const url = new URL(req.url);
   const base = `${url.protocol}//${url.host}`;
@@ -842,8 +934,13 @@ export default async function handler(req) {
     }
     if (url.pathname === '/worker') {
       // Neon remove qualquer cabeçalho X-Neon-* vindo de fora: este só existe em chamada real do agendador.
-      if (!req.headers.get('x-neon-trigger-invocation-id') && !(await ehAdmin(req))) return new Response('nao autorizado', { status: 401 });
-      return Response.json(await worker());
+      const doCron = !!req.headers.get('x-neon-trigger-invocation-id');
+      if (!doCron && !(await ehAdmin(req))) return new Response('nao autorizado', { status: 401 });
+      if (doCron && cronPulaAgora()) return Response.json({ ok: true, pulado: 'madrugada' });
+      const rodando = motor(base).catch((e) => { console.error('motor', e); return { erro: true }; });
+      // com waitUntil a resposta sai na hora e o motor segue; sem ele, a chamada fica aberta até o motor terminar
+      if (temDepois()) { depois(rodando); return Response.json({ ok: true, motor: 'iniciado' }); }
+      return Response.json(await rodando);
     }
     if (req.method === 'POST') {
       const bruto = await req.text();
@@ -860,6 +957,8 @@ export default async function handler(req) {
       if (!valida) return new Response('ok');
       // O ML exige HTTP 200 em até 500 ms: a gravação corre em paralelo e a resposta sai no máximo em 300 ms.
       const grava = sql`insert into ml_eventos(topico,recurso,user_id,payload) values(${p.topic || null},${p.resource || null},${p.user_id || null},${JSON.stringify(p)})`.catch((e) => console.error('evento', e));
+      // gravou o aviso, acorda o motor da fila: venda, pergunta e devolução são lidas na hora, sem esperar o cron
+      depois(grava.then(() => motor(base)).catch((e) => console.error('motor evento', e)));
       await Promise.race([grava, new Promise((r) => setTimeout(r, 300))]);
       return new Response('ok');
     }
