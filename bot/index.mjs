@@ -4,7 +4,11 @@ const AI_URL = process.env.NEON_AI_GATEWAY_BASE_URL;
 const AI_TOKEN = process.env.NEON_AI_GATEWAY_TOKEN;
 const MODELO = 'claude-sonnet-5-5';
 
+// marca quando alguma consulta põe (ou devolve) chamada na fila do Mercado Livre; ver acordarFila()
+let filaMexida = false;
+const MEXE_FILA = /insert\s+into\s+ml_jobs|update\s+ml_jobs\s+set\s+status\s*=\s*'pendente'/i;
 async function q(query, params = []) {
+  if (MEXE_FILA.test(query)) filaMexida = true;
   const host = new URL(DB.replace(/^postgres(ql)?:/, 'https:')).hostname;
   const r = await fetch(`https://${host}/sql`, {
     method: 'POST',
@@ -505,7 +509,27 @@ async function tratarUpdate(u) {
   return enviar(chat, 'Manda a foto da etiqueta 📷 (ou /resumo, ou /reprocessar para ler de novo as que deram erro).');
 }
 
-export default {
+// Quem põe chamada na fila do Mercado Livre acorda o motor da fila (função mlauth) logo depois de responder.
+// O endereço sai do próprio endereço desta função (mesmo branch, outro slug); a chave é a de admin, só em variável.
+async function acordarFila(req) {
+  try {
+    const host = new URL(req.url).host;
+    if (!host.includes('-central.compute.')) return;
+    const chave = await seg('admin_key');
+    if (!chave) return;
+    const r = await fetch(`https://${host.replace('-central.compute.', '-mlauth.compute.')}/worker`, { headers: { 'x-admin-key': chave } });
+    await r.body?.cancel();
+  } catch (e) { console.error('acordar fila', e.message); }
+}
+async function depoisDaResposta(req) {
+  if (!filaMexida) return;
+  filaMexida = false;
+  const p = acordarFila(req);
+  const ctx = globalThis.NEON_REQUEST_CONTEXT;
+  if (typeof ctx?.waitUntil === 'function') { try { ctx.waitUntil(p); return; } catch { /* cai na espera curta */ } }
+  await Promise.race([p, new Promise((r) => setTimeout(r, 400))]);
+}
+const servico = {
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === '/setup') {
@@ -523,5 +547,11 @@ export default {
       return new Response('ok');
     }
     return Response.json({ ok: true, servico: 'Peça & Pronto Central' });
+  },
+};
+
+export default {
+  async fetch(req) {
+    try { return await servico.fetch(req); } finally { await depoisDaResposta(req); }
   },
 };
