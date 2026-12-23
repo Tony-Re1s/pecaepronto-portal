@@ -593,6 +593,27 @@ async function agendarSync() {
   }
 }
 
+// O que vai depois da criação de um anúncio clonado. Devolve um resumo para a resposta do job.
+async function complementosDoClone(j, novo) {
+  let [rs] = await q(`select dados->'clone' clone from rascunhos where job_id=$1 and dados ? 'clone' limit 1`, [j.id]);
+  // o portal grava o job no rascunho logo depois de criar o job; se a fila chegou antes, acha pelo SKU e pela loja de destino
+  if (!rs && j.referencia) [rs] = await q(`select r.dados->'clone' clone from rascunhos r join lojas l on l.dono_id=r.dono_id where l.ml_user_id=$1::bigint and r.sku=$2 and r.dados->>'loja'=$1::text and r.dados ? 'clone' limit 1`, [String(j.ml_user_id), j.referencia]);
+  const c = rs && rs.clone;
+  if (!c || !novo || !novo.id) return 'sem complementos de clone';
+  const por = async (tipo, ref, caminho, corpo) => q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values($1,$2,'POST',$3,$4::jsonb,'pendente',$5,$6)`, [tipo, ref, caminho, JSON.stringify(corpo), String(j.ml_user_id), j.usuario_id || null]);
+  const feito = [];
+  if (c.descricao) { await por('descricao', novo.id, '/items/' + novo.id + '/description?api_version=2', { plain_text: String(c.descricao).slice(0, 50000) }); feito.push('descrição'); }
+  const prods = (Array.isArray(c.compat) ? c.compat : []).filter((x) => /^MLB\d{4,14}$/.test(String(x)));
+  if (prods.length && novo.user_product_id) {
+    for (let k = 0; k < prods.length; k += 200) await por('compat_aplicar', novo.id, '/user-products/' + novo.user_product_id + '/compatibilities', { domain_id: 'MLB-CARS_AND_VANS', category_id: novo.category_id, products: prods.slice(k, k + 200).map((id) => ({ id, creation_source: 'DEFAULT' })) });
+    feito.push(prods.length + ' veículo(s)');
+  }
+  if (c.fiscal && typeof c.fiscal === 'object' && j.referencia) {
+    const [ja] = await q(`select 1 from ml_jobs where tipo='fiscal_ml' and ml_user_id=$1 and referencia=$2 and status in ('ok','pendente','executando') limit 1`, [String(j.ml_user_id), j.referencia]);
+    if (!ja) { await por('fiscal_ml', j.referencia, '/items/fiscal_information', { ...c.fiscal, sku: j.referencia }); feito.push('fiscal'); }
+  }
+  return 'clone: na fila ' + (feito.join(', ') || 'nada');
+}
 async function worker() {
   try { await agendarSync(); } catch (e) { console.error('agendarSync', e.message); }
   try { await avisosRotina(); await enviarAvisos(); } catch (e) { console.error('avisos', e.message); }
@@ -701,6 +722,11 @@ async function worker() {
       const novo = JSON.parse(txt);
       const p = await fetch('https://api.mercadolibre.com/items/' + novo.id, { method: 'PUT', headers: init.headers, body: JSON.stringify({ status: 'paused' }) });
       extra = '\n--PAUSA ' + p.status + ': ' + (await p.text()).slice(0, 2000);
+    }
+    // Rascunho clonado de outra loja: o anúncio acabou de nascer, então a fila já recebe o que veio junto no clone
+    // (descrição, compatibilidade e dados fiscais). São as mesmas chamadas do Cadastro via API, sob as mesmas travas.
+    if (r.ok && (j.tipo === 'criar_pausado' || j.tipo === 'criar_ativo')) {
+      try { extra += '\n--' + await complementosDoClone(j, JSON.parse(txt)); } catch (e) { console.error('clone', e.message); extra += '\n--falha ao enfileirar os complementos do clone: ' + String(e.message).slice(0, 300); }
     }
     if (r.ok && j.tipo.startsWith('sync_')) { try { extra = '\n--' + await posSync(j, JSON.parse(txt)); } catch (e) { console.error('sync', e.message); extra = '\n--falha ao gravar: ' + String(e.message).slice(0, 300); } }
     // Edição em massa aceita pelo ML: grava no portal o que o anúncio passou a ter. Sem isso ml_itens fica com o preço
