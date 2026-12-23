@@ -1352,6 +1352,100 @@ async function consultarEstoqueFornecedor(donos, soEste, limite) {
   return { ok: true, resultado: saida };
 }
 
+// ---------- clonar: copiar anúncios e produtos entre lojas conectadas ----------
+// "Clonar" aqui não é o clone do Mercado Livre entre contas: o portal monta um anúncio NOVO na loja de destino,
+// com os dados que ele mesmo tem do anúncio de origem, e cria pausado pela fila, sob as duas travas de escrita.
+// As chamadas ao ML são as mesmas que o portal já faz no Cadastro via API (POST /items, descrição, compatibilidade e fiscal).
+let clonesProntos = false;
+async function garantirClones() {
+  if (clonesProntos) return;
+  await q(`create table if not exists clones (id bigserial primary key, criado_em timestamptz not null default now(), usuario_id bigint,
+      origem_loja bigint not null, destino_loja bigint not null, origem_item text not null, sku text not null, titulo text, preco numeric,
+      base text, corpo jsonb not null, extras jsonb, job_id bigint, complementos_em timestamptz, unique (destino_loja, origem_item))`);
+  clonesProntos = true;
+}
+const CRIADOS_SQL = `tipo in ('criar_pausado','criar_ativo') and status='ok'`;
+const ITEM_DA_RESPOSTA = `substring(resposta from '"id":"(MLB[0-9]+)"')`;
+// atributos que entram quando o anúncio de origem não foi criado pelo portal (o corpo é montado do que a sincronização guardou)
+const CLONE_ATRIBUTOS = ['BRAND', 'PART_NUMBER', 'SELLER_SKU', 'GTIN', 'MATERIAL', 'ORIGIN', 'LENGTH', 'WIDTH', 'THICKNESS', 'COLOR', 'MODEL', 'VEHICLE_PLACEMENT_SITE', 'VEHICLE_TYPE', 'ITEM_CONDITION'];
+// origem e destino: lê na origem com nível de gerente; cria no destino só dono/sócio
+async function parClone(u, origem, destino) {
+  origem = String(origem || '').replace(/\D/g, ''); destino = String(destino || '').replace(/\D/g, '');
+  if (!origem || !destino) return { erro: 'Escolha a loja de origem e a loja de destino.' };
+  if (origem === destino) return { erro: 'A loja de destino tem que ser diferente da loja de origem.' };
+  if ((await nivelLoja(u.uid, origem)) < 3) return { erro: 'Você não gerencia a loja de origem.' };
+  if ((await nivelLoja(u.uid, destino)) < 5) return { erro: 'Só dono ou sócio da loja de destino pode copiar para ela.' };
+  const ls = await q(`select ml_user_id::text id, dono_id::text dono, coalesce(apelido, ml_user_id::text) apelido, desconectada_em from lojas where ml_user_id = any($1::bigint[])`, [[origem, destino]]);
+  const o = ls.find((x) => x.id === origem), d = ls.find((x) => x.id === destino);
+  if (!o || !d) return { erro: 'Loja não encontrada.' };
+  if (d.desconectada_em) return { erro: `A loja ${d.apelido} está desconectada do Mercado Livre. Conecte de novo em Empresas e lojas.` };
+  return { origem, destino, o, d };
+}
+// monta, para cada anúncio da origem, o corpo do anúncio novo e o que vai depois dele (descrição, compatibilidade e fiscal)
+async function montarClones(origem, ids) {
+  const itens = await q(`select id, titulo, sku, preco, estoque, tipo_anuncio, categoria, frete_gratis, dados->'attributes' atr, dados->'fotos_urls' fotos, coalesce((dados->>'variacoes')::int, 0) variacoes
+      from ml_itens where ml_user_id=$1 and id = any($2::text[]) and status in ('active','paused')`, [origem, ids]);
+  if (!itens.length) return [];
+  const skus = [...new Set(itens.map((i) => i.sku).filter(Boolean))];
+  const criacao = new Map();
+  for (const c of await q(`select ${ITEM_DA_RESPOSTA} item, corpo from ml_jobs where ml_user_id=$1 and ${CRIADOS_SQL} and referencia = any($2::text[]) order by id`, [origem, skus])) if (c.item && c.corpo) criacao.set(c.item, c.corpo);
+  const fiscal = new Map();
+  for (const f of await q(`select distinct on (referencia) referencia sku, corpo from ml_jobs where ml_user_id=$1 and tipo='fiscal_ml' and status='ok' and referencia = any($2::text[]) order by referencia, id desc`, [origem, skus])) fiscal.set(f.sku, f.corpo);
+  // o que o portal mudou no anúncio depois de criar (fotos, ficha, título, descrição e compatibilidade), na ordem em que aconteceu
+  const depois = await q(`select tipo, referencia, caminho, corpo from ml_jobs where ml_user_id=$1 and status='ok'
+      and tipo in ('fotos','editar_fotos','editar_ficha','titulo','titulo_familia','descricao','compat_aplicar','compat_trocar')
+      and (referencia = any($2::text[]) or caminho = any($3::text[])) order by id`, [origem, itens.map((i) => i.id), itens.map((i) => '/items/' + i.id)]);
+  const porItem = new Map();
+  for (const j of depois) { const id = /^MLB\d+$/.test(j.referencia || '') ? j.referencia : (String(j.caminho || '').match(/^\/items\/(MLB\d+)/) || [])[1]; if (!id) continue; if (!porItem.has(id)) porItem.set(id, []); porItem.get(id).push(j); }
+  const saida = [];
+  for (const i of itens) {
+    const sku = String(i.sku || '').trim();
+    if (!sku) { saida.push({ item: i.id, erro: 'sem SKU' }); continue; }
+    const preco = Number(i.preco);
+    if (!(preco > 0)) { saida.push({ item: i.id, erro: 'sem preço' }); continue; }
+    const atr = Array.isArray(i.atr) ? i.atr : [];
+    let corpo, base, descricao = null;
+    const orig = criacao.get(i.id);
+    if (orig) {
+      base = 'cadastro';
+      corpo = JSON.parse(JSON.stringify(orig));
+      descricao = corpo.description && corpo.description.plain_text ? String(corpo.description.plain_text) : null;
+    } else {
+      // anúncio que não nasceu pelo portal: só dá para copiar o que a sincronização guardou
+      if (Number(i.variacoes) > 0) { saida.push({ item: i.id, erro: 'tem variações' }); continue; }
+      const fotos = (Array.isArray(i.fotos) ? i.fotos : []).filter((x) => /^https:\/\//.test(String(x))).slice(0, 12);
+      if (!fotos.length) { saida.push({ item: i.id, erro: 'sem fotos guardadas no portal' }); continue; }
+      if (!/^MLB\d{3,9}$/.test(String(i.categoria || '')) || !i.titulo) { saida.push({ item: i.id, erro: 'sem título ou categoria' }); continue; }
+      base = 'anuncio';
+      corpo = { family_name: String(i.titulo).slice(0, 200), category_id: i.categoria, currency_id: 'BRL', buying_mode: 'buy_it_now',
+        condition: atr.some((a) => a.id === 'ITEM_CONDITION' && /usad/i.test(String(a.v || ''))) ? 'used' : 'new',
+        pictures: fotos.map((source) => ({ source })), shipping: { mode: 'me2', local_pick_up: false, free_shipping: !!i.frete_gratis },
+        attributes: atr.filter((a) => CLONE_ATRIBUTOS.includes(a.id) && a.v != null && a.v !== '').map((a) => ({ id: a.id, value_name: String(a.v).slice(0, 255) })) };
+    }
+    const compat = new Set();
+    for (const j of porItem.get(i.id) || []) { const c = j.corpo || {};
+      if ((j.tipo === 'fotos' || j.tipo === 'editar_fotos') && Array.isArray(c.pictures) && c.pictures.length) corpo.pictures = c.pictures;
+      if (j.tipo === 'editar_ficha' && Array.isArray(c.attributes)) for (const a of c.attributes) { if (!a || !a.id) continue; corpo.attributes = (corpo.attributes || []).filter((x) => x.id !== a.id); corpo.attributes.push(a); }
+      if ((j.tipo === 'titulo' || j.tipo === 'titulo_familia') && c.family_name) corpo.family_name = String(c.family_name).slice(0, 200);
+      if (j.tipo === 'descricao' && c.plain_text) descricao = String(c.plain_text);
+      if (j.tipo === 'compat_aplicar' || j.tipo === 'compat_trocar') {
+        for (const p of (c.delete && c.delete.products) || []) if (p && p.id) compat.delete(String(p.id));
+        for (const p of [...(c.products || []), ...((c.create && c.create.products) || [])]) if (p && p.id) compat.add(String(p.id));
+      } }
+    // o que vale é o anúncio como está hoje: preço, tipo e frete grátis da última leitura; estoque no mínimo 1 (o ML não cria com zero)
+    corpo.price = preco;
+    corpo.available_quantity = Math.max(1, Math.floor(Number(i.estoque) || 0));
+    if (i.tipo_anuncio) corpo.listing_type_id = i.tipo_anuncio; else if (!corpo.listing_type_id) corpo.listing_type_id = 'gold_pro';
+    if (i.frete_gratis != null && corpo.shipping) corpo.shipping.free_shipping = !!i.frete_gratis;
+    corpo.attributes = (corpo.attributes || []).filter((a) => a.id !== 'SELLER_SKU'); corpo.attributes.push({ id: 'SELLER_SKU', value_name: sku.slice(0, 60) });
+    // a descrição não entra na criação (o ML exige POST /items/{id}/description depois): vai nos complementos
+    delete corpo.description;
+    if (!descricao) descricao = montarDescricao(corpo.family_name, ((corpo.attributes || []).find((a) => a.id === 'BRAND') || {}).value_name) || null;
+    if (!Array.isArray(corpo.pictures) || !corpo.pictures.length) { saida.push({ item: i.id, erro: 'sem fotos' }); continue; }
+    saida.push({ item: i.id, sku, titulo: corpo.family_name, preco, base, corpo, extras: { descricao, compat: [...compat], fiscal: fiscal.get(sku) || null } });
+  }
+  return saida;
+}
 const ROTAS = {
   async 'GET /api/config'() {
     return { google_client_id: (await seg('google_client_id')) || null };
@@ -4128,6 +4222,155 @@ Responda só com o texto da resposta.`;
     await q(`insert into regras_fiscais (empresa_id, operacao, cfop_dentro, cfop_fora, natop) values ($1,$2,$3,$4,nullif($5,''))
         on conflict (empresa_id, operacao) do update set cfop_dentro=excluded.cfop_dentro, cfop_fora=excluded.cfop_fora, natop=excluded.natop`, [b.empresa, b.operacao, d, f, semAcento(b.natop, 60)]);
     return { ok: true };
+  },
+  // ---------- clonar ----------
+  async 'GET /api/clonar'(u, url) {
+    await garantirClones();
+    const sync = await lojasSyncPortal();
+    const lojas = (await q(`select l.ml_user_id::text id, coalesce(l.apelido, 'Loja ' || l.ml_user_id) apelido, l.dono_id::text dono, coalesce(l.escrita_ativa,false) escrita_ativa, ${NIVEL_SQL} nivel
+        from acessos a join lojas l on l.ml_user_id=a.ml_user_id where a.usuario_id=$1 and l.desconectada_em is null and ${NIVEL_SQL} >= 3 order by l.apelido`, [u.uid]))
+      .map((l) => ({ ...l, nivel: Number(l.nivel), sincroniza: sync.includes(l.id) }));
+    const base = { lojas, escrita_geral: (await cfg('fila_escrita_ativa')) === 'sim' };
+    if (!url.searchParams.get('origem') || !url.searchParams.get('destino')) return base;
+    const p = await parClone(u, url.searchParams.get('origem'), url.searchParams.get('destino'));
+    if (p.erro) return { ...base, erro: p.erro };
+    const itens = await q(`with cri as (select distinct ${ITEM_DA_RESPOSTA} item from ml_jobs where ml_user_id=$1 and ${CRIADOS_SQL}),
+        dst as (select distinct lower(sku) sku from ml_itens where ml_user_id=$2 and status in ('active','paused','under_review') and sku is not null)
+      select i.id, i.titulo, i.sku, i.preco, i.status, i.estoque, i.vendidos, i.permalink,
+        case when cri.item is not null then 'cadastro' when coalesce((i.dados->>'variacoes')::int,0)=0 and jsonb_array_length(coalesce(i.dados->'fotos_urls','[]'::jsonb))>0 then 'anuncio' end base,
+        (dst.sku is not null) no_destino,
+        case when c.id is null then null when c.job_id is null then 'preparado' else coalesce((select case j.status when 'ok' then case when c.complementos_em is null then 'criado' else 'completo' end
+            when 'pendente' then 'na fila' when 'executando' then 'na fila' when 'bloqueado' then 'travado' else 'erro' end from ml_jobs j where j.id=c.job_id), 'erro') end copia
+      from ml_itens i left join cri on cri.item=i.id left join dst on dst.sku=lower(i.sku) left join clones c on c.destino_loja=$2 and c.origem_item=i.id
+      where i.ml_user_id=$1 and i.status in ('active','paused') order by i.titulo limit 10000`, [p.origem, p.destino]);
+    const copias = await q(`select c.id::text id, c.origem_item, c.sku, c.titulo, c.preco, c.base, c.criado_em, jsonb_array_length(coalesce(c.extras->'compat','[]'::jsonb)) veiculos,
+        (c.extras->>'descricao') is not null tem_descricao, (c.extras->'fiscal') is not null and jsonb_typeof(c.extras->'fiscal')='object' tem_fiscal,
+        j.status job_status, case when j.status='erro' then left(j.resposta, 300) end job_erro, case when j.status='ok' then substring(j.resposta from '"id":"(MLB[0-9]+)"') end novo, c.complementos_em
+      from clones c left join ml_jobs j on j.id=c.job_id where c.destino_loja=$1 and c.origem_loja=$2 order by c.id desc limit 10000`, [p.destino, p.origem]);
+    return { ...base, origem: p.origem, destino: p.destino, mesmo_dono: p.o.dono === p.d.dono, itens, copias, trava: await travasDesligadas([p.destino]) };
+  },
+  // passo 1: prepara as cópias (só no portal; nada vai ao Mercado Livre)
+  async 'POST /api/clonar/anuncios'(u, url, req) {
+    await garantirClones();
+    const b = await req.json().catch(() => ({}));
+    const p = await parClone(u, b.origem, b.destino);
+    if (p.erro) return { erro: p.erro };
+    const ids = [...new Set((Array.isArray(b.itens) ? b.itens : []).map((x) => String(x).toUpperCase()).filter((x) => /^MLB\d{6,14}$/.test(x)))].slice(0, 500);
+    if (!ids.length) return { erro: 'Marque os anúncios que quer copiar.' };
+    const montados = await montarClones(p.origem, ids);
+    const skus = montados.filter((m) => !m.erro).map((m) => m.sku.toLowerCase());
+    const noDestino = new Set((await q(`select distinct lower(sku) sku from ml_itens where ml_user_id=$1 and status in ('active','paused','under_review') and lower(sku) = any($2::text[])`, [p.destino, skus])).map((x) => x.sku));
+    const jaEnviados = new Set((await q(`select origem_item from clones where destino_loja=$1 and origem_item = any($2::text[]) and job_id is not null`, [p.destino, ids])).map((x) => x.origem_item));
+    const r = { pedidos: ids.length, preparados: 0, ja_no_destino: 0, ja_copiados: 0, sem_dados: 0, fora_da_origem: ids.length - montados.length, sem_compatibilidade: 0, motivos: [] };
+    for (const m of montados) {
+      if (m.erro) { r.sem_dados++; if (r.motivos.length < 20) r.motivos.push(m.item + ': ' + m.erro); continue; }
+      if (jaEnviados.has(m.item)) { r.ja_copiados++; continue; }
+      if (noDestino.has(m.sku.toLowerCase())) { r.ja_no_destino++; continue; }
+      if (!m.extras.compat.length) r.sem_compatibilidade++;
+      r.preparados++;
+      if (b.simular) continue;
+      await q(`insert into clones(usuario_id, origem_loja, destino_loja, origem_item, sku, titulo, preco, base, corpo, extras) values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb)
+          on conflict (destino_loja, origem_item) do update set usuario_id=excluded.usuario_id, origem_loja=excluded.origem_loja, sku=excluded.sku, titulo=excluded.titulo, preco=excluded.preco, base=excluded.base, corpo=excluded.corpo, extras=excluded.extras, criado_em=now()
+          where clones.job_id is null`, [u.uid, p.origem, p.destino, m.item, m.sku, m.titulo, m.preco, m.base, JSON.stringify(m.corpo), JSON.stringify(m.extras)]);
+    }
+    return { ok: true, simulacao: !!b.simular, destino: p.d.apelido, ...r };
+  },
+  // passo 2: cria os anúncios na loja de destino, pausados, pela fila
+  async 'POST /api/clonar/enviar'(u, url, req) {
+    await garantirClones();
+    const b = await req.json().catch(() => ({}));
+    const p = await parClone(u, b.origem, b.destino);
+    if (p.erro) return { erro: p.erro };
+    const rs = await q(`select id::text id, sku, corpo from clones where destino_loja=$1 and origem_loja=$2 and job_id is null order by id limit 2000`, [p.destino, p.origem]);
+    if (!rs.length) return { erro: 'Nenhuma cópia preparada para enviar.' };
+    if (b.simular) return { ok: true, simulacao: true, para_enviar: rs.length, destino: p.d.apelido, trava: await travasDesligadas([p.destino]) };
+    const trava = await travasDesligadas([p.destino]);
+    if (trava) return { erro: 'Nada foi enviado: ' + trava };
+    // quem já está no ar no destino com o mesmo SKU não é criado de novo (pode ter subido por outro caminho depois do preparo)
+    const noDestino = new Set((await q(`select distinct lower(sku) sku from ml_itens where ml_user_id=$1 and status in ('active','paused','under_review') and sku is not null`, [p.destino])).map((x) => x.sku));
+    let n = 0, pulados = 0;
+    for (const r of rs) {
+      if (noDestino.has(String(r.sku).toLowerCase())) { pulados++; continue; }
+      const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values('criar_pausado',$1,'POST','/items',$2::jsonb,'pendente',$3,$4) returning id`, [r.sku, JSON.stringify(r.corpo), p.destino, u.uid]);
+      await q(`update clones set job_id=$1 where id=$2 and job_id is null`, [j.id, r.id]); n++;
+    }
+    return { ok: true, enviados: n, pulados, aviso: `${n} anúncio(s) na fila: cada um é criado em ${p.d.apelido} e pausado em seguida.${pulados ? ` ${pulados} ficaram de fora porque o SKU já está no ar na loja de destino.` : ''}` };
+  },
+  // passo 3: depois de criados, grava descrição, compatibilidade e dados fiscais em cada anúncio novo
+  async 'POST /api/clonar/complementos'(u, url, req) {
+    await garantirClones();
+    const b = await req.json().catch(() => ({}));
+    const p = await parClone(u, b.origem, b.destino);
+    if (p.erro) return { erro: p.erro };
+    const rs = await q(`select c.id::text id, c.sku, c.extras, substring(j.resposta from '"id":"(MLB[0-9]+)"') item, substring(j.resposta from '"user_product_id":"(MLBU[0-9]+)"') up,
+        coalesce(substring(j.resposta from '"category_id":"(MLB[0-9]+)"'), c.corpo->>'category_id') cat
+      from clones c join ml_jobs j on j.id=c.job_id where c.destino_loja=$1 and c.origem_loja=$2 and j.status='ok' and c.complementos_em is null order by c.id limit 500`, [p.destino, p.origem]);
+    if (!rs.length) return { erro: 'Nenhum anúncio criado esperando complemento. Se acabou de enviar, espere a fila criar os anúncios.' };
+    const fiscalJa = new Set((await q(`select distinct referencia r from ml_jobs where tipo='fiscal_ml' and ml_user_id=$1 and status in ('ok','pendente','executando') and referencia = any($2::text[])`, [p.destino, rs.map((x) => x.sku)])).map((x) => x.r));
+    const r = { anuncios: 0, descricoes: 0, compatibilidades: 0, veiculos: 0, fiscais: 0, sem_item: 0 };
+    const jobs = [];
+    for (const c of rs) {
+      if (!c.item) { r.sem_item++; continue; }
+      const e = c.extras || {}; r.anuncios++;
+      if (e.descricao) { jobs.push(['descricao', c.item, 'POST', '/items/' + c.item + '/description?api_version=2', { plain_text: String(e.descricao).slice(0, 50000) }, c.id]); r.descricoes++; }
+      const prods = Array.isArray(e.compat) ? e.compat.filter((x) => /^MLB\d{4,14}$/.test(String(x))) : [];
+      if (prods.length && c.up) { r.compatibilidades++; r.veiculos += prods.length;
+        for (let k = 0; k < prods.length; k += 200) jobs.push(['compat_aplicar', c.item, 'POST', '/user-products/' + c.up + '/compatibilities', { domain_id: 'MLB-CARS_AND_VANS', category_id: c.cat, products: prods.slice(k, k + 200).map((id) => ({ id, creation_source: 'DEFAULT' })) }, c.id]); }
+      if (e.fiscal && typeof e.fiscal === 'object' && !fiscalJa.has(c.sku)) { fiscalJa.add(c.sku); jobs.push(['fiscal_ml', c.sku, 'POST', '/items/fiscal_information', { ...e.fiscal, sku: c.sku }, c.id]); r.fiscais++; }
+    }
+    if (b.simular) return { ok: true, simulacao: true, ...r, chamadas: jobs.length, destino: p.d.apelido, trava: await travasDesligadas([p.destino]) };
+    const trava = await travasDesligadas([p.destino]);
+    if (trava) return { erro: 'Nada foi enviado: ' + trava };
+    for (const [tipo, ref, metodo, caminho, corpo] of jobs)
+      await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id, usuario_id) values($1,$2,$3,$4,$5::jsonb,'pendente',$6,$7)`, [tipo, ref, metodo, caminho, JSON.stringify(corpo), p.destino, u.uid]);
+    await q(`update clones set complementos_em=now() where id = any($1::bigint[])`, [rs.filter((x) => x.item).map((x) => x.id)]);
+    return { ok: true, ...r, chamadas: jobs.length, aviso: `${jobs.length} envio(s) na fila para ${r.anuncios} anúncio(s) de ${p.d.apelido}.` };
+  },
+  // tira da lista as cópias que ainda não viraram anúncio (preparadas, travadas ou com erro); o que já foi criado no ML não é tocado
+  async 'POST /api/clonar/descartar'(u, url, req) {
+    await garantirClones();
+    const b = await req.json().catch(() => ({}));
+    const p = await parClone(u, b.origem, b.destino);
+    if (p.erro) return { erro: p.erro };
+    const r = await q(`delete from clones c where c.destino_loja=$1 and c.origem_loja=$2
+        and (c.job_id is null or exists (select 1 from ml_jobs j where j.id=c.job_id and j.status in ('bloqueado','erro','cancelado'))) returning job_id::text job_id`, [p.destino, p.origem]);
+    const jobs = r.map((x) => x.job_id).filter(Boolean);
+    if (jobs.length) await q(`update ml_jobs set status='cancelado', resposta='cópia descartada', concluido_em=now() where id = any($1::bigint[]) and status='bloqueado'`, [jobs]);
+    return { ok: true, descartados: r.length };
+  },
+  // produtos: o cadastro é por dono. Lojas do mesmo dono já usam o mesmo cadastro; para outro dono, copia produto, fornecedor e os vínculos de SKU.
+  async 'GET /api/clonar/produtos'(u, url) {
+    const p = await parClone(u, url.searchParams.get('origem'), url.searchParams.get('destino'));
+    if (p.erro) return { erro: p.erro };
+    if (p.o.dono === p.d.dono) return { mesmo_dono: true, produtos: [] };
+    const produtos = await q(`select p.fornecedor, p.codigo, p.nome, p.marca, p.linha, p.custo, coalesce(p.tipo,'simples') tipo,
+        (select string_agg(c.pp, ', ' order by c.pp) from pp_codigo c where c.dono_id=p.dono_id and c.codigo=p.codigo) pp,
+        exists (select 1 from produtos d where d.dono_id=$2 and d.fornecedor=p.fornecedor and d.codigo=p.codigo) no_destino
+      from produtos p where p.dono_id=$1 order by p.fornecedor, p.codigo limit 10000`, [p.o.dono, p.d.dono]);
+    return { mesmo_dono: false, produtos };
+  },
+  async 'POST /api/clonar/produtos'(u, url, req) {
+    const b = await req.json().catch(() => ({}));
+    const p = await parClone(u, b.origem, b.destino);
+    if (p.erro) return { erro: p.erro };
+    if (p.o.dono === p.d.dono) return { erro: 'As duas lojas são do mesmo dono e já usam o mesmo cadastro de produtos. Não há o que copiar.' };
+    const pares = [...new Map((Array.isArray(b.produtos) ? b.produtos : []).slice(0, 5000).map((x) => [String(x?.fornecedor || '').slice(0, 80) + '\u0001' + String(x?.codigo || '').slice(0, 60), x])).keys()].filter((k) => !k.startsWith('\u0001') && !k.endsWith('\u0001'));
+    if (!pares.length) return { erro: 'Marque os produtos que quer copiar.' };
+    const forn = pares.map((k) => k.split('\u0001')[0]), cod = pares.map((k) => k.split('\u0001')[1]);
+    const sel = `from produtos p join unnest($3::text[], $4::text[]) s(fornecedor, codigo) on s.fornecedor=p.fornecedor and s.codigo=p.codigo where p.dono_id=$1`;
+    const [c] = await q(`select count(*)::int achados, count(*) filter (where exists (select 1 from produtos d where d.dono_id=$2 and d.fornecedor=p.fornecedor and d.codigo=p.codigo))::int ja ${sel}`, [p.o.dono, p.d.dono, forn, cod]);
+    if (b.simular) return { ok: true, simulacao: true, marcados: pares.length, para_copiar: c.achados - c.ja, ja_no_destino: c.ja, destino: p.d.apelido };
+    await q(`insert into fornecedores(dono_id, nome, estoque_auto, api_tipo, api_base, obs) select $2, f.nome, f.estoque_auto, f.api_tipo, f.api_base, f.obs from fornecedores f
+        where f.dono_id=$1 and f.nome = any($3::text[]) on conflict (dono_id, nome) do nothing`, [p.o.dono, p.d.dono, [...new Set(forn)]]);
+    const novos = await q(`insert into produtos(dono_id, codigo, fornecedor, nome, marca, linha, grupo, custo, estoque_fornecedor, multiplo, peso_kg, medidas, ean, ncm, cfop, origem, fotos, atualizado_em, estoque_auto, estoque_fornecedor_em, csosn, cest, tipo, composicao)
+        select $2, p.codigo, p.fornecedor, p.nome, p.marca, p.linha, p.grupo, p.custo, p.estoque_fornecedor, p.multiplo, p.peso_kg, p.medidas, p.ean, p.ncm, p.cfop, p.origem, p.fotos, now(), p.estoque_auto, p.estoque_fornecedor_em, p.csosn, p.cest, p.tipo, p.composicao
+        ${sel} on conflict (dono_id, fornecedor, codigo) do nothing returning codigo`, [p.o.dono, p.d.dono, forn, cod]);
+    // vínculos de SKU dos códigos marcados (PP → código e SKU → código): sem eles o anúncio copiado fica sem custo e sem estoque automático
+    const codigos = [...new Set(cod)];
+    const pp = await q(`insert into pp_codigo(dono_id, pp, codigo) select $2, c.pp, c.codigo from pp_codigo c where c.dono_id=$1 and c.codigo = any($3::text[]) on conflict (dono_id, pp) do nothing returning pp`, [p.o.dono, p.d.dono, codigos]);
+    const mapa = await q(`insert into sku_mapa(dono_id, sku, codigo, fornecedor, titulo, linha, carro, ano_ini, ano_fim, preco_planejado, origem)
+        select $2, m.sku, m.codigo, m.fornecedor, m.titulo, m.linha, m.carro, m.ano_ini, m.ano_fim, m.preco_planejado, m.origem from sku_mapa m where m.dono_id=$1 and m.codigo = any($3::text[]) on conflict (dono_id, sku) do nothing returning sku`, [p.o.dono, p.d.dono, codigos]);
+    return { ok: true, copiados: novos.length, ja_no_destino: c.ja, vinculos: pp.length + mapa.length, aviso: `${novos.length} produto(s) copiados para o cadastro de ${p.d.apelido}${c.ja ? `; ${c.ja} já existiam lá e não foram alterados` : ''}. ${pp.length + mapa.length} vínculo(s) de SKU copiados.` };
   },
 };
 
