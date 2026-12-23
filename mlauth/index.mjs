@@ -643,6 +643,8 @@ async function worker({ sync = true, teto = null } = {}) {
   let ok = 0, erro = 0;
   const syncOk = await lojasSync();
   for (const j of jobs) {
+    // chamada sem tipo (gravada à mão, fora do portal) derrubava a passada inteira e prendia as outras do lote: marca erro e segue
+    if (!j.tipo) { await sql`update ml_jobs set status='erro', resposta='chamada sem tipo: não foi criada pelo portal', concluido_em=now() where id=${j.id}`; erro++; continue; }
     if (j.tipo === 'revogar') { await revogar(j); continue; }
     // POST que só consulta o catálogo de veículos (não altera nada no ML) não conta como escrita
     const leituraPost = j.metodo === 'POST' && /^\/(catalog_domains\/[A-Z0-9_-]+\/attributes\/[A-Z_]+\/top_values|catalog_compatibilities\/products_search\/(chunks|count_family_products))(\?|$)/.test(j.caminho);
