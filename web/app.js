@@ -4154,12 +4154,13 @@ document.addEventListener('click', async (ev) => {
     if (!ids.length) { el.innerHTML = '<div class="aviso">Nenhum anúncio ativo na lista.</div>'; return; }
     b.disabled = true;
     try {
-      const tot = Math.min(ids.length, 100);
+      // 1 anúncio por chamada (limite do Mercado Livre); 20 por clique para não gastar chamada à toa
+      const tot = Math.min(ids.length, 20);
       let feitos = 0;
-      for (let k = 0; k < tot; k += 20) {
-        const d = await consultar('visitas_lote', { itens: ids.slice(k, Math.min(k + 20, tot)) }, null);
+      for (let k = 0; k < tot; k += 1) {
+        const d = await consultar('visitas_lote', { itens: [ids[k]] }, null);
         if (!d) { el.innerHTML = '<div class="aviso">O Mercado Livre não respondeu a esta consulta agora. Nada foi alterado.</div>'; return; }
-        feitos = Math.min(k + 20, tot);
+        feitos = k + 1;
         el.innerHTML = `<div class="carregando">${n(feitos)} de ${n(tot)} anúncios atualizados…</div>`;
       }
       el.innerHTML = `<div class="sub-titulo">Visitas atualizadas para ${n(feitos)} anúncio(s)${ids.length > tot ? ` (de ${n(ids.length)} ativos, os ${n(tot)} sem visita ou mais desatualizados; clique de novo para os próximos)` : ''}. Abra a tela de novo para ver os números.</div>`;
