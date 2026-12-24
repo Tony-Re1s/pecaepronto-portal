@@ -9,6 +9,57 @@ bloqueio-de-aplicacoes (15/04/2026), seguranca-de-aplicacoes (23/06/2026), desen
 
 ---
 
+## 0. A forma certa de cada chamada — LER ANTES DE TODA DEMANDA
+
+Pedido do Tony (24/12/2026): ler esta lista antes de cada demanda e atualizar sempre que aparecer erro novo. Tudo aqui saiu das respostas reais do Mercado Livre à nossa loja (fila `ml_jobs`, 06 a 24/12/2026).
+
+### Subir e alterar anúncio
+
+| O que fazer | Forma certa | O erro que já tivemos |
+|---|---|---|
+| Criar | `POST /items` com `family_name` (sem `title`), `category_id`, `price`, `currency_id`, `available_quantity`, `pictures`, `attributes` | faltou `family_name`, `currency_id` e `available_quantity` |
+| Criar calha (MLB22295) | incluir o atributo `VEHICLE_PLACEMENT_SITE` = Janela | 288 recusas por falta dele |
+| Descrição nova | `POST /items/{id}/description?api_version=2` com `{"plain_text":"..."}` | — |
+| Trocar descrição que já existe | `PUT` no mesmo endereço, não `POST` | 8 recusas "already has a description" |
+| Mudar título | `PUT /user-products-families/{family_id}` com `{"family_name":"..."}`; só sem venda; muda todos os itens da família | `PUT /items/{id}` com `title` ou `family_name` é recusado |
+| Ativar | `PUT /items/{id}` `{"status":"active"}`, só depois da descrição confirmada | — |
+| Trocar fotos | `PUT /items/{id}` com a lista **completa** em `pictures` (`id` ou `source`) | — |
+| Excluir | 1º `{"status":"closed"}`, 2º `{"deleted":"true"}` (dois `PUT /items/{id}`) | anúncio em revisão (`under_review`) não fecha: resolver a moderação antes |
+
+### Compatibilidade
+
+| O que fazer | Forma certa | O erro que já tivemos |
+|---|---|---|
+| Gravar | `POST /user-products/{id}/compatibilities` com `domain_id` MLB-CARS_AND_VANS, `category_id` e `products` | usar `/items/{id}/compatibilities` para gravar ou apagar é recusado |
+| Tirar veículo | `PUT` no mesmo endereço, com `delete.products` **e** `domain_id` e `category_id` | sem `domain_id` é recusado; `DELETE` sem corpo também |
+| Ler | `GET` no mesmo endereço com `?main_domain_id=MLB-CARS_AND_VANS` | sem o parâmetro é recusado |
+| Calha (MLB-VEHICLE_DEFLECTORS) | **não mandar**: a categoria não aceita compatibilidade | 357 recusas |
+
+### Consultas
+
+| O que ler | Forma certa | O erro que já tivemos |
+|---|---|---|
+| Vários anúncios | `GET /items/bulk?ids=` (usamos 20 por vez) com `attributes=` | `GET /items?ids=` foi desativado (403) |
+| Visitas de um anúncio | `GET /items/visits?ids={1 anúncio}&date_from=AAAA-MM-DD&date_to=AAAA-MM-DD` | mais de 1 anúncio ou data com hora: 924 recusas de 16 a 24/12 |
+| Visitas da loja | `GET /users/{id}/items_visits/time_window?last=7&unit=day` | — |
+| Infrações | `GET /moderations/infractions/{user}?date_created_since=AAAA-MM-DD&limit=20` | `limit` acima de 20 é recusado |
+| Motivo da moderação | `GET /moderations/last_moderation/{id}-ITM?language=PT` | 404 quer dizer que não está moderado |
+| Qualidade (`/item/{id}/performance`) | só anúncio **ativo** | 205 recusas com anúncio pausado |
+
+### Regras para qualquer lote
+
+1. Testar **uma** chamada do formato novo e ver a resposta 200/201 antes de enfileirar o resto.
+2. Dois erros iguais: parar o lote, corrigir e só então continuar. Não esperar terminar.
+3. Job gravado na fila leva sempre `tipo`, `ml_user_id` e `usuario_id`.
+4. Depois de um erro 500 ou de tempo esgotado na criação, conferir se o anúncio existe antes de repetir, para não duplicar.
+5. O lote só está entregue depois de: criado, com descrição, ativo, erros da fila zerados e moderação lida no Mercado Livre.
+6. "Título e/ou fotos não correspondem ao produto" com `waiting_for_patch` não se resolve esperando. O que já liberou: tirar siglas de versão do título, trocar a ordem das fotos ou usar a capa do ano certo.
+7. Título: conferir se a versão é mesmo daquele carro (já saiu Golf em Gol, Weekend em Palio, Oroch em Duster).
+8. Erro achado e não corrigido na hora vira pendência com dono e prazo, e é avisado ao Tony. O erro das visitas ficou anotado de 17/12 a 24/12 sem correção.
+9. Apareceu erro novo: corrigir **e** acrescentar a linha aqui no mesmo dia.
+
+---
+
 ## 1. O que bloqueia o aplicativo (e para TODAS as lojas ligadas a ele)
 
 Um aplicativo bloqueado não opera nenhuma API do Mercado Livre nem do Mercado Pago, e todas as lojas que usam o portal param juntas. As lojas passam a receber `401 unauthorized_scopes`.
@@ -60,7 +111,7 @@ Princípios oficiais: **minimização** (guardar só o estritamente necessário)
 - **Não enviar mensagens automáticas** (templates, "recebemos sua compra", status de envio). Mensagem só pelos "motivos para comunicar".
 - **Não alterar o template das etiquetas** do Mercado Livre.
 - **Não clonar** anúncios nem imagens.
-- Itens de catálogo publicados em catálogo; **autopeças sempre com compatibilidades** e exceções informadas.
+- Itens de catálogo publicados em catálogo; **autopeças sempre com compatibilidades** e exceções informadas (menos calha, que não aceita; ver seção 0).
 - **Não fazer web crawling** do site; sempre usar a API.
 - Ações em massa nas contas têm grande impacto: fazer aos poucos, com auditoria e possibilidade de desfazer (o portal tem trava de escrita desligada por padrão).
 
@@ -85,11 +136,12 @@ Causas: app bloqueado/desabilitado, permissão insuficiente, usuário inativo/su
 ## 10. Limites úteis dos recursos
 
 - **Pedidos (`/orders/search`)**: guardados por até **12 meses**; como vendedor, os cancelados são filtrados. Filtros por `order.date_created.from/to`, `order.date_last_updated.from/to`, `order.status`.
-- **Itens**: `/users/{id}/items/search` (scan acima de 1000); detalhes em lote por `/items?ids=` com `attributes=` para reduzir a resposta.
+- **Itens**: `/users/{id}/items/search` (scan acima de 1000); detalhes em lote por `/items/bulk?ids=` (o antigo `/items?ids=` foi desativado) com `attributes=` para reduzir a resposta.
 - Usar `attributes=` para pedir só os campos necessários.
 
 ## 11. Checklist antes de cada nova chamada
 
+0. A forma da chamada está na seção 0? Se não estiver, ler a página oficial e testar uma antes do lote.
 1. A chamada é necessária para uma tela ou ação que gera valor? (evitar leitura sem finalidade)
 2. Usa o token da loja dona da informação?
 3. Passa pela fila, com ritmo e backoff no 429?
