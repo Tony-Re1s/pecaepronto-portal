@@ -30,7 +30,7 @@ Pedido do Tony (24/12/2026): ler esta lista antes de cada demanda e atualizar se
 
 | O que fazer | Forma certa | O erro que já tivemos |
 |---|---|---|
-| Gravar | `POST /user-products/{id}/compatibilities` com `domain_id` MLB-CARS_AND_VANS, `category_id` e `products` | usar `/items/{id}/compatibilities` para gravar ou apagar é recusado |
+| Gravar | `POST /user-products/{id}/compatibilities` com `domain_id` MLB-CARS_AND_VANS, `category_id` e `products` | apagar por `/items/{id}/compatibilities` é recusado: a nossa conta usa o endereço de `user-products` |
 | Tirar veículo | `PUT` no mesmo endereço, com `delete.products` **e** `domain_id` e `category_id` | sem `domain_id` é recusado; `DELETE` sem corpo também |
 | Ler | `GET` no mesmo endereço com `?main_domain_id=MLB-CARS_AND_VANS` | sem o parâmetro é recusado |
 | Calha (MLB-VEHICLE_DEFLECTORS) | **não mandar**: a categoria não aceita compatibilidade | 357 recusas |
