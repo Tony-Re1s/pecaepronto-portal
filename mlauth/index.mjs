@@ -169,7 +169,7 @@ async function gravarRaioX(j, d) {
   if ((j.referencia === 'visitas' || j.referencia === 'visitas_lote') && d && typeof d === 'object') {
     // O caminho com intervalo de datas responde uma lista ([{item_id, total_visits}]); o antigo respondia um mapa
     // ({MLB123: 45}). Lê as duas formas para não depender do formato exato da resposta.
-    const pares = Array.isArray(d)
+    const pares = d.item_id ? [[d.item_id, d.total_visits]] : Array.isArray(d)
       ? d.map((x) => [x && (x.item_id || x.id), x && (x.total_visits ?? x.total ?? x.visits)])
       : Object.entries(d).map(([id, v]) => [id, v && typeof v === 'object' ? (v.total_visits ?? v.total ?? v.visits) : v]);
     for (const [id, v] of pares) if (/^MLB\d+$/.test(String(id || '')) && Number.isFinite(Number(v)))
@@ -506,7 +506,7 @@ async function posSync(j, d) {
   return '';
 }
 // Rotina diária das lojas rápidas (madrugada, 03:30 a 08:00, horário de São Paulo, uma vez por dia): relê todos os anúncios (rede de segurança para aviso perdido),
-// visitas dos anúncios ativos (de 20 em 20) e visitas da loja de 7 e 30 dias. Tudo só leitura, pela fila, e gravado no banco.
+// e visitas da loja de 7 e 30 dias. Tudo só leitura, pela fila, e gravado no banco.
 async function rotinaDiaria(ml) {
   const sp = new Date(Date.now() - 3 * 3600e3), min = sp.getUTCHours() * 60 + sp.getUTCMinutes(), hoje = sp.toISOString().slice(0, 10);
   if (min < 3 * 60 + 30 || min >= 8 * 60) return;
@@ -515,12 +515,8 @@ async function rotinaDiaria(ml) {
   await sql`insert into app_config(chave, valor) values (${chave}, ${hoje}) on conflict (chave) do update set valor=excluded.valor`;
   const todos = (await sql`select id from ml_itens where ml_user_id=${ml} and status in ('active','paused') order by sincronizado_em nulls first, id`).map((x) => x.id);
   for (let i = 0; i < todos.length; i += 20) await enfileirar('sync_itens_det', ml, '/items/bulk?ids=' + todos.slice(i, i + 20).join(',') + '&attributes=' + ITEM_ATTR_BULK);
-  const ativos = (await sql`select id from ml_itens where ml_user_id=${ml} and status='active' order by (dados->'raiox'->>'visitas_em') nulls first, id`).map((x) => x.id);
-  // /visits/items?ids= passou a aceitar 1 item por chamada ("maximum amount of items to query is 1", 400), o que
-  // derrubava as 73 chamadas da rotina. O caminho com intervalo de datas aceita vários: visitas dos últimos 30 dias.
-  const ate = new Date(), de = new Date(Date.now() - 30 * 864e5);
-  const janela = `date_from=${de.toISOString().slice(0, 19)}.000-00:00&date_to=${ate.toISOString().slice(0, 19)}.000-00:00`;
-  for (let i = 0; i < ativos.length; i += 20) await enfileirar('consulta', ml, '/items/visits?ids=' + ativos.slice(i, i + 20).join(',') + '&' + janela, 'visitas_lote');
+  // Visitas por anúncio saíram da rotina: o Mercado Livre só aceita 1 anúncio por chamada e a data sem hora; em lote
+  // de 20 eram centenas de chamadas com erro 400 por dia. Ficam as visitas da loja (2 chamadas) e a consulta sob demanda.
   for (const dias of [7, 30]) await enfileirar('consulta', ml, `/users/${ml}/items_visits/time_window?last=${dias}&unit=day`, 'visitas_loja');
 }
 // Notificações recebidas viram GETs na fila (só lojas liberadas para sincronizar) + rotina periódica.
