@@ -1461,9 +1461,10 @@ async function planoProdutosDosAnuncios(uid, loja, donoLoja) {
   }
   return { skus: anuncios.length, anuncios_casam: anunciosCasam, anuncios_novos: anunciosNovos, vinculos, copiar: [...copiar.values()], novos: [...novos.values()] };
 }
+const MEDIDAS_EMBALAGEM = ['SELLER_PACKAGE_HEIGHT', 'SELLER_PACKAGE_WIDTH', 'SELLER_PACKAGE_LENGTH', 'SELLER_PACKAGE_WEIGHT'];
 // monta, para cada anúncio da origem criado pelo portal, o rascunho completo: corpo do anúncio e o que vai depois dele
 async function montarClones(origem, ids) {
-  const itens = await q(`select id, titulo, sku, preco, estoque, tipo_anuncio, frete_gratis from ml_itens where ml_user_id=$1 and id = any($2::text[]) and status in ('active','paused')`, [origem, ids]);
+  const itens = await q(`select id, titulo, sku, preco, estoque, tipo_anuncio, frete_gratis, dados->'attributes' ficha from ml_itens where ml_user_id=$1 and id = any($2::text[]) and status in ('active','paused')`, [origem, ids]);
   if (!itens.length) return [];
   const skus = [...new Set(itens.map((i) => i.sku).filter(Boolean))];
   const criacao = new Map();
@@ -1503,6 +1504,10 @@ async function montarClones(origem, ids) {
     if (i.tipo_anuncio) corpo.listing_type_id = i.tipo_anuncio; else if (!corpo.listing_type_id) corpo.listing_type_id = 'gold_pro';
     if (i.frete_gratis != null && corpo.shipping) corpo.shipping.free_shipping = !!i.frete_gratis;
     corpo.attributes = (corpo.attributes || []).filter((a) => a.id !== 'SELLER_SKU'); corpo.attributes.push({ id: 'SELLER_SKU', value_name: sku.slice(0, 60) });
+    // medidas da embalagem: não estão no corpo da criação, só no anúncio lido depois; sem elas o ML recusa (400 item.attribute.missing.seller.package.dimensions)
+    for (const m of MEDIDAS_EMBALAGEM) { if (corpo.attributes.some((a) => a.id === m && a.value_name)) continue;
+      const v = ((Array.isArray(i.ficha) ? i.ficha : []).find((a) => a && a.id === m) || {}).v;
+      if (v) { corpo.attributes = corpo.attributes.filter((a) => a.id !== m); corpo.attributes.push({ id: m, value_name: String(v) }); } }
     if (!descricao) descricao = montarDescricao(corpo.family_name, ((corpo.attributes || []).find((a) => a.id === 'BRAND') || {}).value_name) || null;
     if (descricao) corpo.description = { plain_text: descricao.slice(0, 50000) }; else delete corpo.description;
     if (!Array.isArray(corpo.pictures) || !corpo.pictures.length) { saida.push({ item: i.id, erro: 'sem fotos' }); continue; }
@@ -4039,6 +4044,9 @@ Responda só com o texto da resposta.`;
     const loja = String(b.loja || '').replace(/\D/g, '');
     const ids = await idsNivel(u, 5);
     if (!loja || !ids.map(String).includes(loja)) return { erro: 'Escolha uma loja da qual você é dono ou sócio.' };
+    // loja no Lucro Presumido: o ML recusou o CSOSN e pediu regra tributária (400, código 10240). O Real tem o mesmo CRT 3 e segue a mesma trava
+    const [emp] = await q('select e.dados from lojas l join empresas e on e.id=l.empresa_id where l.ml_user_id=$1', [loja]);
+    if (emp && REGIMES[regimeDe(emp.dados)].crt === 3) return { erro: `A empresa desta loja está no ${REGIMES[regimeDe(emp.dados)].nome}. Nesse regime o Mercado Livre pede regra tributária no lugar do CSOSN, e o portal ainda não envia. Nada foi enviado.` };
     const ncmPadrao = String(b.ncm || '').replace(/\D/g, '').slice(0, 8);
     if (ncmPadrao && ncmPadrao.length !== 8) return { erro: 'NCM tem 8 dígitos.' };
     const csosn = String(b.csosn || '').replace(/\D/g, '').slice(0, 3);
