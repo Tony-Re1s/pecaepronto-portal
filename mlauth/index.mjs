@@ -259,7 +259,21 @@ async function gravarReclamacoes(ml, lista) {
   return rows.length;
 }
 
-// ===== Avisos no Telegram (mesmo bot central; cada chat recebe só a loja ligada a ele) =====
+// ===== Avisos no Telegram (mesmo bot central) =====
+// Quem recebe: a conversa ligada a um usuário do portal (bot_usuarios.usuario_id) recebe de todas as lojas em que ele é dono,
+// sócio ou gerente. Conversa sem usuário ligado continua recebendo só a loja dela (bot_usuarios.ml_user_id).
+// Cada pessoa liga e desliga os assuntos no próprio bot, com /avisos (bot_usuarios.avisos_off guarda os desligados).
+// Os assuntos são os mesmos da lista ASSUNTOS em bot/index.mjs.
+const ASSUNTO_DO_AVISO = { venda: 'vendas', pergunta: 'perguntas', reclamacao: 'reclamacoes', reclamacao_prazo: 'reclamacoes', anuncio: 'anuncios', margem: 'anuncios',
+  estoque_min: 'estoque', contas: 'financeiro', resumo: 'resumo' };
+async function chatsDoAviso(a) {
+  return sql`select b.chat_id, (select count(*)::int from acessos x where x.usuario_id=b.usuario_id and x.papel in ('dono','socio','gerente')) lojas,
+      (select l.apelido from lojas l where l.ml_user_id=${a.ml_user_id}::bigint) loja
+    from bot_usuarios b where b.ativo and not (${ASSUNTO_DO_AVISO[a.tipo] || 'sistema'}::text = any(b.avisos_off)) and (
+      (b.usuario_id is null and b.ml_user_id=${a.ml_user_id}::bigint)
+      or exists (select 1 from acessos ac join lojas l on l.ml_user_id=ac.ml_user_id where ac.usuario_id=b.usuario_id and ac.papel in ('dono','socio','gerente')
+        and (ac.ml_user_id=${a.ml_user_id}::bigint or (${a.tipo}::text='contas' and l.empresa_id=(select empresa_id from lojas where ml_user_id=${a.ml_user_id}::bigint)))))`;
+}
 const escH = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
 async function aviso(ml, tipo, chave, texto, botoes = null) {
@@ -272,11 +286,11 @@ async function enviarAvisos() {
   if (!token) return 0;
   let n = 0;
   for (const a of lista) {
-    const chats = await sql`select chat_id from bot_usuarios where ativo and ml_user_id=${a.ml_user_id}`;
-    let ok = !chats.length; // sem ninguém ligado à loja: descarta
+    const chats = await chatsDoAviso(a);
+    let ok = !chats.length; // ninguém para receber (ou todos desligaram o assunto): descarta
     for (const c of chats) {
       const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chat_id: c.chat_id, text: a.texto, parse_mode: 'HTML', disable_web_page_preview: true, ...(a.botoes ? { reply_markup: { inline_keyboard: a.botoes } } : {}) }) });
+        body: JSON.stringify({ chat_id: c.chat_id, text: (c.lojas > 1 && c.loja ? `🏬 <b>${escH(c.loja)}</b>\n` : '') + a.texto, parse_mode: 'HTML', disable_web_page_preview: true, ...(a.botoes ? { reply_markup: { inline_keyboard: a.botoes } } : {}) }) });
       if (r.ok) ok = true; else console.error('telegram', r.status);
     }
     if (ok) { await sql`update avisos set enviado_em=now() where id=${a.id}`; n++; } else await sql`update avisos set tentativas=tentativas+1 where id=${a.id}`;
@@ -327,10 +341,27 @@ async function avisosItens(ml, lista) {
   for (const it of lista) if (it && it.id && ['under_review', 'inactive'].includes(it.status))
     await aviso(ml, 'anuncio', `anuncio:${it.id}:${it.status}:${(it.sub_status || []).join(',')}`, `🚩 <b>Anúncio ${it.status === 'under_review' ? 'em revisão' : 'inativo'}</b>\n${escH(it.title)}\n${it.id}${(it.sub_status || []).length ? ' · ' + escH(it.sub_status.join(', ')) : ''}`);
 }
+// Contas a pagar: uma mensagem por empresa por dia, a partir das 8h, com o que vence em 7, 3 e 1 dia, o que vence hoje e o que já venceu.
+async function avisosContas(dia) {
+  const l = await sql`select f.empresa_id::text emp, (select min(l.ml_user_id)::text from lojas l where l.empresa_id=f.empresa_id and l.desconectada_em is null) ml,
+      f.descricao, f.valor::float valor, to_char(f.vencimento,'DD/MM') venc, (f.vencimento - ${dia}::date)::int dias
+    from fin_lancamentos f where f.tipo='pagar' and f.status='aberto' and not f.excluido
+      and (f.vencimento < ${dia}::date or (f.vencimento - ${dia}::date) in (0,1,3,7))
+      and not exists (select 1 from avisos a where a.chave='contas:' || f.empresa_id || ':' || ${dia}::text)
+    order by f.vencimento, f.id`;
+  const por = {}; for (const x of l) if (x.ml) (por[x.emp] = por[x.emp] || []).push(x);
+  for (const [emp, contas] of Object.entries(por)) {
+    const quando = (d) => (d < 0 ? `🔴 venceu há ${-d} dia${d < -1 ? 's' : ''}` : d === 0 ? '🟠 <b>vence hoje</b>' : d === 1 ? '🟡 vence amanhã' : `vence em ${d} dias`);
+    const linhas = contas.slice(0, 20).map((c) => `• ${escH(c.descricao)} — <b>${brl(c.valor)}</b>\n   ${c.venc}, ${quando(c.dias)}`);
+    await aviso(contas[0].ml, 'contas', `contas:${emp}:${dia}`, `📅 <b>Contas a pagar</b> — ${brl(contas.reduce((s, c) => s + c.valor, 0))}\n${linhas.join('\n')}`
+      + `${contas.length > 20 ? `\n… e mais ${contas.length - 20}` : ''}\n\nJá pagou? Dê baixa em Financeiro. Para ligar ou desligar avisos: /avisos`);
+  }
+}
 async function avisosRotina() {
   const lojas = await lojasSync();
   const agora = new Date(Date.now() - 3 * 3600e3); // horário de Brasília
   const dia = agora.toISOString().slice(0, 10), hora = agora.getUTCHours();
+  if (hora >= 8) { try { await avisosContas(dia); } catch (e) { console.error('avisos contas', e.message); } }
   for (const ml of lojas) {
     // erros da fila: no máximo um aviso por hora
     const [e] = await sql`select count(*)::int n from ml_jobs where ml_user_id=${ml} and status='erro' and concluido_em > now() - interval '1 hour'`;

@@ -399,15 +399,30 @@ async function iaTexto(prompt) {
     body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }) });
   const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || r.status); return (j.candidates?.[0]?.content?.parts || []).map((x) => x.text || '').join('');
 }
-// pergunta da loja ligada a este chat (ninguém mexe em pergunta de outra loja)
+// ---------- avisos: cada pessoa liga e desliga os assuntos ----------
+// Mesmos assuntos de ASSUNTO_DO_AVISO em mlauth/index.mjs, que é quem envia.
+const ASSUNTOS = { vendas: 'Vendas', perguntas: 'Perguntas', reclamacoes: 'Reclamações e devoluções', financeiro: 'Financeiro (contas a pagar)', anuncios: 'Anúncios e margem',
+  estoque: 'Estoque mínimo', resumo: 'Resumo do dia', sistema: 'Erros do sistema' };
+async function telaAvisos(chat) {
+  const [b] = await q(`select to_jsonb(b.avisos_off) avisos_off, (select string_agg(l.apelido, ', ' order by l.apelido) from lojas l where (b.usuario_id is null and l.ml_user_id=b.ml_user_id)
+      or exists (select 1 from acessos a where a.usuario_id=b.usuario_id and a.ml_user_id=l.ml_user_id and a.papel in ('dono','socio','gerente'))) lojas from bot_usuarios b where b.chat_id=$1`, [chat]);
+  const off = (b && b.avisos_off) || [];
+  return { text: `🔔 <b>Seus avisos</b>\nLojas: ${esc((b && b.lojas) || 'nenhuma ligada a você ainda')}\n\nToque para ligar ou desligar. Vale só para você e para todas as suas lojas.`, parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: Object.entries(ASSUNTOS).map(([k, t]) => [{ text: `${off.includes(k) ? '🔕' : '✅'} ${t}`, callback_data: 'av:' + k }]) } };
+}
+// pergunta de uma loja a que esta conversa tem acesso (ninguém mexe em pergunta de outra loja)
 async function perguntaDoChat(chat, id) {
-  const [g] = await q(`select g.*, i.titulo, i.preco, i.estoque, i.dados, l.dono_id, b.papel from ml_perguntas g join bot_usuarios b on b.ml_user_id=g.ml_user_id and b.chat_id=$1 and b.ativo
-      join lojas l on l.ml_user_id=g.ml_user_id left join ml_itens i on i.id=g.item_id where g.id=$2::bigint`, [chat, id]);
+  // com usuário do portal ligado à conversa, vale o papel dele naquela loja; sem usuário, a loja e o papel da própria conversa
+  const [g] = await q(`select g.*, i.titulo, i.preco, i.estoque, i.dados, l.dono_id, l.apelido, l.escrita_ativa, coalesce(a.papel, b.papel) papel from ml_perguntas g join bot_usuarios b on b.chat_id=$1 and b.ativo
+      left join acessos a on a.usuario_id=b.usuario_id and a.ml_user_id=g.ml_user_id
+      join lojas l on l.ml_user_id=g.ml_user_id left join ml_itens i on i.id=g.item_id
+      where g.id=$2::bigint and (a.papel in ('dono','socio','gerente') or (b.usuario_id is null and b.ml_user_id=g.ml_user_id))`, [chat, id]);
   return g;
 }
 async function responderPergunta(chat, g, texto) {
   if (!['admin', 'dono', 'socio', 'gerente'].includes(g.papel)) return enviar(chat, 'Seu acesso no bot não permite responder perguntas.');
   if (g.status !== 'UNANSWERED') return enviar(chat, `A pergunta #${g.id} já foi respondida.`);
+  if (!g.escrita_ativa) return enviar(chat, `A loja ${esc(g.apelido)} está com o envio ao Mercado Livre desligado no portal. Responda a pergunta #${g.id} direto no Mercado Livre.`);
   texto = String(texto || '').trim().slice(0, 2000);
   if (texto.length < 2) return enviar(chat, 'Resposta vazia.');
   const [j] = await q(`insert into ml_jobs(tipo, referencia, metodo, caminho, corpo, status, ml_user_id) values('responder',$1,'POST','/answers',$2::jsonb,'pendente',$3) returning id`,
@@ -418,8 +433,9 @@ async function responderPergunta(chat, g, texto) {
 async function sugerirPergunta(chat, g) {
   const modelos = await q(`select titulo, texto from respostas_modelo where dono_id=$1 and ativo order by id limit 30`, [g.dono_id]);
   const attrs = ((g.dados && g.dados.attributes) || []).filter((a) => a.v).slice(0, 40).map((a) => a.id + ': ' + a.v).join('; ');
-  const prompt = `Você responde perguntas de compradores no Mercado Livre para a loja Peça & Pronto (autopeças, borrachas de porta).
-Regras: português do Brasil, cordial e curto (até 350 caracteres), sem e-mail, telefone, link ou pedido para comprar fora do ML. Não invente: se a informação não estiver no anúncio, diga que vai confirmar ou peça o ano/modelo/versão do carro. Termine com "Equipe Peça & Pronto".
+  const loja = /^PECAEPRONTO/i.test(g.apelido || '') ? 'Peça & Pronto' : g.apelido || 'da loja';
+  const prompt = `Você responde perguntas de compradores no Mercado Livre para a loja ${loja} (autopeças).
+Regras: português do Brasil, cordial e curto (até 350 caracteres), sem e-mail, telefone, link ou pedido para comprar fora do ML. Não invente: se a informação não estiver no anúncio, diga que vai confirmar ou peça o ano/modelo/versão do carro. Termine com "Equipe ${loja}".
 Anúncio: ${g.titulo || g.item_id}. Preço: R$ ${g.preco ?? '?'}. Estoque: ${g.estoque ?? '?'}. Ficha técnica: ${attrs || '—'}.
 ${modelos.length ? 'Respostas-modelo da loja (use quando servirem):\n' + modelos.map((m) => '- ' + m.titulo + ': ' + m.texto).join('\n') : ''}
 Pergunta do comprador: "${String(g.texto || '').slice(0, 1000)}"
@@ -436,6 +452,13 @@ async function tratarUpdate(u) {
     const autorizado = (await q('select 1 from bot_usuarios where chat_id=$1 and ativo', [chat])).length;
     if (!autorizado) return tg('answerCallbackQuery', { callback_query_id: cq.id });
     const [acao, id] = cq.data.split(':');
+    if (acao === 'av') {
+      if (!ASSUNTOS[id]) return tg('answerCallbackQuery', { callback_query_id: cq.id });
+      const [r] = await q(`update bot_usuarios set avisos_off = case when $2::text = any(avisos_off) then array_remove(avisos_off, $2::text) else array_append(avisos_off, $2::text) end
+          where chat_id=$1 returning $2::text = any(avisos_off) desligado`, [chat, id]);
+      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: `${ASSUNTOS[id]}: ${r && r.desligado ? 'desligado 🔕' : 'ligado ✅'}` });
+      return tg('editMessageText', { chat_id: chat, message_id: cq.message.message_id, ...(await telaAvisos(chat)) });
+    }
     if (acao === 'ok') {
       await q(`update etiquetas set status='confirmada' where id=$1 and chat_id=$2`, [id, chat]);
       await tg('editMessageReplyMarkup', { chat_id: chat, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } });
@@ -494,6 +517,7 @@ async function tratarUpdate(u) {
     return aplicarCorrecao(chat, id, fala, 'áudio');
   }
   if (refEt && texto) return aplicarCorrecao(chat, refEt[1], texto, 'texto');
+  if (/^\/avisos\b/.test(texto)) return tg('sendMessage', { chat_id: chat, ...(await telaAvisos(chat)) });
   if (texto.startsWith('/reprocessar')) {
     // liberado para qualquer usuário ativo do bot (pedido do Tony, 07/12/2026)
     const ok = (await q(`select 1 from bot_usuarios where chat_id=$1 and ativo`, [chat])).length;
@@ -506,7 +530,7 @@ async function tratarUpdate(u) {
       count(*) filter (where status in ('corrigir','erro')) prob, count(distinct codigo) filter (where status in ('confirmada','corrigida')) codigos from etiquetas`);
     return enviar(chat, `<b>Resumo das etiquetas</b>\nGravadas: ${r.ok} (${r.codigos} códigos diferentes)\nAguardando confirmação: ${r.pend}\nCom problema: ${r.prob}`);
   }
-  return enviar(chat, 'Manda a foto da etiqueta 📷 (ou /resumo, ou /reprocessar para ler de novo as que deram erro).');
+  return enviar(chat, 'Manda a foto da etiqueta 📷 (ou /resumo, ou /reprocessar para ler de novo as que deram erro). Para escolher os avisos que você recebe: /avisos');
 }
 
 // Quem põe chamada na fila do Mercado Livre acorda o motor da fila (função mlauth) logo depois de responder.
