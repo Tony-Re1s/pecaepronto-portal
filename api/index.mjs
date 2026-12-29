@@ -920,10 +920,16 @@ async function custoPorSku(lista, detalhe = false) {
 const TABELA_FRETE_PESO = [[0, 14], [0.3, 15], [0.5, 16.5], [1, 19.45], [1.5, 21], [2, 23], [3, 26], [4, 29], [5, 41], [6, 44], [8, 48], [10, 55], [15, 65], [20, 80]];
 async function regrasPreco() {
   const n = async (k, d) => { const t = String((await cfg(k)) ?? '').trim().replace(',', '.'); const v = Number(t); return t !== '' && Number.isFinite(v) ? v : d; };
-  return { premium_pct: await n('preco_tarifa_premium_pct', 17), classico_pct: await n('preco_tarifa_classico_pct', 12), frete_ate_79: await n('preco_frete_ate_79', 14.75),
+  // embalagem de uma loja só: preco_embalagem_<id da loja>. Loja sem valor próprio usa o preco_embalagem geral
+  const embalagem_loja = {};
+  for (const x of await q(`select chave, valor from app_config where chave ~ '^preco_embalagem_[0-9]+$'`)) {
+    const t = String(x.valor ?? '').trim().replace(',', '.'), v = Number(t); if (t !== '' && Number.isFinite(v) && v >= 0) embalagem_loja[x.chave.slice(16)] = v; }
+  return { embalagem_loja, premium_pct: await n('preco_tarifa_premium_pct', 17), classico_pct: await n('preco_tarifa_classico_pct', 12), frete_ate_79: await n('preco_frete_ate_79', 14.75),
     adicional_200: await n('preco_frete_adicional_200', 6), embalagem: await n('preco_embalagem', 0.6), tabela_peso: TABELA_FRETE_PESO,
     limite_frete_gratis: await n('preco_limite_frete_gratis', 79) };
 }
+// as regras de preço com a embalagem da loja do anúncio
+const regrasDaLoja = ({ embalagem_loja, ...R }, loja) => ({ ...R, embalagem: embalagem_loja?.[String(loja)] ?? R.embalagem });
 function decomporPreco(preco, tipo, info, R) {
   const r2 = (x) => Math.round(x * 100) / 100;
   preco = Number(preco || 0);
@@ -3326,9 +3332,9 @@ Responda só com o texto da resposta.`;
     const vd = await q(`select x->>'id' item, sum(coalesce((x->>'qtd')::int, 1))::int qtd from ml_pedidos p, jsonb_array_elements(p.itens) x
         where p.ml_user_id = any($1::bigint[]) and p.status<>'cancelled' and p.criado > now() - interval '90 days' group by 1`, [ids]);
     const vendas90 = Object.fromEntries(vd.map((v) => [v.item, v.qtd]));
-    return { regras: R, itens: itens.map((i) => { const base = info[i.dono_id + '|' + limpaSku(i.sku)], f = freteReal[i.id];
+    return { regras: regrasDaLoja(R, ids.length === 1 ? ids[0] : null), itens: itens.map((i) => { const base = info[i.dono_id + '|' + limpaSku(i.sku)], f = freteReal[i.id];
       const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
-      return { ...i, dono_id: undefined, vendas90: vendas90[i.id] || 0, ...decomporPreco(i.preco, i.tipo_anuncio, inf, R) }; }) };
+      return { ...i, dono_id: undefined, vendas90: vendas90[i.id] || 0, ...decomporPreco(i.preco, i.tipo_anuncio, inf, regrasDaLoja(R, i.loja)) }; }) };
   },
   async 'GET /api/sync'(u) {
     const ids = await idsNivel(u, 1);
@@ -3397,7 +3403,7 @@ Responda só com o texto da resposta.`;
       const im = await q(`select i.id, i.ml_user_id, i.preco, i.titulo, i.sku, i.tipo_anuncio, l.dono_id
           from ml_itens i join lojas l on l.ml_user_id=i.ml_user_id where i.id = any($1::text[]) and i.ml_user_id = any($2::bigint[])`, [alvo, ids]);
       if (!im.length) return { erro: 'Escolha os anúncios.' };
-      const R = await regrasPreco();
+      const Rg = await regrasPreco();
       const info = await custoPorSku(im.map((i) => ({ dono_id: i.dono_id, itens: [{ sku: i.sku }] })), true);
       const fr = await q(`select x->>'id' item, round(avg(p.frete_vendedor),2) m, count(*)::int n from ml_pedidos p, jsonb_array_elements(p.itens) x
           where p.ml_user_id = any($1::bigint[]) and p.status<>'cancelled' and p.frete_vendedor is not null and p.criado > now() - interval '120 days' group by 1`, [ids]);
@@ -3405,6 +3411,7 @@ Responda só com o texto da resposta.`;
       const linhas = im.map((i) => {
         const base = info[i.dono_id + '|' + limpaSku(i.sku)], f = freteReal[i.id];
         const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
+        const R = regrasDaLoja(Rg, i.ml_user_id);
         const antes = decomporPreco(i.preco, i.tipo_anuncio, inf, R);
         const novo = precoParaMargem(i.tipo_anuncio, inf, R, v, Number(i.preco));
         const linha = { id: i.id, titulo: i.titulo, loja: String(i.ml_user_id), tipo: i.tipo_anuncio, custo: inf ? inf.custo : null,
@@ -3466,7 +3473,7 @@ Responda só com o texto da resposta.`;
         if (pisoMargem !== null) {
           const base = infoP[i.dono_id + '|' + limpaSku(i.sku)], f = freteP[i.id];
           const inf = f ? { ...(base || { custo: null, codigo: null, peso: null }), frete_real: Number(f.m), frete_n: f.n } : base;
-          const d = decomporPreco(corpo.price, i.tipo_anuncio, inf, Rp);
+          const d = decomporPreco(corpo.price, i.tipo_anuncio, inf, regrasDaLoja(Rp, i.ml_user_id));
           if (d.margem_pct == null) { recusados.push({ id: i.id, titulo: i.titulo, erro: 'sem custo ou peso para conferir a margem mínima' }); continue; }
           if (d.margem_pct < pisoMargem) { recusados.push({ id: i.id, titulo: i.titulo, erro: `ficaria em ${d.margem_pct}%, abaixo da margem mínima de ${pisoMargem}%` }); continue; }
         }
