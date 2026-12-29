@@ -183,13 +183,17 @@ function graficosPainel(an, ads) {
 const TIPO_AN = { gold_pro: 'Premium', gold_special: 'Clássico', free: 'Grátis' };
 // pedido que o Mercado Livre cancelou por falta de pagamento (comprador desistiu ou o pagamento não passou) não é venda cancelada
 const naoPago = (p) => p.status === 'cancelled' && (p.tags || []).includes('not_paid');
+// O ML só muda para "shipped" quando o pacote sai do centro de distribuição. Nestas subsituações ele já está com o Mercado
+// Livre, mesmo com o envio ainda em ready_to_ship: para a loja, já foi despachado.
+const COM_O_ML = { dropped_off: 'entregue na agência', picked_up: 'coletado pelo Mercado Livre', in_hub: 'no centro de distribuição', in_packing_list: 'separado para seguir viagem', in_transit: 'em trânsito' };
+const jaComML = (p) => { const e = (p.dados || {}).envio || {}; return (e.status || p.envio_status) === 'ready_to_ship' && p.envio_status === 'ready_to_ship' ? COM_O_ML[e.substatus] || null : null; };
 function faseEnvio(p) {
   if (p.status === 'cancelled') return naoPago(p) ? 'não pago' : 'cancelada';
   const op = (p.dados || {}).operacao || {};
   if (op.entregue_em) return 'entregue'; // confirmado pelo vendedor no portal (retirada)
   if (p.envio_status === 'delivered' || (p.tags || []).includes('delivered')) return 'entregue';
   if ((p.tags || []).includes('no_shipping') && op.separado_em && p.status === 'paid') return 'pronto para retirada';
-  if (p.envio_status === 'shipped') return 'enviada';
+  if (p.envio_status === 'shipped' || jaComML(p)) return 'enviada';
   if (p.envio_status === 'not_delivered') return 'não entregue';
   if (p.envio_status === 'ready_to_ship' || p.envio_status === 'pending' || p.envio_status === 'handling') return 'a enviar';
   if (p.status === 'paid') return 'em andamento'; // pago e ainda não entregue (o portal não acompanha cada envio)
@@ -436,6 +440,7 @@ const TELAS = {
     const conta = (g) => peds.filter((p) => doGrupo(p) === g).length;
     const lista = f.fase ? peds.filter((p) => doGrupo(p) === f.fase) : peds;
     const onde = (p) => { if (p.fase === 'entregue') return 'entregue ao comprador';
+      if (jaComML(p)) return `já com o Mercado Livre — ${jaComML(p)}${p.rastreio ? `<br>rastreio ${esc(p.rastreio)}` : ''}`;
       if (p.fase === 'enviada') return p.rastreio ? `rastreio ${esc(p.rastreio)}` : 'a caminho do comprador';
       if (p.fase === 'cancelada') return 'pedido cancelado';
       if (p.fase === 'não entregue') return 'não entregue — ver devoluções';
@@ -1200,8 +1205,8 @@ const TELAS = {
     const ve = f.fase === 'pendente' ? pend : f.fase === 'entregue' ? entregues : f.fase === 'cancelada' ? canc : peds;
     const b = f.busca.toLowerCase().trim(), lista = (b ? ve.filter((p) => p.busca.includes(b)) : ve).sort((x, y) => (x.prazo ? x.prazo.getTime() : 9e15) - (y.prazo ? y.prazo.getTime() : 9e15));
     const MODO = { 'xd_drop_off': 'Agência (Mercado Envios)', 'drop_off': 'Correios / agência', 'cross_docking': 'Coleta', 'self_service': 'Flex', 'fulfillment': 'Full', 'custom': 'Envio próprio', 'not_specified': 'a combinar' };
-    const SUB = { buffered: 'aguardando liberação do ML', ready_to_print: 'etiqueta pronta para imprimir', printed: 'etiqueta impressa', waiting_for_withdrawal: 'aguardando retirada na agência', in_hub: 'no centro de distribuição', out_for_delivery: 'saiu para entrega', soon_deliver: 'entrega em breve', delayed: 'atrasado no transporte' };
-    const prazoTxt = (p) => { if (p.e.enviado_em) return `<span class="pill ok">despachado</span><br><small>${new Date(p.e.enviado_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</small>`; if (!p.prazo) return '<small>sem dado</small>'; const h = p.horas; const c = h < 0 ? 'erro' : h < 24 ? 'alerta' : 'ok'; const t = h < 0 ? `atrasado ${Math.ceil(-h / 24)} dia(s)` : h < 24 ? `vence em ${Math.max(1, Math.round(h))} h` : `em ${Math.floor(h / 24)} dia(s)`; return `<span class="pill ${c}">${t}</span><br><small>${p.prazo.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</small>`; };
+    const SUB = { buffered: 'aguardando liberação do ML', ready_to_print: 'etiqueta pronta para imprimir', printed: 'etiqueta impressa', waiting_for_withdrawal: 'aguardando retirada na agência', ...COM_O_ML, out_for_delivery: 'saiu para entrega', soon_deliver: 'entrega em breve', delayed: 'atrasado no transporte' };
+    const prazoTxt = (p) => { if (p.e.enviado_em) return `<span class="pill ok">despachado</span><br><small>${new Date(p.e.enviado_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</small>`; if (jaComML(p)) return '<span class="pill ok">despachado</span><br><small>já com o Mercado Livre</small>'; if (!p.prazo) return '<small>sem dado</small>'; const h = p.horas; const c = h < 0 ? 'erro' : h < 24 ? 'alerta' : 'ok'; const t = h < 0 ? `atrasado ${Math.ceil(-h / 24)} dia(s)` : h < 24 ? `vence em ${Math.max(1, Math.round(h))} h` : `em ${Math.floor(h / 24)} dia(s)`; return `<span class="pill ${c}">${t}</span><br><small>${p.prazo.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</small>`; };
     const comPrazo = pend.filter((p) => p.prazo && !p.e.enviado_em), atras = comPrazo.filter((p) => p.horas < 0).length, hoje = comPrazo.filter((p) => p.horas >= 0 && p.horas < 24).length;
     const semEtq = pend.filter((p) => p.etiqueta === 'não impressa').length;
     const modos = Object.entries(pend.reduce((m, p) => { const k = MODO[p.e.modo] || p.e.modo || 'sem dado'; m[k] = (m[k] || 0) + 1; return m; }, {})).map(([t, v], i) => ({ t, v, c: t === 'sem dado' ? '#CBD5E1' : ['#4F46E5', '#0EA5E9', '#F59E0B', '#16A34A', '#7C3AED'][i % 5] }));
