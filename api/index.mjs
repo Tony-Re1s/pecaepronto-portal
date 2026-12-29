@@ -324,6 +324,70 @@ function soap(url, xml, cred, action) {
     r.on('timeout', () => r.destroy(new Error('timeout'))); r.on('error', falha); r.end(xml);
   });
 }
+// Há site da SEFAZ que não manda o certificado intermediário: a conexão cai em UNABLE_TO_GET_ISSUER_CERT_LOCALLY.
+// Aqui o portal lê o certificado do site (sem enviar nada), busca quem o emitiu no endereço que o próprio certificado informa e só
+// aceita se a corrente de assinaturas terminar numa raiz em que já confiamos. A verificação da conexão continua ligada.
+const ERROS_CADEIA = ['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN'];
+const nomeCert = (dn) => (String(dn).split('\n').find((l) => l.startsWith('CN=')) || String(dn).split('\n').pop()).replace(/^CN=/, '').slice(0, 80);
+// aceita DER, PEM ou pacote PKCS#7 (.p7b), comum na ICP-Brasil
+function certsDoArquivo(buf) {
+  const pems = buf.toString('latin1').match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
+  if (pems) return pems.map((p) => new crypto.X509Certificate(p));
+  const p7 = buf.toString('latin1').match(/-----BEGIN PKCS7-----([\s\S]+?)-----END PKCS7-----/);
+  if (p7) buf = Buffer.from(p7[1], 'base64');
+  const out = [];
+  for (let i = 0; i + 4 < buf.length; i++) {
+    if (buf[i] !== 0x30 || buf[i + 1] !== 0x82) continue;
+    const fim = i + 4 + buf.readUInt16BE(i + 2); if (fim > buf.length) continue;
+    try { out.push(new crypto.X509Certificate(buf.subarray(i, fim))); i = fim - 1; } catch { /* não é certificado: segue procurando */ }
+  }
+  return out;
+}
+const lerCertsDoSite = (host) => new Promise((ok, falha) => {
+  const so = tls.connect({ host, port: 443, servername: host, rejectUnauthorized: false, timeout: 15000 }, () => {
+    const out = [], vistos = new Set(); let c = so.getPeerCertificate(true);
+    while (c && c.raw && !vistos.has(c.fingerprint256)) { vistos.add(c.fingerprint256); out.push(new crypto.X509Certificate(c.raw)); c = c.issuerCertificate; }
+    so.destroy(); ok(out);
+  });
+  so.on('error', falha); so.on('timeout', () => so.destroy(new Error('timeout')));
+});
+async function baixarEmissor(cert) {
+  const url = (String(cert.infoAccess || '').match(/CA Issuers - URI:"?(https?:\/\/[^\s"]+)/) || [])[1];
+  if (!url) return [];
+  const h = new URL(url).hostname; // o endereço vem de um certificado ainda não conferido: só nome público
+  if (!/\.[a-z]{2,}$/i.test(h) || /\.(local|internal|localhost)$/i.test(h)) return [];
+  const r = await fetch(url, { signal: AbortSignal.timeout(10000), redirect: 'error' });
+  if (!r.ok || Number(r.headers.get('content-length') || 0) > 200000) return [];
+  const b = Buffer.from(await r.arrayBuffer());
+  return b.length > 200000 ? [] : certsDoArquivo(b);
+}
+async function completarCadeia(host, raizes) {
+  const confia = raizes.map((p) => { try { return new crypto.X509Certificate(p); } catch { return null; } }).filter(Boolean);
+  const emitiu = (pai, filho) => { try { return pai.ca && new Date(pai.validTo) > new Date() && filho.checkIssued(pai) && filho.verify(pai.publicKey); } catch { return false; } };
+  const doSite = await lerCertsDoSite(host), extra = [];
+  let c = doSite[0];
+  for (let n = 0; c && n < 5; n++) {
+    if (confia.some((r) => emitiu(r, c))) return { ok: true, extra };
+    const pai = doSite.find((p) => p !== c && emitiu(p, c)) || (await baixarEmissor(c).catch(() => [])).find((p) => p.fingerprint256 !== c.fingerprint256 && emitiu(p, c));
+    if (!pai) break;
+    extra.push(pai.toString()); c = pai;
+  }
+  return { ok: false, emissor: c ? nomeCert(c.issuer) : 'não identificado' };
+}
+// Igual ao soap(), mas completa a cadeia do site e tenta mais uma vez quando a conexão cai por falta do emissor. Nessa queda
+// nada foi enviado ainda (o erro é da abertura da conexão), então repetir não duplica o evento.
+const cadeiasExtras = new Map();
+async function soapCadeia(url, xml, cred, action) {
+  const host = new URL(url).host, base = cred.ca || [...tls.rootCertificates];
+  const com = (extra) => soap(url, xml, { ...cred, ca: [...base, ...extra] }, action);
+  try { return await com(cadeiasExtras.get(host) || []); } catch (err) {
+    if (!ERROS_CADEIA.includes(err.code)) throw err;
+    const r = await completarCadeia(host, base).catch((e) => ({ ok: false, emissor: 'não deu para ler (' + String(e.code || e.message).slice(0, 40) + ')' }));
+    if (!r.ok) throw new Error('o portal não reconhece o certificado do site. Emissor: ' + r.emissor);
+    cadeiasExtras.set(host, r.extra);
+    return com(r.extra);
+  }
+}
 // Empresa que a pessoa pode EDITAR: a que ela criou, ou a vinculada a uma loja em que ela é dona ou sócia.
 async function empresaDo(uid, id) {
   if (!/^\d{1,18}$/.test(String(id || ''))) return null;
@@ -2068,7 +2132,7 @@ const ROTAS = {
     const evento = `<evento xmlns="${NS}" versao="1.00">${assinarBloco('infEvento', id, corpo, cred.key, cred.cert)}</evento>`;
     const env = `<envEvento xmlns="${NS}" versao="1.00"><idLote>${String(Date.now()).slice(-15)}</idLote>${evento}</envEvento>`;
     try {
-      const r = await soap(AN_EVENTO_URL, envelope('NFeRecepcaoEvento4', env), cred, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEvento');
+      const r = await soapCadeia(AN_EVENTO_URL, envelope('NFeRecepcaoEvento4', env), cred, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEvento');
       const ret = (r.corpo.match(/<retEvento[\s\S]*?<\/retEvento>/) || [r.corpo])[0];
       const cStat = tagXml(ret, 'cStat'), xMotivo = tagXml(ret, 'xMotivo');
       if (!['135', '136', '573'].includes(cStat)) return { erro: `SEFAZ: ${cStat} — ${xMotivo}` };
@@ -2077,7 +2141,7 @@ const ROTAS = {
       let xml = null;
       if (['ciencia', 'confirmacao'].includes(b.tipo)) { await new Promise((ok) => setTimeout(ok, 2500)); xml = await dfeBaixarChave(d.empresa_id, d.chave, cred).catch(() => null); }
       return { ok: true, cStat, xMotivo, xml_baixado: !!xml?.ok, aviso: xml && !xml.ok ? xml.erro : null };
-    } catch (err) { return { erro: 'Sem resposta da SEFAZ: ' + String(err.code || err.message).slice(0, 120) }; }
+    } catch (err) { return { erro: 'Sem resposta da SEFAZ: ' + String(err.code || err.message).slice(0, 220) }; }
   },
   async 'POST /api/dfe/baixar'(u, url, req) {
     const b = await req.json();
