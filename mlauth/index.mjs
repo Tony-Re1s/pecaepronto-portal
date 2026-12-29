@@ -615,7 +615,11 @@ async function complementosDoClone(j, novo) {
   }
   if (c.fiscal && typeof c.fiscal === 'object' && j.referencia) {
     const [ja] = await q(`select 1 from ml_jobs where tipo='fiscal_ml' and ml_user_id=$1 and referencia=$2 and status in ('ok','pendente','executando') limit 1`, [String(j.ml_user_id), j.referencia]);
-    if (!ja) { await por('fiscal_ml', j.referencia, '/items/fiscal_information', { ...c.fiscal, sku: j.referencia }); feito.push('fiscal'); }
+    // loja no Lucro Presumido: o ML recusou o CSOSN e pediu regra tributária (400, código 10240). O Real tem o mesmo CRT 3 e segue a mesma trava
+    const [normal] = await q(`select 1 from lojas l join empresas e on e.id=l.empresa_id where l.ml_user_id=$1::bigint
+        and (e.dados->>'regime' in ('presumido','real') or (coalesce(e.dados->>'regime','')='' and e.dados->>'crt'='3')) limit 1`, [String(j.ml_user_id)]);
+    if (normal && c.fiscal.tax_information && c.fiscal.tax_information.csosn) feito.push('fiscal não enviado (loja fora do Simples: o ML pede regra tributária)');
+    else if (!ja) { await por('fiscal_ml', j.referencia, '/items/fiscal_information', { ...c.fiscal, sku: j.referencia }); feito.push('fiscal'); }
   }
   return 'clone: na fila ' + (feito.join(', ') || 'nada');
 }
