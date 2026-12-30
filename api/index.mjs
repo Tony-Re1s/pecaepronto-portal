@@ -654,7 +654,11 @@ async function dfeAuto() {
   const emps = await q(`select distinct e.id::text id from empresas e join certificados c on c.empresa_id=e.id and c.ativo and c.chave_cifrada is not null
       left join dfe_estado s on s.empresa_id=e.id where coalesce(e.dados->>'tipo','cnpj') <> 'cpf' and (s.prox_consulta is null or s.prox_consulta <= now())`);
   const res = [];
-  for (const e of emps.slice(0, 5)) res.push({ empresa: e.id, ...(await dfeConsultar(e.id)) });
+  for (const e of emps.slice(0, 5)) {
+    res.push({ empresa: e.id, ...(await dfeConsultar(e.id)) });
+    // a nota de compra vira conta a pagar aqui também, sem depender de alguém abrir o Financeiro: o lembrete do Telegram precisa dela
+    await finSincronizar(e.id).catch((err) => console.error('fin sync', err.message));
+  }
   return { ok: true, res: res.map((r) => ({ empresa: r.empresa, novos: r.novos, cStat: r.cStat })) };
 }
 // ---------- NF-e: motor de emissão (venda, devolução e avulsa), séries, cancelamento e inutilização ----------
