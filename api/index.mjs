@@ -1532,6 +1532,43 @@ async function planoProdutosDosAnuncios(uid, loja, donoLoja) {
   return { skus: anuncios.length, anuncios_casam: anunciosCasam, anuncios_novos: anunciosNovos, vinculos, copiar: [...copiar.values()], novos: [...novos.values()] };
 }
 const MEDIDAS_EMBALAGEM = ['SELLER_PACKAGE_HEIGHT', 'SELLER_PACKAGE_WIDTH', 'SELLER_PACKAGE_LENGTH', 'SELLER_PACKAGE_WEIGHT'];
+// ---------- fotos do clone: confere se cada arquivo ainda existe ----------
+// O rascunho leva o endereço da foto, não a foto. Se o arquivo saiu do repositório de imagens, o ML cria o anúncio sem ela e não dá erro.
+// Foi o que deixou 217 anúncios da UNI PLACE sem capa em 29/12/2026.
+const REPO_IMAGENS = 'https://raw.githubusercontent.com/Tony-Re1s/pecaepronto-imagens/';
+// última versão do repositório antes de as capas sem número de portas saírem de capas/ (09/12/2026); anúncios antigos ainda apontam para elas
+const IMAGENS_ANTES_0912 = '0409369d03e1494029b2d0122778878ce280f60c';
+const fotosVistas = new Map(); // endereço -> { existe, em }; evita repetir a conferência entre o resumo e a gravação
+async function fotoExiste(url) {
+  const v = fotosVistas.get(url);
+  if (v && Date.now() - v.em < 10 * 60e3) return v.existe;
+  let r;
+  try { r = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) }); } catch { return true; } // sem resposta não é prova de que sumiu
+  const existe = r.status !== 404 && r.status !== 410;
+  if (r.ok || !existe) { if (fotosVistas.size > 5000) fotosVistas.clear(); fotosVistas.set(url, { existe, em: Date.now() }); }
+  return existe;
+}
+// troca a foto que saiu de main pela versão antiga do mesmo arquivo; sem nenhuma das duas, o anúncio não é clonado e o motivo aparece no resumo
+async function conferirFotos(montados) {
+  const fontes = [...new Set(montados.filter((m) => !m.erro).flatMap((m) => m.corpo.pictures.map((f) => f && f.source)).filter((x) => /^https?:\/\//.test(x || '')))];
+  const vale = new Map();
+  let prox = 0;
+  await Promise.all(Array.from({ length: 15 }, async () => {
+    while (prox < fontes.length) {
+      const url = fontes[prox++];
+      if (await fotoExiste(url)) { vale.set(url, url); continue; }
+      const antiga = url.startsWith(REPO_IMAGENS + 'main/') ? url.replace(REPO_IMAGENS + 'main/', REPO_IMAGENS + IMAGENS_ANTES_0912 + '/') : null;
+      vale.set(url, antiga && await fotoExiste(antiga) ? antiga : null);
+    }
+  }));
+  return montados.map((m) => {
+    if (m.erro) return m;
+    const sumiu = m.corpo.pictures.find((f) => f && f.source && vale.get(f.source) === null);
+    if (sumiu) return { item: m.item, erro: 'foto não encontrada: ' + decodeURIComponent(String(sumiu.source).split('/').pop()).slice(0, 80) };
+    m.corpo.pictures = m.corpo.pictures.map((f) => (f && f.source && vale.get(f.source) ? { ...f, source: vale.get(f.source) } : f));
+    return m;
+  });
+}
 // monta, para cada anúncio da origem criado pelo portal, o rascunho completo: corpo do anúncio e o que vai depois dele
 async function montarClones(origem, ids) {
   const itens = await q(`select id, titulo, sku, preco, estoque, tipo_anuncio, frete_gratis, dados->'attributes' ficha from ml_itens where ml_user_id=$1 and id = any($2::text[]) and status in ('active','paused')`, [origem, ids]);
@@ -1583,7 +1620,7 @@ async function montarClones(origem, ids) {
     if (!Array.isArray(corpo.pictures) || !corpo.pictures.length) { saida.push({ item: i.id, erro: 'sem fotos' }); continue; }
     saida.push({ item: i.id, sku, titulo: corpo.family_name, preco, corpo, extras: { origem_loja: origem, origem_item: i.id, descricao, compat: [...compat], fiscal: fiscal.get(sku) || null } });
   }
-  return saida;
+  return conferirFotos(saida);
 }
 const ROTAS = {
   async 'GET /api/config'() {

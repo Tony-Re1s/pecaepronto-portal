@@ -20,6 +20,7 @@ Pedido do Tony (24/12/2026): ler esta lista antes de cada demanda e atualizar se
 | Criar | `POST /items` com `family_name` (sem `title`), `category_id`, `price`, `currency_id`, `available_quantity`, `pictures`, `attributes` | faltou `family_name`, `currency_id` e `available_quantity` |
 | Criar calha (MLB22295) | incluir o atributo `VEHICLE_PLACEMENT_SITE` = Janela | 288 recusas por falta dele |
 | Clonar para outra loja | levar no `POST /items` os atributos `SELLER_PACKAGE_HEIGHT`, `WIDTH`, `LENGTH` ("41 cm") e `SELLER_PACKAGE_WEIGHT` ("2717 g") do anúncio de origem | 400 `item.attribute.missing.seller.package.dimensions` na UNI PLACE (29/12) |
+| Foto por endereço (`source`) | conferir antes se o arquivo ainda existe; endereço 404 não é recusado, o anúncio nasce sem a foto (resposta 201). Depois de criar, comparar o número de fotos | 217 anúncios sem a capa na UNI PLACE (29/12) |
 | Dados fiscais do SKU | `POST /items/fiscal_information`; loja no Lucro Presumido precisa de regra tributária (`tax_rule_id`), não mandar só o `csosn` | loja no Lucro Presumido: 20 recusas 10240 "A valid tax_rule_id is required" (29/12) |
 | Descrição nova | `POST /items/{id}/description?api_version=2` com `{"plain_text":"..."}` | — |
 | Trocar descrição que já existe | `PUT` no mesmo endereço, não `POST` | 8 recusas "already has a description" |
